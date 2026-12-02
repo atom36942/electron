@@ -12,21 +12,23 @@ A minimal Postgres-first server in Rust: Postgres and one server, nothing else. 
 - A feature is added only when a real project needs it, and it arrives with its test.
 - A library is added only when writing it ourselves would be worse.
 - Each file reads top to bottom in the order things happen. Comments say why, never what.
-- A route is one word when one word says it (`/health`); so is a file name (`load.rs`).
+- A route is one word when one word says it (`/health`); so is a file name (`load.rs`, `schema.json`).
+- A file holds one major job and does it fully (`middleware.rs`: check every request against its entry). A new file is created when a new job appears, never to make a file shorter; it is split only past about 500 lines.
 - A setting has one name everywhere: `.env`, `config.rs`, the code and every message (`config_postgres_url`).
 
 ## Settings
 The single source of truth is `src/config.rs`: the `Config` struct holds exactly the settings needed to start the project, each field named as its `.env` key, and nothing else. Anything derived from them (the loaded schema, its shape) is internal and lives in the code that uses it. `src/load.rs` reads and checks them; a test fails when a key is not a field of `Config`. The code reads a setting only as `config.<key>` (`config.config_is_read_only`).
 
-This project has 6 settings, all mandatory, all in `.env`:
+This project has 7 settings, all mandatory, all in `.env`:
 | Key | Value |
 |---|---|
 | `config_postgres_url` | The one Postgres database |
 | `config_token_secret_key` | Signs the login tokens; 32+ characters |
 | `config_root_user_password` | Password of the admin user; 8+ characters |
 | `config_is_read_only` | `false`: the main database. `true`: a read replica |
-| `config_postgres_schema_path` | Path of the JSON file that lists the tables (`postgres_schema.json`) |
+| `config_postgres_schema_path` | Path of the JSON file that lists the tables (`schema.json`) |
 | `config_is_pgweb` | `true`: PgWeb works, on this machine only. `false`: it refuses every request |
+| `config_api_path` | Path of the JSON file with one entry per route (`api.json`) |
 
 - `.env`: one `key=value` per line, no quotes. A missing, empty, repeated or unknown key stops startup. There is no `.env.example`; this table and `src/config.rs` are the list.
 - A value that fits on one line is written in `.env`; a value with structure is a JSON file at the top level and `.env` holds its path (`config_<what>_path`).
@@ -34,20 +36,33 @@ This project has 6 settings, all mandatory, all in `.env`:
 - Source: `.env` in the folder Electron is started from; only when that file does not exist, the process environment (how a host passes settings). Never both.
 - `config_is_read_only=true` is one fact every writing part asks: the schema is skipped and every connection is opened read-only, so Postgres refuses any write. `false` on a read-only database stops startup.
 
-## Schema (`postgres_schema.json`)
+## Schema (`schema.json`)
 A list of tables: `{"name", "column": [{"name", "datatype", "null"}]}`; every key is mandatory, an unknown key stops startup.
 - Names: lowercase letters, digits and `_`, starting with a letter. Datatypes: `POSTGRES_DATATYPE` in `constant.rs`.
 - Every table also gets the base columns (`POSTGRES_COLUMN_BASE`: `id`, `created_at`, `created_by_id`, `updated_at`, `updated_by_id`); a schema file never lists them.
 - Startup only adds: a missing table or column is created; a column that exists with another datatype or null rule stops startup; anything else in the database is left alone. One transaction under an advisory lock.
 
+## API registry (`api.json`, `src/middleware.rs`)
+One entry per route, keyed `"METHOD /path"` exactly as `router.rs` lists it. Every entry has the same keys, all mandatory (a key that does not apply is written `null` or `false`); an unknown or missing key stops startup and names the route.
+| Key | Value | Meaning |
+|---|---|---|
+| `id` | A unique number, 1 or more | The route's id |
+| `is_active` | `true` / `false` | `false`: the route answers 404 |
+| `rate_limit` | `null` or `{"limit", "window_sec"}` | Calls one address may make per window; over it 429 with `Retry-After` |
+
+- The closed loop, checked at startup (`src/load.rs`): every route has an entry and every entry has a route; ids are unique. A test fails when the repo's `api.json` and the routes differ.
+- One middleware (`middleware::check`) runs before every route, in this order: 1 the entry (`HEAD` uses the `GET` entry), 2 the rate limit, 3 the route. Nothing else decides whether a request may proceed. A path or method no route has never reaches it.
+- State is in memory, one process: rate limit windows start at a caller's first call; ended ones are removed on a timer.
+- A key is added to `Entry` and to every entry of `api.json` in the step that builds its feature. Decided and still to come: `is_token`, `role` (`null` or a list), `is_permission`, `user_check_mode` (`null`, `token`, `memory`, `postgres`) with login; `cache` (`ttl_sec`, `is_per_user`) with the cache; `is_log` with the log.
+
 ## Startup (`src/main.rs`, only startup, in this order)
-1. Read and check the settings and the files they point to (`src/load.rs`).
+1. Read and check the settings and the files they point to, and that `api.json` matches the routes (`src/load.rs`).
 2. Open the Postgres pool and run one query (`src/postgres.rs`); stop if it does not answer.
 3. Apply the schema, unless read-only.
 4. Serve.
 
 ## Routes (`src/router.rs`)
-Every route is listed there once, with its function below the list, in sections in this order: index, page, pgweb. A route function is thin: it reads the request, calls one function of the subject's file and returns its answer. The logic lives in the subject's file (`postgres.rs`, `pgweb.rs`), which knows nothing about routes.
+Every route is listed there once (`.add(Method::GET, "/health", health)`), with its function below the list, in sections in this order: index, page, pgweb. The same list gives the server its routes and `api.json` its keys. A route function is thin: it reads the request, calls one function of the subject's file and returns its answer. The logic lives in the subject's file (`postgres.rs`, `pgweb.rs`), which knows nothing about routes.
 | Route | Answer |
 |---|---|
 | `GET /` | The server is running; touches nothing else. |
@@ -66,9 +81,9 @@ A database tool beside Electron, separate from Electron's own database: it conne
 - One connection at a time, shared by everyone using the page; connecting again replaces it. Its shown URL has the password hidden.
 
 ## Run and test
-- Run: `cargo run --release` (port 8000, or `PORT`).
+- Run: `cargo run --release` (port 3000, or `PORT`).
 - Test: `cargo test --release`. `tests/api.rs` starts the real server against the database of `.env`, which must be a throwaway local one, never a real one; its tables are named `electron_test_*`.
 - Never print `.env` values (key names only). Commit and push only when asked.
 
 ## Not yet
-TLS to Postgres (the pool is `NoTls`, for Electron's database and for PgWeb's); a panic inside a route closes the connection without an answer; in read-only mode nothing checks that the schema's tables exist.
+TLS to Postgres (the pool is `NoTls`, for Electron's database and for PgWeb's); the rate limit counts by the connecting address, so behind a proxy every caller shares one count; a panic inside a route closes the connection without an answer; in read-only mode nothing checks that the schema's tables exist.

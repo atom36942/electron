@@ -1,6 +1,6 @@
 // Electron's built-in values. Not settings: changing one means a new build.
 
-pub const PORT: u16 = 8000;
+pub const PORT: u16 = 3000;
 
 // response
 pub const RESPONSE_STATUS_OK: u8 = 1;
@@ -30,6 +30,10 @@ pub const POSTGRES_COLUMN_BASE: [(&str, &str); 5] = [
     ("updated_at", "timestamptz"),
     ("updated_by_id", "bigint"),
 ];
+
+// api
+pub const API_METHOD: [&str; 5] = ["GET", "POST", "PUT", "PATCH", "DELETE"];
+pub const RATE_LIMIT_CLEANUP_SEC: u64 = 60;
 
 // pgweb
 pub const PGWEB_POOL_SIZE_MAX: usize = 4;

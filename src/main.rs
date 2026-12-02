@@ -1,6 +1,7 @@
 mod config;
 mod constant;
 mod load;
+mod middleware;
 mod pgweb;
 mod postgres;
 mod response;
@@ -16,6 +17,8 @@ pub struct AppState {
     pub config: config::Config,
     pub pool: Pool,
     pub pgweb: pgweb::Pgweb,
+    pub api: middleware::Api,
+    pub rate_limit_counters: middleware::RateLimitCounters,
 }
 
 pub type App = Arc<AppState>;
@@ -23,7 +26,7 @@ pub type App = Arc<AppState>;
 #[tokio::main]
 async fn main() {
     // 1. the settings
-    let load::Loaded { config, source, postgres_schema } = match load::read() {
+    let load::Loaded { config, source, postgres_schema, api } = match load::read(&router::keys()) {
         Ok(loaded) => loaded,
         Err(errors) => stop(&errors),
     };
@@ -34,6 +37,7 @@ async fn main() {
     println!("electron: config_is_read_only={}", config.config_is_read_only);
     println!("electron: config_postgres_schema_path={} (tables: {})", config.config_postgres_schema_path, postgres_schema.len());
     println!("electron: config_is_pgweb={}", config.config_is_pgweb);
+    println!("electron: config_api_path={} (routes: {})", config.config_api_path, api.len());
 
     // 2. postgres
     let pool = match postgres::pool_create(&config.config_postgres_url, config.config_is_read_only, constant::POSTGRES_POOL_SIZE_MAX) {
@@ -58,7 +62,8 @@ async fn main() {
 
     // 4. serve
     let port = port_read();
-    let app: App = Arc::new(AppState { config, pool, pgweb: pgweb::Pgweb::new() });
+    let app: App = Arc::new(AppState { config, pool, pgweb: pgweb::Pgweb::new(), api, rate_limit_counters: middleware::RateLimitCounters::new() });
+    middleware::rate_limit_cleanup_start(app.clone());
     let router = router::create(app);
     let listener = match tokio::net::TcpListener::bind(("0.0.0.0", port)).await {
         Ok(listener) => listener,

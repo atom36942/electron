@@ -33,3 +33,13 @@ impl IntoResponse for Failure {
         (self.0, Json(Body { status: RESPONSE_STATUS_FAILURE, message: self.1 })).into_response()
     }
 }
+
+// A path no route has, or a route that is switched off.
+pub fn route_not_found() -> Failure {
+    Failure::new(StatusCode::NOT_FOUND, "route not found")
+}
+
+// A path a route has, called with another method.
+pub fn method_not_allowed() -> Failure {
+    Failure::new(StatusCode::METHOD_NOT_ALLOWED, "method not allowed")
+}

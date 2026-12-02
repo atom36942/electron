@@ -1,8 +1,11 @@
 // Loads the settings declared in `config.rs`: reads and checks them, and the files they point to.
 
+use std::collections::BTreeMap;
+
 use crate::config::Config;
+use crate::constant::{API_METHOD, ENV_FILE, ENV_KEY_PREFIX, POSTGRES_COLUMN_BASE, POSTGRES_DATATYPE, POSTGRES_NAME_LENGTH_MAX, ROOT_USER_PASSWORD_LENGTH_MIN, TOKEN_SECRET_KEY_LENGTH_MIN};
+use crate::middleware::{Api, Entry};
 use crate::postgres::Table;
-use crate::constant::{ENV_FILE, ENV_KEY_PREFIX, POSTGRES_COLUMN_BASE, POSTGRES_DATATYPE, POSTGRES_NAME_LENGTH_MAX, ROOT_USER_PASSWORD_LENGTH_MIN, TOKEN_SECRET_KEY_LENGTH_MIN};
 
 const KEY_POSTGRES_URL: &str = "config_postgres_url";
 const KEY_TOKEN_SECRET_KEY: &str = "config_token_secret_key";
@@ -10,7 +13,8 @@ const KEY_ROOT_USER_PASSWORD: &str = "config_root_user_password";
 const KEY_IS_READ_ONLY: &str = "config_is_read_only";
 const KEY_POSTGRES_SCHEMA_PATH: &str = "config_postgres_schema_path";
 const KEY_IS_PGWEB: &str = "config_is_pgweb";
-const KEYS: [&str; 6] = [KEY_POSTGRES_URL, KEY_TOKEN_SECRET_KEY, KEY_ROOT_USER_PASSWORD, KEY_IS_READ_ONLY, KEY_POSTGRES_SCHEMA_PATH, KEY_IS_PGWEB];
+const KEY_API_PATH: &str = "config_api_path";
+const KEYS: [&str; 7] = [KEY_POSTGRES_URL, KEY_TOKEN_SECRET_KEY, KEY_ROOT_USER_PASSWORD, KEY_IS_READ_ONLY, KEY_POSTGRES_SCHEMA_PATH, KEY_IS_PGWEB, KEY_API_PATH];
 
 // One source, never both: the `.env` file in the folder Electron is started from; only when that
 // file does not exist, the process environment (how a host such as Azure passes settings).
@@ -24,9 +28,11 @@ pub struct Loaded {
     pub config: Config,
     pub source: Source,
     pub postgres_schema: Vec<Table>,
+    pub api: Api,
 }
 
-pub fn read() -> Result<Loaded, Vec<String>> {
+// `route_keys`: the key of every route the server has ("GET /health"), to compare with `api.json`.
+pub fn read(route_keys: &[String]) -> Result<Loaded, Vec<String>> {
     let (pairs, source) = match std::fs::read_to_string(ENV_FILE) {
         Ok(text) => (file_pairs(&text)?, Source::File),
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => (environment_pairs(), Source::Environment),
@@ -34,7 +40,8 @@ pub fn read() -> Result<Loaded, Vec<String>> {
     };
     let config = check(pairs)?;
     let postgres_schema = schema_read(&config.config_postgres_schema_path)?;
-    Ok(Loaded { config, source, postgres_schema })
+    let api = api_read(&config.config_api_path, route_keys)?;
+    Ok(Loaded { config, source, postgres_schema, api })
 }
 
 // Blank lines and lines starting with `#` are skipped. The value is everything after the first
@@ -121,6 +128,7 @@ fn check(pairs: Vec<(String, String)>) -> Result<Config, Vec<String>> {
         config_is_read_only: is_read_only,
         config_postgres_schema_path: value(KEY_POSTGRES_SCHEMA_PATH),
         config_is_pgweb: is_pgweb,
+        config_api_path: value(KEY_API_PATH),
     })
 }
 
@@ -163,6 +171,53 @@ fn schema_check(schema: &[Table]) -> Vec<String> {
     errors
 }
 
+fn api_read(path: &str, route_keys: &[String]) -> Result<Api, Vec<String>> {
+    let text = std::fs::read_to_string(path).map_err(|error| vec![format!("'{KEY_API_PATH}': file '{path}' cannot be read: {error}")])?;
+    let entries: BTreeMap<String, serde_json::Value> = serde_json::from_str(&text).map_err(|error| vec![format!("'{path}' is not a valid api file: {error}")])?;
+    let mut api = Api::new();
+    let mut errors = Vec::new();
+    // Each entry is read alone, so a wrong one is named by its route.
+    for (key, value) in entries {
+        match serde_json::from_value::<Entry>(value) {
+            Ok(entry) => drop(api.insert(key, entry)),
+            Err(error) => errors.push(format!("'{key}': {error}")),
+        }
+    }
+    errors.extend(api_check(&api, route_keys));
+    if errors.is_empty() { Ok(api) } else { Err(errors.into_iter().map(|error| format!("'{path}': {error}")).collect()) }
+}
+
+fn api_check(api: &Api, route_keys: &[String]) -> Vec<String> {
+    let mut errors = Vec::new();
+    for (key, entry) in api {
+        let is_key_valid = key.split_once(' ').is_some_and(|(method, path)| API_METHOD.contains(&method) && path.starts_with('/'));
+        if !is_key_valid {
+            errors.push(format!("'{key}': a key is a method ({}), a space and a path starting with /", API_METHOD.join(", ")));
+        }
+        if entry.id == 0 {
+            errors.push(format!("'{key}': id must be 1 or more"));
+        }
+        if let Some((earlier, _)) = api.iter().take_while(|(other, _)| *other != key).find(|(_, other)| other.id == entry.id) {
+            errors.push(format!("'{key}': id {} is already used by '{earlier}'", entry.id));
+        }
+        if entry.rate_limit.is_some_and(|rate_limit| rate_limit.limit == 0 || rate_limit.window_sec == 0) {
+            errors.push(format!("'{key}': rate_limit needs limit and window_sec of 1 or more"));
+        }
+    }
+    // The closed loop: every route has an entry, and every entry has a route.
+    for route_key in route_keys {
+        if !api.contains_key(route_key) {
+            errors.push(format!("route '{route_key}' has no entry"));
+        }
+    }
+    for key in api.keys() {
+        if !route_keys.contains(key) {
+            errors.push(format!("entry '{key}' has no route"));
+        }
+    }
+    errors
+}
+
 // A name goes into SQL as written, so only these characters are accepted.
 fn name_is_valid(name: &str) -> bool {
     let mut characters = name.chars();
@@ -174,7 +229,7 @@ fn name_is_valid(name: &str) -> bool {
 mod tests {
     use super::*;
 
-    const GOOD: &str = "# electron\nconfig_postgres_url=postgres://localhost/electron_agent?sslmode=disable\n\nconfig_token_secret_key=0123456789abcdef0123456789abcdef\nconfig_root_user_password=password-1\nconfig_is_read_only=false\nconfig_postgres_schema_path=postgres_schema.json\nconfig_is_pgweb=true\n";
+    const GOOD: &str = "# electron\nconfig_postgres_url=postgres://localhost/electron_agent?sslmode=disable\n\nconfig_token_secret_key=0123456789abcdef0123456789abcdef\nconfig_root_user_password=password-1\nconfig_is_read_only=false\nconfig_postgres_schema_path=schema.json\nconfig_is_pgweb=true\nconfig_api_path=api.json\n";
 
     fn keys(text: &str) -> Result<Config, Vec<String>> {
         check(file_pairs(text)?)
@@ -198,14 +253,15 @@ mod tests {
     }
 
     #[test]
-    fn six_keys_are_read() {
+    fn seven_keys_are_read() {
         let config = keys(GOOD).ok().expect("the settings are accepted");
         assert_eq!(config.config_postgres_url, "postgres://localhost/electron_agent?sslmode=disable");
         assert_eq!(config.config_token_secret_key, "0123456789abcdef0123456789abcdef");
         assert_eq!(config.config_root_user_password, "password-1");
         assert!(!config.config_is_read_only);
-        assert_eq!(config.config_postgres_schema_path, "postgres_schema.json");
+        assert_eq!(config.config_postgres_schema_path, "schema.json");
         assert!(config.config_is_pgweb);
+        assert_eq!(config.config_api_path, "api.json");
     }
 
     #[test]
@@ -242,7 +298,7 @@ mod tests {
 
     #[test]
     fn line_without_equals_stops() {
-        assert_eq!(errors(&format!("{GOOD}hello\n")), [".env line 9: expected key=value"]);
+        assert_eq!(errors(&format!("{GOOD}hello\n")), [".env line 10: expected key=value"]);
     }
 
     #[test]
@@ -258,6 +314,40 @@ mod tests {
             "'config_token_secret_key' must be at least 32 characters, got 5",
             "'config_root_user_password' must be at least 8 characters, got 3",
         ]);
+    }
+
+    fn api(text: &str, route_keys: &[&str]) -> Vec<String> {
+        let entries: BTreeMap<String, Entry> = serde_json::from_str(text).unwrap();
+        api_check(&entries, &route_keys.iter().map(|key| key.to_string()).collect::<Vec<_>>())
+    }
+
+    #[test]
+    fn api_that_matches_the_routes_passes() {
+        let text = r#"{"GET /": {"id": 1, "is_active": true, "rate_limit": null}, "POST /a/{name}": {"id": 2, "is_active": false, "rate_limit": {"limit": 5, "window_sec": 60}}}"#;
+        assert!(api(text, &["GET /", "POST /a/{name}"]).is_empty());
+    }
+
+    #[test]
+    fn api_problems_are_all_reported() {
+        let text = r#"{
+            "GET /a": {"id": 1, "is_active": true, "rate_limit": null},
+            "GET /b": {"id": 1, "is_active": true, "rate_limit": {"limit": 0, "window_sec": 60}},
+            "FETCH /c": {"id": 0, "is_active": true, "rate_limit": null}
+        }"#;
+        assert_eq!(api(text, &["GET /a", "GET /b", "GET /d"]), [
+            "'FETCH /c': a key is a method (GET, POST, PUT, PATCH, DELETE), a space and a path starting with /",
+            "'FETCH /c': id must be 1 or more",
+            "'GET /b': id 1 is already used by 'GET /a'",
+            "'GET /b': rate_limit needs limit and window_sec of 1 or more",
+            "route 'GET /d' has no entry",
+            "entry 'FETCH /c' has no route",
+        ]);
+    }
+
+    // The api.json of this repo matches the routes of this build.
+    #[test]
+    fn the_repo_api_file_matches_the_routes() {
+        assert!(api(include_str!("../api.json"), &crate::router::keys().iter().map(String::as_str).collect::<Vec<_>>()).is_empty());
     }
 
     #[test]

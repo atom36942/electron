@@ -1,0 +1,6 @@
+{
+  "GET /":            {"id": 1, "is_active": true, "rate_limit": null},
+  "GET /health":      {"id": 2, "is_active": true, "rate_limit": null},
+  "GET /page/{name}": {"id": 3, "is_active": true, "rate_limit": null},
+  "POST /pgweb":      {"id": 4, "is_active": true, "rate_limit": {"limit": 600, "window_sec": 60}}
+}
