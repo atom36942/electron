@@ -1,0 +1,8 @@
+[
+  {"name": "jobseeker", "column": [
+    {"name": "name", "datatype": "text", "null": false},
+    {"name": "email", "datatype": "text", "null": false},
+    {"name": "mobile", "datatype": "text", "null": true},
+    {"name": "experience_year", "datatype": "bigint", "null": true}
+  ]}
+]

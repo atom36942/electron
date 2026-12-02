@@ -1,0 +1,62 @@
+# Electron agent guide
+A minimal Postgres-first server in Rust: Postgres and one server, nothing else. Read by agents: dense on purpose. It holds only what exists; a step is done when its test passes and this file matches.
+
+## Rules
+- Explicit over implicit: nothing happens that is not written. No hidden default, no guessed value.
+- One way to do each thing. If a rule needs an exception, change the rule.
+- Postgres owns the data (types, checks, uniqueness, filter, sort, page). Rust owns the request (token, role, rate limit, cache, hashing). A trigger is only ever a guard; no business logic in the database.
+- Fail at startup, not at run time: anything wrong stops the server with a message naming the problem; all problems of a step are listed at once.
+- No bare value in logic: every number and fixed string is a named constant with its unit (`_SEC`, `_KB`, `_MAX`).
+- A rule that code can check is checked (a test or startup), not left as a sentence.
+- No leftovers: no unused code, commented-out code, compatibility code or "for later" hook.
+- A feature is added only when a real project needs it, and it arrives with its test.
+- A library is added only when writing it ourselves would be worse.
+- Each file reads top to bottom in the order things happen. Comments say why, never what.
+- A route is one word when one word says it (`/health`); so is a file name (`load.rs`).
+- A setting has one name everywhere: `.env`, `config.rs`, the code and every message (`config_postgres_url`).
+
+## Settings
+The single source of truth is `src/config.rs`: the `Config` struct holds exactly the settings needed to start the project, each field named as its `.env` key, and nothing else. Anything derived from them (the loaded schema, its shape) is internal and lives in the code that uses it. `src/load.rs` reads and checks them; a test fails when a key is not a field of `Config`. The code reads a setting only as `config.<key>` (`config.config_is_read_only`).
+
+This project has 5 settings, all mandatory, all in `.env`:
+| Key | Value |
+|---|---|
+| `config_postgres_url` | The one Postgres database |
+| `config_token_secret_key` | Signs the login tokens; 32+ characters |
+| `config_root_user_password` | Password of the admin user; 8+ characters |
+| `config_is_read_only` | `false`: the main database. `true`: a read replica |
+| `config_postgres_schema_path` | Path of the JSON file that lists the tables (`postgres_schema.json`) |
+
+- `.env`: one `key=value` per line, no quotes. A missing, empty, repeated or unknown key stops startup. There is no `.env.example`; this table and `src/config.rs` are the list.
+- A value that fits on one line is written in `.env`; a value with structure is a JSON file at the top level and `.env` holds its path (`config_<what>_path`).
+- A key is added only when a deployer must consciously choose it, and in `src/config.rs`, `src/load.rs` and this table together. Everything else is a standard in `src/constant.rs`, which nothing outside overrides except `PORT` (the host sets it).
+- Source: `.env` in the folder Electron is started from; only when that file does not exist, the process environment (how a host passes settings). Never both.
+- `config_is_read_only=true` is one fact every writing part asks: the schema is skipped and every connection is opened read-only, so Postgres refuses any write. `false` on a read-only database stops startup.
+
+## Schema (`postgres_schema.json`)
+A list of tables: `{"name", "column": [{"name", "datatype", "null"}]}`; every key is mandatory, an unknown key stops startup.
+- Names: lowercase letters, digits and `_`, starting with a letter. Datatypes: `POSTGRES_DATATYPE` in `constant.rs`.
+- Every table also gets the base columns (`POSTGRES_COLUMN_BASE`: `id`, `created_at`, `created_by_id`, `updated_at`, `updated_by_id`); a schema file never lists them.
+- Startup only adds: a missing table or column is created; a column that exists with another datatype or null rule stops startup; anything else in the database is left alone. One transaction under an advisory lock.
+
+## Startup (`src/main.rs`, in this order)
+1. Read and check the settings and the files they point to (`src/load.rs`).
+2. Open the Postgres pool and run one query (`src/postgres.rs`); stop if it does not answer.
+3. Apply the schema, unless read-only.
+4. Serve.
+
+## Routes
+| Route | Answer |
+|---|---|
+| `GET /` | The server is running; touches nothing else. |
+| `GET /health` | Postgres answers: 200, else 503. |
+
+Every JSON answer is `{"status": 1 or 0, "message": ...}`.
+
+## Run and test
+- Run: `cargo run --release` (port 8000, or `PORT`).
+- Test: `cargo test --release`. `tests/api.rs` starts the real server against the database of `.env`, which must be a throwaway local one, never a real one; its tables are named `electron_test_*`.
+- Never print `.env` values (key names only). Commit and push only when asked.
+
+## Not yet
+TLS to Postgres (the pool is `NoTls`); the 404 for an unknown path has an empty body; in read-only mode nothing checks that the schema's tables exist.

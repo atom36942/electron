@@ -1,0 +1,28 @@
+// Electron's built-in values. Not settings: changing one means a new build.
+
+pub const PORT: u16 = 8000;
+
+// env
+pub const ENV_FILE: &str = ".env";
+pub const ENV_KEY_PREFIX: &str = "config_";
+pub const TOKEN_SECRET_KEY_LENGTH_MIN: usize = 32;
+pub const ROOT_USER_PASSWORD_LENGTH_MIN: usize = 8;
+
+// postgres
+pub const POSTGRES_POOL_SIZE_MAX: usize = 20;
+pub const POSTGRES_CONNECT_TIMEOUT_SEC: u64 = 5;
+pub const POSTGRES_POOL_WAIT_TIMEOUT_SEC: u64 = 5;
+pub const POSTGRES_READ_ONLY_OPTION: &str = "-c default_transaction_read_only=on";
+
+// postgres schema
+pub const POSTGRES_NAME_LENGTH_MAX: usize = 63;
+pub const POSTGRES_SCHEMA_LOCK_ID: i64 = 7_316_101;
+pub const POSTGRES_DATATYPE: [&str; 7] = ["text", "bigint", "numeric", "boolean", "date", "timestamptz", "jsonb"];
+// Every table has these columns; a schema file lists only the table's own.
+pub const POSTGRES_COLUMN_BASE: [(&str, &str); 5] = [
+    ("id", "bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY"),
+    ("created_at", "timestamptz NOT NULL DEFAULT now()"),
+    ("created_by_id", "bigint"),
+    ("updated_at", "timestamptz"),
+    ("updated_by_id", "bigint"),
+];
