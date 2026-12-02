@@ -18,7 +18,7 @@ A minimal Postgres-first server in Rust: Postgres and one server, nothing else. 
 ## Settings
 The single source of truth is `src/config.rs`: the `Config` struct holds exactly the settings needed to start the project, each field named as its `.env` key, and nothing else. Anything derived from them (the loaded schema, its shape) is internal and lives in the code that uses it. `src/load.rs` reads and checks them; a test fails when a key is not a field of `Config`. The code reads a setting only as `config.<key>` (`config.config_is_read_only`).
 
-This project has 5 settings, all mandatory, all in `.env`:
+This project has 6 settings, all mandatory, all in `.env`:
 | Key | Value |
 |---|---|
 | `config_postgres_url` | The one Postgres database |
@@ -26,6 +26,7 @@ This project has 5 settings, all mandatory, all in `.env`:
 | `config_root_user_password` | Password of the admin user; 8+ characters |
 | `config_is_read_only` | `false`: the main database. `true`: a read replica |
 | `config_postgres_schema_path` | Path of the JSON file that lists the tables (`postgres_schema.json`) |
+| `config_is_pgweb` | `true`: PgWeb works, on this machine only. `false`: it refuses every request |
 
 - `.env`: one `key=value` per line, no quotes. A missing, empty, repeated or unknown key stops startup. There is no `.env.example`; this table and `src/config.rs` are the list.
 - A value that fits on one line is written in `.env`; a value with structure is a JSON file at the top level and `.env` holds its path (`config_<what>_path`).
@@ -39,19 +40,30 @@ A list of tables: `{"name", "column": [{"name", "datatype", "null"}]}`; every ke
 - Every table also gets the base columns (`POSTGRES_COLUMN_BASE`: `id`, `created_at`, `created_by_id`, `updated_at`, `updated_by_id`); a schema file never lists them.
 - Startup only adds: a missing table or column is created; a column that exists with another datatype or null rule stops startup; anything else in the database is left alone. One transaction under an advisory lock.
 
-## Startup (`src/main.rs`, in this order)
+## Startup (`src/main.rs`, only startup, in this order)
 1. Read and check the settings and the files they point to (`src/load.rs`).
 2. Open the Postgres pool and run one query (`src/postgres.rs`); stop if it does not answer.
 3. Apply the schema, unless read-only.
 4. Serve.
 
-## Routes
+## Routes (`src/router.rs`)
+Every route is listed there once, with its function below the list, in sections in this order: index, page, pgweb. A route function is thin: it reads the request, calls one function of the subject's file and returns its answer. The logic lives in the subject's file (`postgres.rs`, `pgweb.rs`), which knows nothing about routes.
 | Route | Answer |
 |---|---|
 | `GET /` | The server is running; touches nothing else. |
 | `GET /health` | Postgres answers: 200, else 503. |
+| `GET /page/{name}` | A page packed inside the program: `pgweb`. |
+| `POST /pgweb` | One PgWeb action (see PgWeb). |
 
 Every answer has one shape (`src/response.rs`): `{"status": 1, "message": ...}` when it worked, `{"status": 0, "message": ...}` when it did not, with the HTTP code saying why. An unknown path is 404 `route not found`; a wrong method is 405 `method not allowed`. A route returns `Answer`: `Ok(ok(...))` or `Err(Failure(code, message))`.
+
+## PgWeb (`src/pgweb.rs`, `src/pgweb.html`)
+A database tool beside Electron, separate from Electron's own database: it connects to any Postgres URL typed in its page.
+- `src/pgweb.html` is Atom's `static/pgweb.html`, copied unchanged: never edit it here; a change is made in Atom and copied again. A test fails when the served page differs from the file.
+- The page sends `{"action": ..., ...}` to `POST /pgweb`; the answer is the one shape, a failure is 400 with the raw message (`not_connected` when nothing is connected).
+- Built: `connect` (`dsn`), `disconnect`, `schema`, `info`. Not built yet (answer `pgweb action '<name>' is not built yet`): `rows`, `row`, `catalog`, `detail`, `query`, `cancel`, `stream`, `update_cell`, `insert_row`, `delete_row`, `health`, `server`.
+- It answers only when `config_is_pgweb=true`, from this machine (loopback address, `localhost` host, no proxy header), from its own page (origin) and with `Content-Type: application/json`. Open it as `http://localhost:<port>/page/pgweb`.
+- One connection at a time, shared by everyone using the page; connecting again replaces it. Its shown URL has the password hidden.
 
 ## Run and test
 - Run: `cargo run --release` (port 8000, or `PORT`).
@@ -59,4 +71,4 @@ Every answer has one shape (`src/response.rs`): `{"status": 1, "message": ...}` 
 - Never print `.env` values (key names only). Commit and push only when asked.
 
 ## Not yet
-TLS to Postgres (the pool is `NoTls`); a panic inside a route closes the connection without an answer; in read-only mode nothing checks that the schema's tables exist.
+TLS to Postgres (the pool is `NoTls`, for Electron's database and for PgWeb's); a panic inside a route closes the connection without an answer; in read-only mode nothing checks that the schema's tables exist.

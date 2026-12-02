@@ -6,7 +6,7 @@ use std::time::Duration;
 use deadpool_postgres::{Manager, ManagerConfig, Pool, RecyclingMethod, Runtime};
 use tokio_postgres::NoTls;
 
-use crate::constant::{POSTGRES_COLUMN_BASE, POSTGRES_CONNECT_TIMEOUT_SEC, POSTGRES_DATATYPE, POSTGRES_POOL_SIZE_MAX, POSTGRES_POOL_WAIT_TIMEOUT_SEC, POSTGRES_READ_ONLY_OPTION, POSTGRES_SCHEMA_LOCK_ID};
+use crate::constant::{POSTGRES_COLUMN_BASE, POSTGRES_CONNECT_TIMEOUT_SEC, POSTGRES_DATATYPE, POSTGRES_POOL_WAIT_TIMEOUT_SEC, POSTGRES_READ_ONLY_OPTION, POSTGRES_SCHEMA_LOCK_ID};
 
 // The schema file: a list of tables. Every key is mandatory; an unknown key stops startup.
 #[derive(Debug, serde::Deserialize)]
@@ -25,8 +25,8 @@ pub struct Column {
 }
 
 // In read-only mode every connection is opened read-only, so Postgres itself refuses any write.
-pub fn pool_create(postgres_url: &str, is_read_only: bool) -> Result<Pool, String> {
-    let mut config: tokio_postgres::Config = postgres_url.parse().map_err(|error| format!("'config_postgres_url' is not a valid Postgres URL: {error}"))?;
+pub fn pool_create(postgres_url: &str, is_read_only: bool, size_max: usize) -> Result<Pool, String> {
+    let mut config: tokio_postgres::Config = postgres_url.parse().map_err(|error| format!("not a valid Postgres URL: {error}"))?;
     config.connect_timeout(Duration::from_secs(POSTGRES_CONNECT_TIMEOUT_SEC));
     if is_read_only {
         let options = match config.get_options() {
@@ -37,7 +37,7 @@ pub fn pool_create(postgres_url: &str, is_read_only: bool) -> Result<Pool, Strin
     }
     let manager = Manager::from_config(config, NoTls, ManagerConfig { recycling_method: RecyclingMethod::Fast });
     Pool::builder(manager)
-        .max_size(POSTGRES_POOL_SIZE_MAX)
+        .max_size(size_max)
         .wait_timeout(Some(Duration::from_secs(POSTGRES_POOL_WAIT_TIMEOUT_SEC)))
         .create_timeout(Some(Duration::from_secs(POSTGRES_CONNECT_TIMEOUT_SEC)))
         .runtime(Runtime::Tokio1)

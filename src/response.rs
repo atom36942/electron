@@ -20,20 +20,16 @@ pub fn ok<Message: serde::Serialize>(message: Message) -> Response {
     (StatusCode::OK, Json(Body { status: RESPONSE_STATUS_OK, message })).into_response()
 }
 
-pub struct Failure(pub StatusCode, pub &'static str);
+pub struct Failure(pub StatusCode, pub String);
+
+impl Failure {
+    pub fn new(code: StatusCode, message: impl Into<String>) -> Failure {
+        Failure(code, message.into())
+    }
+}
 
 impl IntoResponse for Failure {
     fn into_response(self) -> Response {
         (self.0, Json(Body { status: RESPONSE_STATUS_FAILURE, message: self.1 })).into_response()
     }
-}
-
-// A path no route has.
-pub async fn route_not_found() -> Failure {
-    Failure(StatusCode::NOT_FOUND, "route not found")
-}
-
-// A path a route has, called with another method.
-pub async fn method_not_allowed() -> Failure {
-    Failure(StatusCode::METHOD_NOT_ALLOWED, "method not allowed")
 }

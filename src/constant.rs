@@ -30,3 +30,10 @@ pub const POSTGRES_COLUMN_BASE: [(&str, &str); 5] = [
     ("updated_at", "timestamptz"),
     ("updated_by_id", "bigint"),
 ];
+
+// pgweb
+pub const PGWEB_POOL_SIZE_MAX: usize = 4;
+pub const PGWEB_SCHEMA: &str = "public";
+// A request that came through a proxy or tunnel carries one of these: internet traffic made to look local.
+pub const PGWEB_PROXY_HEADER: [&str; 7] = ["x-forwarded-for", "x-forwarded-host", "x-forwarded-proto", "forwarded", "x-real-ip", "cf-connecting-ip", "true-client-ip"];
+pub const PGWEB_HOST: [&str; 3] = ["localhost", "127.0.0.1", "[::1]"];

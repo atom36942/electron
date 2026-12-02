@@ -7,6 +7,8 @@ use std::path::PathBuf;
 use std::process::{Child, Command, Output, Stdio};
 use std::time::{Duration, Instant};
 
+use serde_json::{json, Value};
+
 const START_TIMEOUT_SEC: u64 = 10;
 const TOKEN_SECRET_KEY: &str = "0123456789abcdef0123456789abcdef";
 const ROOT_USER_PASSWORD: &str = "password-1";
@@ -30,12 +32,23 @@ fn wait_until_listening(port: u16) {
 
 // One request; returns the status code and the body exactly as sent.
 fn request(port: u16, method: &str, path: &str) -> (u16, String) {
+    send(port, method, path, &[], "")
+}
+
+fn send(port: u16, method: &str, path: &str, headers: &[(&str, &str)], body: &str) -> (u16, String) {
     let mut stream = TcpStream::connect(("127.0.0.1", port)).expect("the server accepts a connection");
-    write!(stream, "{method} {path} HTTP/1.1\r\nHost: localhost\r\nContent-Length: 0\r\nConnection: close\r\n\r\n").unwrap();
+    let extra: String = headers.iter().map(|(name, value)| format!("{name}: {value}\r\n")).collect();
+    write!(stream, "{method} {path} HTTP/1.1\r\nHost: localhost\r\n{extra}Content-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len()).unwrap();
     let mut response = String::new();
     stream.read_to_string(&mut response).unwrap();
     let (head, body) = response.split_once("\r\n\r\n").expect("a response has a head and a body");
     (head.split(' ').nth(1).expect("a status code").parse().expect("a numeric status code"), body.to_string())
+}
+
+// One PgWeb action, sent as its page sends it; returns the status code and the answer as JSON.
+fn pgweb(port: u16, body: Value) -> (u16, Value) {
+    let (code, text) = send(port, "POST", "/pgweb", &[("Content-Type", "application/json")], &body.to_string());
+    (code, serde_json::from_str(&text).expect("a JSON answer"))
 }
 
 fn postgres_url() -> String {
@@ -58,6 +71,7 @@ fn sql(query: &str) -> Vec<String> {
 struct Deployment {
     folder: PathBuf,
     is_read_only: bool,
+    is_pgweb: bool,
 }
 
 impl Deployment {
@@ -66,7 +80,7 @@ impl Deployment {
         // Empty on every run: a file left by an earlier run would change the result.
         let _ = std::fs::remove_dir_all(&folder);
         std::fs::create_dir_all(&folder).unwrap();
-        Deployment { folder, is_read_only: false }
+        Deployment { folder, is_read_only: false, is_pgweb: true }
     }
 
     fn schema(&self, text: &str) {
@@ -82,15 +96,22 @@ impl Deployment {
             .env("config_token_secret_key", TOKEN_SECRET_KEY)
             .env("config_root_user_password", ROOT_USER_PASSWORD)
             .env("config_is_read_only", self.is_read_only.to_string())
-            .env("config_postgres_schema_path", "schema.json");
+            .env("config_postgres_schema_path", "schema.json")
+            .env("config_is_pgweb", self.is_pgweb.to_string());
         command
+    }
+
+    // Starts and waits until it listens; it stops when the returned value is dropped.
+    fn serve(&self, port: u16) -> Server {
+        let child = self.command(&postgres_url()).env("PORT", port.to_string()).stdout(Stdio::null()).stderr(Stdio::null()).spawn().expect("the server binary starts");
+        let server = Server(child);
+        wait_until_listening(port);
+        server
     }
 
     // Starts, waits until it listens, then stops it: startup succeeded.
     fn starts(&self, port: u16) {
-        let child = self.command(&postgres_url()).env("PORT", port.to_string()).stdout(Stdio::null()).stderr(Stdio::null()).spawn().expect("the server binary starts");
-        let _server = Server(child);
-        wait_until_listening(port);
+        self.serve(port);
     }
 
     // Runs to its end: for a startup that must stop.
@@ -179,4 +200,70 @@ fn schema_is_applied_and_only_adds() {
     assert_eq!(sql("SELECT to_regclass('electron_test_replica')::text IS NULL"), ["t"]);
 
     sql("DROP TABLE IF EXISTS electron_test_apply, electron_test_replica");
+}
+
+const SCHEMA_NONE: &str = r#"[{"name": "electron_test_pgweb", "column": [{"name": "name", "datatype": "text", "null": false}]}]"#;
+
+#[test]
+fn pgweb_page_and_first_actions() {
+    const PORT: u16 = 8054;
+    sql("DROP TABLE IF EXISTS electron_test_pgweb");
+    let deployment = Deployment::new("pgweb");
+    deployment.schema(SCHEMA_NONE);
+    let _server = deployment.serve(PORT);
+
+    // The page is served as it is in the repo; no other page exists.
+    let (code, page) = request(PORT, "GET", "/page/pgweb");
+    assert_eq!(code, 200);
+    assert_eq!(page, include_str!("../src/pgweb.html"));
+    assert_eq!(request(PORT, "GET", "/page/nothing"), (404, r#"{"status":0,"message":"page not found"}"#.to_string()));
+
+    // Only its own page on this machine may call it.
+    assert_eq!(send(PORT, "POST", "/pgweb", &[], r#"{"action":"schema"}"#), (415, r#"{"status":0,"message":"pgweb requires Content-Type: application/json"}"#.to_string()));
+    assert_eq!(send(PORT, "POST", "/pgweb", &[("Content-Type", "application/json"), ("X-Forwarded-For", "1.2.3.4")], r#"{"action":"schema"}"#).0, 403);
+    assert_eq!(send(PORT, "POST", "/pgweb", &[("Content-Type", "application/json"), ("Origin", "http://evil.example")], r#"{"action":"schema"}"#).0, 403);
+
+    // Nothing works before connecting, and a wrong URL does not connect.
+    assert_eq!(pgweb(PORT, json!({"action": "schema"})), (400, json!({"status": 0, "message": "not_connected"})));
+    assert_eq!(pgweb(PORT, json!({"action": "connect"})), (400, json!({"status": 0, "message": "dsn is required"})));
+    assert_eq!(pgweb(PORT, json!({"action": "connect", "dsn": "postgres://localhost:1/nothing"})).0, 400);
+    assert_eq!(pgweb(PORT, json!({"action": "nothing"})), (400, json!({"status": 0, "message": "invalid action: nothing"})));
+    assert_eq!(pgweb(PORT, json!({"action": "schema"})).1["message"], "not_connected");
+
+    // connect answers with the tree; schema and info then work.
+    let database = sql("SELECT current_database()").remove(0);
+    let (code, answer) = pgweb(PORT, json!({"action": "connect", "dsn": postgres_url()}));
+    assert_eq!(code, 200, "{answer}");
+    assert_eq!(answer["message"]["database"], database);
+    assert!(answer["message"]["version"].as_str().unwrap().starts_with("PostgreSQL "));
+    let tables = |answer: &Value| answer["message"]["tree"]["public"]["table"].as_array().unwrap().clone();
+    assert!(tables(&answer).contains(&json!({"name": "electron_test_pgweb"})));
+    let (code, again) = pgweb(PORT, json!({"action": "schema"}));
+    assert_eq!((code, &again), (200, &answer));
+
+    let (code, info) = pgweb(PORT, json!({"action": "info"}));
+    assert_eq!(code, 200, "{info}");
+    let message = &info["message"];
+    assert_eq!(message["database"], database);
+    assert_eq!(message["schema_scope"], "public");
+    assert_eq!(message["tables"].as_u64().unwrap(), tables(&answer).len() as u64);
+    assert!(message["database_size_bytes"].as_u64().unwrap() > 0);
+    assert!(message["tables_size_bytes"].is_string());
+    assert_eq!(message["connection_url"], answer["message"]["connection_url"]);
+
+    // disconnect closes it.
+    assert_eq!(pgweb(PORT, json!({"action": "disconnect"})), (200, json!({"status": 1, "message": {}})));
+    assert_eq!(pgweb(PORT, json!({"action": "info"})).1["message"], "not_connected");
+    sql("DROP TABLE IF EXISTS electron_test_pgweb");
+}
+
+#[test]
+fn pgweb_is_refused_when_disabled() {
+    const PORT: u16 = 8055;
+    let mut deployment = Deployment::new("pgweb_disabled");
+    deployment.is_pgweb = false;
+    deployment.schema(r#"[{"name": "electron_test_pgweb_off", "column": [{"name": "name", "datatype": "text", "null": false}]}]"#);
+    let _server = deployment.serve(PORT);
+    assert_eq!(pgweb(PORT, json!({"action": "schema"})), (404, json!({"status": 0, "message": "pgweb is disabled; set config_is_pgweb=true to use it locally"})));
+    sql("DROP TABLE IF EXISTS electron_test_pgweb_off");
 }

@@ -1,13 +1,24 @@
 mod config;
 mod constant;
 mod load;
+mod pgweb;
 mod postgres;
 mod response;
+mod router;
 
-use axum::{extract::State, http::StatusCode, routing::get, Router};
+use std::net::SocketAddr;
+use std::sync::Arc;
+
 use deadpool_postgres::Pool;
 
-use response::{ok, Answer, Failure};
+// What every request shares.
+pub struct AppState {
+    pub config: config::Config,
+    pub pool: Pool,
+    pub pgweb: pgweb::Pgweb,
+}
+
+pub type App = Arc<AppState>;
 
 #[tokio::main]
 async fn main() {
@@ -22,11 +33,12 @@ async fn main() {
     }
     println!("electron: config_is_read_only={}", config.config_is_read_only);
     println!("electron: config_postgres_schema_path={} (tables: {})", config.config_postgres_schema_path, postgres_schema.len());
+    println!("electron: config_is_pgweb={}", config.config_is_pgweb);
 
     // 2. postgres
-    let pool = match postgres::pool_create(&config.config_postgres_url, config.config_is_read_only) {
+    let pool = match postgres::pool_create(&config.config_postgres_url, config.config_is_read_only, constant::POSTGRES_POOL_SIZE_MAX) {
         Ok(pool) => pool,
-        Err(error) => stop(&[error]),
+        Err(error) => stop(&[format!("'config_postgres_url' is {error}")]),
     };
     if let Err(error) = postgres::ping(&pool).await {
         stop(&[error]);
@@ -46,13 +58,14 @@ async fn main() {
 
     // 4. serve
     let port = port_read();
-    let app = Router::new().route("/", get(index)).route("/health", get(health)).fallback(response::route_not_found).method_not_allowed_fallback(response::method_not_allowed).with_state(pool);
+    let app: App = Arc::new(AppState { config, pool, pgweb: pgweb::Pgweb::new() });
+    let router = router::create(app);
     let listener = match tokio::net::TcpListener::bind(("0.0.0.0", port)).await {
         Ok(listener) => listener,
         Err(error) => stop(&[format!("port {port} cannot be opened: {error}")]),
     };
     println!("electron: listening on port {port}");
-    if let Err(error) = axum::serve(listener, app).await {
+    if let Err(error) = axum::serve(listener, router.into_make_service_with_connect_info::<SocketAddr>()).await {
         stop(&[format!("server stopped: {error}")]);
     }
 }
@@ -74,18 +87,4 @@ fn stop(messages: &[String]) -> ! {
         eprintln!("electron: {message}");
     }
     std::process::exit(1)
-}
-
-// The server is running. Touches nothing else.
-async fn index() -> Answer {
-    Ok(ok("ok"))
-}
-
-// The server can do its work: Postgres answers.
-async fn health(State(pool): State<Pool>) -> Answer {
-    if let Err(error) = postgres::ping(&pool).await {
-        eprintln!("electron: {error}");
-        return Err(Failure(StatusCode::SERVICE_UNAVAILABLE, "postgres cannot be reached"));
-    }
-    Ok(ok("ok"))
 }
