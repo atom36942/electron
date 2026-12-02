@@ -42,7 +42,21 @@ fn send(port: u16, method: &str, path: &str, headers: &[(&str, &str)], body: &st
     let mut response = String::new();
     stream.read_to_string(&mut response).unwrap();
     let (head, body) = response.split_once("\r\n\r\n").expect("a response has a head and a body");
-    (head.split(' ').nth(1).expect("a status code").parse().expect("a numeric status code"), body.to_string())
+    let code = head.split(' ').nth(1).expect("a status code").parse().expect("a numeric status code");
+    if !head.to_lowercase().contains("transfer-encoding: chunked") {
+        return (code, body.to_string());
+    }
+    // a streamed body arrives in chunks: each is its size in hex, a line break, then that many bytes
+    let (mut joined, mut rest) = (String::new(), body);
+    while let Some((size, after)) = rest.split_once("\r\n") {
+        let size = usize::from_str_radix(size, 16).expect("a chunk size");
+        if size == 0 {
+            break;
+        }
+        joined.push_str(&after[..size]);
+        rest = &after[size + 2..];
+    }
+    (code, joined)
 }
 
 // One PgWeb action, sent as its page sends it; returns the status code and the answer as JSON.
@@ -222,7 +236,7 @@ fn pgweb_page_and_first_actions() {
     // The page is served as it is in the repo; no other page exists.
     let (code, page) = request(PORT, "GET", "/page/pgweb");
     assert_eq!(code, 200);
-    assert_eq!(page, include_str!("../src/pgweb.html"));
+    assert_eq!(page, include_str!("../src/pgweb/pgweb.html"));
     assert_eq!(request(PORT, "GET", "/page/nothing"), (404, r#"{"status":0,"message":"page not found"}"#.to_string()));
 
     // Only its own page on this machine may call it.
@@ -234,7 +248,6 @@ fn pgweb_page_and_first_actions() {
     assert_eq!(pgweb(PORT, json!({"action": "schema"})), (400, json!({"status": 0, "message": "not_connected"})));
     assert_eq!(pgweb(PORT, json!({"action": "connect"})), (400, json!({"status": 0, "message": "dsn is required"})));
     assert_eq!(pgweb(PORT, json!({"action": "connect", "dsn": "postgres://localhost:1/nothing"})).0, 400);
-    assert_eq!(pgweb(PORT, json!({"action": "nothing"})), (400, json!({"status": 0, "message": "invalid action: nothing"})));
     assert_eq!(pgweb(PORT, json!({"action": "schema"})).1["message"], "not_connected");
 
     // connect answers with the tree; schema and info then work.
@@ -245,6 +258,7 @@ fn pgweb_page_and_first_actions() {
     assert!(answer["message"]["version"].as_str().unwrap().starts_with("PostgreSQL "));
     let tables = |answer: &Value| answer["message"]["tree"]["public"]["table"].as_array().unwrap().clone();
     assert!(tables(&answer).contains(&json!({"name": "electron_test_pgweb"})));
+    assert_eq!(pgweb(PORT, json!({"action": "nothing"})), (400, json!({"status": 0, "message": "invalid action: nothing"})));
     let (code, again) = pgweb(PORT, json!({"action": "schema"}));
     assert_eq!(code, 200);
     assert!(tables(&again).contains(&json!({"name": "electron_test_pgweb"})));
@@ -343,4 +357,149 @@ fn api_entry_is_enforced_on_each_request() {
     assert_eq!(request(PORT, "GET", "/nothing").0, 404);
     assert_eq!(request(PORT, "POST", "/health").0, 405);
     sql("DROP TABLE IF EXISTS electron_test_api_enforced");
+}
+
+// The message of a PgWeb action that must succeed.
+fn pgweb_ok(port: u16, body: Value) -> Value {
+    let (code, answer) = pgweb(port, body.clone());
+    assert_eq!(code, 200, "{body}: {answer}");
+    answer["message"].clone()
+}
+
+// The message of a PgWeb action that must be refused.
+fn pgweb_refused(port: u16, body: Value) -> String {
+    let (code, answer) = pgweb(port, body.clone());
+    assert_eq!(code, 400, "{body}: {answer}");
+    answer["message"].as_str().unwrap().to_string()
+}
+
+#[test]
+fn pgweb_grid_console_and_catalog() {
+    const PORT: u16 = 8057;
+    sql("DROP TABLE IF EXISTS electron_test_grid");
+    sql("CREATE TABLE electron_test_grid (id bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY, name text NOT NULL, amount numeric(10,2), is_ok boolean, born date, seen_at timestamptz, tags text[], data jsonb, ratio float8, uid uuid, span interval, big bigint, note varchar(20) DEFAULT 'none')");
+    sql("INSERT INTO electron_test_grid (name, amount, is_ok, born, seen_at, tags, data, ratio, uid, span, big) SELECT 'row ' || n, n + 0.5, n % 2 = 0, DATE '2026-12-01' + n::int, TIMESTAMPTZ '2026-12-02 10:05:09.5+00', ARRAY['a', NULL, 'c \"q\"'], jsonb_build_object('n', n), n / 4.0, '12121212-1212-1212-1212-121212121212', INTERVAL '1 day 2 hours', 9007199254740993 FROM generate_series(1, 25) n");
+    let deployment = Deployment::new("pgweb_grid");
+    deployment.schema(r#"[{"name": "electron_test_grid_none", "column": [{"name": "name", "datatype": "text", "null": false}]}]"#);
+    let _server = deployment.serve(PORT);
+    pgweb_ok(PORT, json!({"action": "connect", "dsn": postgres_url()}));
+    let table = "electron_test_grid";
+
+    // rows: the first page with its metadata, newest first because the key is a whole-number id
+    // the page sends its flags as 1 and 0
+    let first = pgweb_ok(PORT, json!({"action": "rows", "table": table, "limit": 10, "is_meta": 1}));
+    assert_eq!(first["cols"], json!(["id", "name", "amount", "is_ok", "born", "seen_at", "tags", "data", "ratio", "uid", "span", "big", "note"]));
+    assert_eq!(first["rows"].as_array().unwrap().len(), 10);
+    // every value as the page expects it: exact numbers as text, ISO dates, json as its text, an unknown type as Postgres writes it
+    assert_eq!(first["rows"][0], json!([25, "row 25", "25.50", false, "2026-12-26", "2026-12-02T10:05:09.500000+00:00", ["a", null, "c \"q\""], "{\"n\": 25}", 6.25, "12121212-1212-1212-1212-121212121212", "1 day 02:00:00", "9007199254740993", "none"]));
+    assert_eq!(first["after"], "[\"16\"]");
+    assert_eq!(first["meta"]["pk"], "id");
+    assert_eq!(first["meta"]["latest_first"], true);
+    assert_eq!(first["meta"]["columns"][0], json!({"position": 1, "name": "id", "type": "bigint", "key_type": "Primary", "nullable": false, "default_value": null, "generated": "Identity always"}));
+    assert_eq!(first["meta"]["columns"][2]["type"], "numeric(10,2)");
+    assert!(first["ms"].is_number());
+
+    // the next pages follow the cursor to the end
+    let second = pgweb_ok(PORT, json!({"action": "rows", "table": table, "limit": 10, "pk": "id", "is_desc": 1, "after": first["after"]}));
+    assert_eq!(second["rows"][0][0], 15);
+    let third = pgweb_ok(PORT, json!({"action": "rows", "table": table, "limit": 10, "pk": "id", "is_desc": true, "after": second["after"]}));
+    assert_eq!((third["rows"].as_array().unwrap().len(), &third["after"]), (5, &Value::Null));
+
+    // filters: every operator kind, joined by and / or
+    let filtered = pgweb_ok(PORT, json!({"action": "rows", "table": table, "pk": "id", "filters": [{"col": "amount", "op": ">", "value": 20}, {"col": "is_ok", "op": "=", "value": "true"}]}));
+    assert_eq!(filtered["rows"].as_array().unwrap().iter().map(|row| row[0].as_i64().unwrap()).collect::<Vec<_>>(), [20, 22, 24]);
+    let either = pgweb_ok(PORT, json!({"action": "rows", "table": table, "pk": "id", "filter_join": "or", "filters": [{"col": "name", "op": "ILIKE", "value": "ROW 3"}, {"col": "born", "op": "LIKE", "value": "2026-12-05%"}, {"col": "note", "op": "IS NULL"}]}));
+    assert_eq!(either["rows"].as_array().unwrap().iter().map(|row| row[0].as_i64().unwrap()).collect::<Vec<_>>(), [3, 4]);
+    assert_eq!(pgweb_refused(PORT, json!({"action": "rows", "table": table, "filters": [{"col": "nothing", "op": "="}]})), "unknown filter column: nothing");
+    assert_eq!(pgweb_refused(PORT, json!({"action": "rows", "table": table, "filters": [{"col": "name", "op": "; drop"}]})), "invalid filter operator");
+    assert_eq!(pgweb_refused(PORT, json!({"action": "rows"})), "table is required");
+
+    // a long value comes as a preview, and the whole row is read by its key
+    sql("UPDATE electron_test_grid SET name = repeat('x', 40000) WHERE id = 7");
+    let cut = pgweb_ok(PORT, json!({"action": "rows", "table": table, "pk": "id", "limit": 7}));
+    assert_eq!(cut["cut"], json!([[6, 1]]));
+    assert_eq!(cut["rows"][6][1].as_str().unwrap().len(), 1000);
+    let whole = pgweb_ok(PORT, json!({"action": "row", "table": table, "pk": "id", "pk_value": 7}));
+    assert_eq!(whole["rows"][0][1].as_str().unwrap().len(), 40000);
+
+    // update_cell: the new value, NULL, the default; refused when the cell changed meanwhile
+    let updated = pgweb_ok(PORT, json!({"action": "update_cell", "table": table, "column": "amount", "pk_value": 1, "original": "1.50", "value": "99.25"}));
+    assert_eq!(updated["rows"][0][2], "99.25");
+    assert_eq!(pgweb_refused(PORT, json!({"action": "update_cell", "table": table, "column": "amount", "pk_value": 1, "original": "1.50", "value": "5"})), "this cell changed since the rows were loaded; reload and try again");
+    assert_eq!(pgweb_ok(PORT, json!({"action": "update_cell", "table": table, "column": "is_ok", "pk_value": 1, "original": false, "is_null": true}))["rows"][0][3], Value::Null);
+    assert_eq!(pgweb_ok(PORT, json!({"action": "update_cell", "table": table, "column": "note", "pk_value": 1, "original": "none", "value": "x"}))["rows"][0][12], "x");
+    assert_eq!(pgweb_ok(PORT, json!({"action": "update_cell", "table": table, "column": "note", "pk_value": 1, "original": "x", "is_default": true}))["rows"][0][12], "none");
+    assert_eq!(pgweb_refused(PORT, json!({"action": "update_cell", "table": table, "column": "id", "pk_value": 1, "value": "5"})), "the primary key column cannot be edited here");
+    assert_eq!(pgweb_refused(PORT, json!({"action": "update_cell", "table": table, "column": "amount", "pk_value": 1, "value": "5", "is_read_only": true})), "read-only mode: turn it off to change data");
+    assert_eq!(pgweb_refused(PORT, json!({"action": "update_cell", "table": table, "column": "amount", "pk_value": 999, "value": "5"})), "row not found: it was deleted or its key changed; reload the rows");
+
+    // insert_row and delete_row
+    let inserted = pgweb_ok(PORT, json!({"action": "insert_row", "table": table, "values": {"name": "new", "amount": "7", "tags": "{x,y}", "is_ok": null}}));
+    assert_eq!((&inserted["rows"][0][0], &inserted["rows"][0][1], &inserted["rows"][0][2], &inserted["rows"][0][6]), (&json!(26), &json!("new"), &json!("7.00"), &json!(["x", "y"])));
+    assert_eq!(pgweb_refused(PORT, json!({"action": "insert_row", "table": table, "values": {"id": "5", "name": "n"}})), "id is filled by the database and cannot be set");
+    let shown: Value = inserted["cols"].as_array().unwrap().iter().zip(inserted["rows"][0].as_array().unwrap()).map(|(column, value)| (column.as_str().unwrap().to_string(), value.clone())).collect::<serde_json::Map<_, _>>().into();
+    let mut changed = shown.clone();
+    changed["name"] = json!("other");
+    assert_eq!(pgweb_refused(PORT, json!({"action": "delete_row", "table": table, "pk_value": 26, "original": changed})), "this row changed since it was loaded; reload and try again");
+    assert_eq!(pgweb_ok(PORT, json!({"action": "delete_row", "table": table, "pk_value": 26, "original": shown})), json!({"deleted": 1}));
+    assert_eq!(sql("SELECT count(*) FROM electron_test_grid"), ["25"]);
+
+    // query: rows, a write's status, a script, the guards, read-only mode
+    let result = pgweb_ok(PORT, json!({"action": "query", "sql": "SELECT id, amount, span FROM electron_test_grid WHERE id <= 2 ORDER BY id;"}));
+    assert_eq!(result, json!({"cols": ["id", "amount", "span"], "rows": [[1, "99.25", "1 day 02:00:00"], [2, "2.50", "1 day 02:00:00"]], "truncated": false, "limit": null}));
+    assert_eq!(pgweb_ok(PORT, json!({"action": "query", "sql": "SELECT n FROM generate_series(1, 10050) n"}))["rows"].as_array().unwrap().len(), 10000);
+    assert_eq!(pgweb_ok(PORT, json!({"action": "query", "sql": "SELECT n FROM generate_series(1, 10050) n"}))["limit"], "rows");
+    assert_eq!(pgweb_ok(PORT, json!({"action": "query", "sql": "UPDATE electron_test_grid SET note = 'q' WHERE id <= 3"}))["rows"], json!([["UPDATE 3"]]));
+    assert_eq!(pgweb_ok(PORT, json!({"action": "query", "sql": "UPDATE electron_test_grid SET note = 'r' WHERE id = 1 RETURNING id, note"}))["rows"], json!([[1, "r"]]));
+    // a script answers the rows of its last statement, or how many statements ran
+    assert_eq!(pgweb_ok(PORT, json!({"action": "query", "sql": "SELECT 1; SELECT id, name FROM electron_test_grid WHERE id = 2"})), json!({"cols": ["id", "name"], "rows": [["2", "row 2"]], "truncated": false, "limit": null}));
+    assert_eq!(pgweb_ok(PORT, json!({"action": "query", "sql": "SELECT 1; UPDATE electron_test_grid SET note = 'p' WHERE id = 2"}))["rows"], json!([["OK: 2 statements"]]));
+    assert!(pgweb_ok(PORT, json!({"action": "query", "sql": "EXPLAIN SELECT * FROM electron_test_grid", "is_explain": true}))["rows"][0][0].as_str().unwrap().contains("Seq Scan"));
+    assert_eq!(pgweb_ok(PORT, json!({"action": "query", "sql": "SHOW server_version_num"}))["cols"], json!(["server_version_num"]));
+    assert_eq!(pgweb_refused(PORT, json!({"action": "query", "sql": "DELETE FROM electron_test_grid"})), "unbounded_write");
+    assert_eq!(pgweb_refused(PORT, json!({"action": "query", "sql": "SELECT * FROM electron_test_nothing"})), "relation \"electron_test_nothing\" does not exist");
+    assert!(pgweb_refused(PORT, json!({"action": "query", "sql": "UPDATE electron_test_grid SET note = 's' WHERE id = 1", "is_read_only": true})).contains("read-only transaction"));
+    assert_eq!(pgweb_ok(PORT, json!({"action": "query", "sql": "SELECT count(*) FROM electron_test_grid", "is_read_only": true, "query_id": "q1"}))["rows"], json!([[25]]));
+    assert_eq!(pgweb_ok(PORT, json!({"action": "cancel", "query_id": "not running"})), json!({"canceled": false}));
+
+    // stream: each file format, sent as a file
+    let download = |body: Value| send(PORT, "POST", "/pgweb", &[("Content-Type", "application/json")], &body.to_string());
+    let rows_sql = "SELECT id, name, is_ok FROM electron_test_grid WHERE id BETWEEN 2 AND 3 ORDER BY id";
+    assert_eq!(download(json!({"action": "stream", "sql": rows_sql})), (200, "id,name,is_ok\n2,row 2,t\n3,row 3,f\n".to_string()));
+    assert_eq!(download(json!({"action": "stream", "sql": "SHOW server_version_num"})).1.lines().next(), Some("server_version_num"));
+    assert_eq!(download(json!({"action": "stream", "sql": rows_sql, "file_format": "jsonl"})).1, "{\"id\":2,\"name\":\"row 2\",\"is_ok\":true}\n{\"id\":3,\"name\":\"row 3\",\"is_ok\":false}\n");
+    let insert = download(json!({"action": "stream", "sql": rows_sql, "file_format": "insert", "table_name": "copy_of"})).1;
+    assert!(insert.contains("CREATE TABLE \"copy_of\" (\n    \"id\" bigint,\n    \"name\" text,\n    \"is_ok\" boolean\n);"), "{insert}");
+    assert!(insert.ends_with("INSERT INTO \"copy_of\" (\"id\", \"name\", \"is_ok\") VALUES\n('2', 'row 2', 'true'),\n('3', 'row 3', 'false');\n"), "{insert}");
+    let copy = download(json!({"action": "stream", "sql": rows_sql, "file_format": "copy", "is_create": false})).1;
+    assert!(copy.ends_with("COPY \"query_result\" (\"id\", \"name\", \"is_ok\") FROM stdin;\n2\trow 2\tt\n3\trow 3\tf\n\\.\n") && !copy.contains("CREATE TABLE"), "{copy}");
+    assert_eq!(download(json!({"action": "stream", "sql": "SELECT * FROM electron_test_nothing"})), (400, r#"{"status":0,"message":"relation \"electron_test_nothing\" does not exist"}"#.to_string()));
+    assert_eq!(pgweb_refused(PORT, json!({"action": "stream", "sql": "SHOW all", "file_format": "jsonl"})), "SQL dumps and JSON Lines need SQL that reads rows (SELECT, WITH, VALUES or TABLE)");
+
+    // catalog and detail: every list and every part answers
+    for kind in ["tables", "views", "materialized_views", "columns", "indexes", "constraints", "primary_keys", "foreign_keys", "unique_constraints", "policies", "sequences", "functions", "procedures", "triggers", "internal_triggers", "extensions", "extension_relations", "extension_routines"] {
+        let list = pgweb_ok(PORT, json!({"action": "catalog", "kind": kind}));
+        assert!(list["columns"].is_array() && list["rows"].is_array(), "{kind}: {list}");
+    }
+    let tables = pgweb_ok(PORT, json!({"action": "catalog", "kind": "tables"}));
+    assert!(tables["rows"].as_array().unwrap().iter().any(|row| row["name"] == table && row["type"] == "Table"), "{tables}");
+    for part in ["overview", "indexes", "constraints", "statistics", "ddl", "triggers", "policies", "privileges", "partitions", "dependencies"] {
+        assert!(pgweb_ok(PORT, json!({"action": "detail", "table": table, "part": part}))["rows"].is_array(), "{part}");
+    }
+    assert_eq!(pgweb_ok(PORT, json!({"action": "detail", "table": table, "part": "indexes"}))["rows"].as_array().unwrap().len(), 1);
+    assert_eq!(pgweb_refused(PORT, json!({"action": "catalog", "kind": "nothing"})), "invalid catalog: nothing");
+    assert_eq!(pgweb_refused(PORT, json!({"action": "detail", "table": table, "part": "nothing"})), "invalid part: nothing");
+
+    // health and server
+    let health = pgweb_ok(PORT, json!({"action": "health"}));
+    assert_eq!(health["server"]["database"], sql("SELECT current_database()")[0]);
+    assert_eq!(health["upgrade"]["signals"].as_array().unwrap().iter().map(|signal| signal["name"].as_str().unwrap()).collect::<Vec<_>>(), ["Data size", "Connections", "Memory", "Work memory", "Write load", "Deadlocks"]);
+    assert!(["ok", "watch", "upgrade"].contains(&health["upgrade"]["verdict"].as_str().unwrap()));
+    assert!(health["size_bytes"].as_u64().unwrap() > 0 && health["long_queries"].is_array() && health["blocked"].is_array());
+    let server = pgweb_ok(PORT, json!({"action": "server"}));
+    assert!(server["overview"]["version"].is_string() && server["permissions"]["is_admin"].is_boolean());
+    assert!(server["databases"].as_array().unwrap().iter().any(|database| database["name"] == health["server"]["database"]));
+    assert!(server["roles"].is_array() && server["connections"].is_array());
+
+    sql("DROP TABLE IF EXISTS electron_test_grid, electron_test_grid_none");
 }

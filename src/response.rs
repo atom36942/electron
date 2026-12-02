@@ -20,6 +20,15 @@ pub fn ok<Message: serde::Serialize>(message: Message) -> Response {
     (StatusCode::OK, Json(Body { status: RESPONSE_STATUS_OK, message })).into_response()
 }
 
+// The same answer when the message is already JSON, as bytes: it is sent without being read again.
+pub fn ok_raw(message: Vec<u8>) -> Response {
+    let mut body = Vec::with_capacity(message.len() + 32);
+    body.extend_from_slice(b"{\"status\":1,\"message\":");
+    body.extend_from_slice(&message);
+    body.push(b'}');
+    ([(axum::http::header::CONTENT_TYPE, "application/json")], body).into_response()
+}
+
 pub struct Failure(pub StatusCode, pub String);
 
 impl Failure {

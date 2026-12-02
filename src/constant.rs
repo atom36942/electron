@@ -41,3 +41,22 @@ pub const PGWEB_SCHEMA: &str = "public";
 // A request that came through a proxy or tunnel carries one of these: internet traffic made to look local.
 pub const PGWEB_PROXY_HEADER: [&str; 7] = ["x-forwarded-for", "x-forwarded-host", "x-forwarded-proto", "forwarded", "x-real-ip", "cf-connecting-ip", "true-client-ip"];
 pub const PGWEB_HOST: [&str; 3] = ["localhost", "127.0.0.1", "[::1]"];
+pub const PGWEB_QUERY_TIMEOUT_SEC: u64 = 30;
+pub const PGWEB_STREAM_TIMEOUT_SEC: u64 = 300;
+pub const PGWEB_HEALTH_TIMEOUT_SEC: u64 = 20;
+pub const PGWEB_LONG_QUERY_SEC: u64 = 5;
+pub const PGWEB_HEALTH_IDLE_TRANSACTION_SEC: u64 = 60;
+pub const PGWEB_TOP_ROWS: i64 = 50;
+// the table grid
+pub const PGWEB_PAGE_ROWS: i64 = 1000;
+pub const PGWEB_PAGE_ROWS_MAX: i64 = 5000;
+pub const PGWEB_FILTER_MAX: usize = 10;
+pub const PGWEB_FILTER_OPERATOR: [&str; 10] = ["=", "<>", ">", "<", ">=", "<=", "LIKE", "ILIKE", "IS NULL", "IS NOT NULL"];
+// a grid cell over this size comes as a preview; the page reads the whole row when it needs the value
+pub const PGWEB_CUT_BYTES: usize = 16384;
+pub const PGWEB_CUT_PREVIEW_CHARS: usize = 1000;
+// the SQL console shows at most this many rows and this much data; a download sends every row
+pub const PGWEB_RESULT_ROWS_MAX: usize = 10000;
+pub const PGWEB_RESULT_BYTES_MAX: usize = 16 * 1024 * 1024;
+pub const PGWEB_INSERT_ROWS: usize = 500;
+pub const PGWEB_CHUNK_BYTES: usize = 65536;

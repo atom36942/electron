@@ -13,7 +13,7 @@ A minimal Postgres-first server in Rust: Postgres and one server, nothing else. 
 - A library is added only when writing it ourselves would be worse.
 - Each file reads top to bottom in the order things happen. Comments say why, never what.
 - A route is one word when one word says it (`/health`); so is a file name (`load.rs`, `schema.json`).
-- A file holds one major job and does it fully (`middleware.rs`: check every request against its entry). A new file is created when a new job appears, never to make a file shorter; it is split only past about 500 lines.
+- A file holds one major job and does it fully (`middleware.rs`: check every request against its entry). A new file is created when a new job appears, never to make a file shorter; it is split only past about 500 lines, along a real seam. `src/` is flat; only PgWeb, a tool of its own, has a folder.
 - A setting has one name everywhere: `.env`, `config.rs`, the code and every message (`config_postgres_url`).
 
 ## Settings
@@ -68,17 +68,29 @@ Every route is listed there once (`.add(Method::GET, "/health", health)`), with 
 | `GET /` | The server is running; touches nothing else. |
 | `GET /health` | Postgres answers: 200, else 503. |
 | `GET /page/{name}` | A page packed inside the program: `pgweb`. |
-| `POST /pgweb` | One PgWeb action (see PgWeb). |
+| `POST /pgweb` | One PgWeb action, named in the body (see PgWeb). |
 
 Every answer has one shape (`src/response.rs`): `{"status": 1, "message": ...}` when it worked, `{"status": 0, "message": ...}` when it did not, with the HTTP code saying why. An unknown path is 404 `route not found`; a wrong method is 405 `method not allowed`. A route returns `Answer`: `Ok(ok(...))` or `Err(Failure(code, message))`.
 
-## PgWeb (`src/pgweb.rs`, `src/pgweb.html`)
-A database tool beside Electron, separate from Electron's own database: it connects to any Postgres URL typed in its page.
-- `src/pgweb.html` is Atom's `static/pgweb.html`, copied unchanged: never edit it here; a change is made in Atom and copied again. A test fails when the served page differs from the file.
-- The page sends `{"action": ..., ...}` to `POST /pgweb`; the answer is the one shape, a failure is 400 with the raw message (`not_connected` when nothing is connected).
-- Built: `connect` (`dsn`), `disconnect`, `schema`, `info`. Not built yet (answer `pgweb action '<name>' is not built yet`): `rows`, `row`, `catalog`, `detail`, `query`, `cancel`, `stream`, `update_cell`, `insert_row`, `delete_row`, `health`, `server`.
+## PgWeb (`src/pgweb.rs`, `src/pgweb/`)
+A database tool beside Electron, separate from Electron's own database: it connects to any Postgres URL typed in its page. It is the one part with its own folder.
+| File | Its one job |
+|---|---|
+| `src/pgweb.rs` | The connection, the request check, the action list, the lists of what the database holds (`schema`, `info`, `catalog`, `detail`), and what the others share |
+| `src/pgweb/grid.rs` | The table grid: `rows`, `row`, `update_cell`, `insert_row`, `delete_row` |
+| `src/pgweb/console.rs` | The SQL console: `query`, `cancel`, `stream` (download), and the guards on typed SQL |
+| `src/pgweb/health.rs` | The two monitoring screens: `health`, `server` |
+| `src/pgweb/encode.rs` | Writes Postgres values, as the server sent them, straight into JSON bytes |
+| `src/pgweb/pgweb.html` | Atom's `static/pgweb.html`, copied unchanged: never edit it here; a change is made in Atom and copied again. A test fails when the served page differs from the file |
+| `src/pgweb/sql.json` | Atom's catalog and detail queries (`PGWEB_CATALOG_SQL`, `PGWEB_DETAIL_SQL` of its `function/pgweb_catalog.py`), taken as they are: never edit it here |
+
+- One route, `POST /pgweb`: the page sends `{"action": ..., ...}`; the answer is the one shape, a failure is 400 with the raw message (`not_connected` when nothing is connected). A download (`stream`) is sent as a file. The page sends yes/no as `1`/`0`: read them with `flag`, never `as_bool`.
 - It answers only when `config_is_pgweb=true`, from this machine (loopback address, `localhost` host, no proxy header), from its own page (origin) and with `Content-Type: application/json`. Open it as `http://localhost:<port>/page/pgweb`.
-- One connection at a time, shared by everyone using the page; connecting again replaces it. Its shown URL has the password hidden.
+- One connection at a time, shared by everyone using the page; connecting again replaces it. Its shown URL has the password hidden. Two pools: one read and write, one whose every connection is read-only (read-only mode needs no transaction).
+- Only the `public` schema. A name is always quoted (`ident`), a value always a parameter sent as text and cast in SQL (`($1::text)::<type>`).
+- Speed, by design: rows go from the server's bytes to JSON in one pass (`encode.rs`), with no value built in between; a type `encode.rs` does not know is cast to text in SQL (`readable`), so any result can be shown; PgWeb's own statements are kept on their connection (`readable`, `query_kept`: one trip to the database, not two) while typed SQL is never kept (`readable_once`); a typed SELECT runs in one trip (`query_typed`); queries that do not depend on each other are sent together (`tokio::try_join!`); a download is passed on from Postgres's own COPY in chunks.
+- Values are written as the page expects: whole numbers as numbers (as text beyond 2^53), `numeric` as text, dates and timestamps in ISO form, `json`/`jsonb` as their text, arrays as lists.
+- Where it differs from Atom's PgWeb: a type the writer does not know (interval, range, geometry) shows as Postgres writes it; a script of several statements answers the rows of its last statement (as text) or `OK: N statements`; a statement without rows answers its status rebuilt from its first words (`UPDATE 3`); `users.password` accepts only an existing argon2 hash until Electron has password hashing (with login).
 
 ## Run and test
 - Run: `cargo run --release` (port 3000, or `PORT`).
