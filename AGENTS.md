@@ -6,7 +6,7 @@ A minimal Postgres-first server in Rust: Postgres and one server, nothing else. 
 - One way to do each thing. If a rule needs an exception, change the rule.
 - Postgres owns the data (types, checks, uniqueness, filter, sort, page). Rust owns the request (token, role, rate limit, cache, hashing). A trigger is only ever a guard; no business logic in the database.
 - Fail at startup, not at run time: anything wrong stops the server with a message naming the problem; all problems of a step are listed at once.
-- No bare value in logic: every number and fixed string is a named constant with its unit (`_SEC`, `_KB`, `_MAX`).
+- No bare value in logic: every number and fixed value is a named constant with its unit (`_SEC`, `_KB`, `_MAX`). A message is written where it is raised.
 - A rule that code can check is checked (a test or startup), not left as a sentence.
 - No leftovers: no unused code, commented-out code, compatibility code or "for later" hook.
 - A feature is added only when a real project needs it, and it arrives with its test.
@@ -51,7 +51,7 @@ A list of tables: `{"name", "column": [{"name", "datatype", "null"}]}`; every ke
 | `GET /` | The server is running; touches nothing else. |
 | `GET /health` | Postgres answers: 200, else 503. |
 
-Every JSON answer is `{"status": 1 or 0, "message": ...}`.
+Every answer has one shape (`src/response.rs`): `{"status": 1, "message": ...}` when it worked, `{"status": 0, "message": ...}` when it did not, with the HTTP code saying why. An unknown path is 404 `route not found`; a wrong method is 405 `method not allowed`. A route returns `Answer`: `Ok(ok(...))` or `Err(Failure(code, message))`.
 
 ## Run and test
 - Run: `cargo run --release` (port 8000, or `PORT`).
@@ -59,4 +59,4 @@ Every JSON answer is `{"status": 1 or 0, "message": ...}`.
 - Never print `.env` values (key names only). Commit and push only when asked.
 
 ## Not yet
-TLS to Postgres (the pool is `NoTls`); the 404 for an unknown path has an empty body; in read-only mode nothing checks that the schema's tables exist.
+TLS to Postgres (the pool is `NoTls`); a panic inside a route closes the connection without an answer; in read-only mode nothing checks that the schema's tables exist.

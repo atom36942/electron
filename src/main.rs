@@ -2,10 +2,12 @@ mod config;
 mod constant;
 mod load;
 mod postgres;
+mod response;
 
-use axum::{extract::State, http::StatusCode, routing::get, Json, Router};
+use axum::{extract::State, http::StatusCode, routing::get, Router};
 use deadpool_postgres::Pool;
-use serde_json::{json, Value};
+
+use response::{ok, Answer, Failure};
 
 #[tokio::main]
 async fn main() {
@@ -44,7 +46,7 @@ async fn main() {
 
     // 4. serve
     let port = port_read();
-    let app = Router::new().route("/", get(index)).route("/health", get(health)).with_state(pool);
+    let app = Router::new().route("/", get(index)).route("/health", get(health)).fallback(response::route_not_found).method_not_allowed_fallback(response::method_not_allowed).with_state(pool);
     let listener = match tokio::net::TcpListener::bind(("0.0.0.0", port)).await {
         Ok(listener) => listener,
         Err(error) => stop(&[format!("port {port} cannot be opened: {error}")]),
@@ -75,17 +77,15 @@ fn stop(messages: &[String]) -> ! {
 }
 
 // The server is running. Touches nothing else.
-async fn index() -> Json<Value> {
-    Json(json!({"status": 1, "message": "ok"}))
+async fn index() -> Answer {
+    Ok(ok("ok"))
 }
 
 // The server can do its work: Postgres answers.
-async fn health(State(pool): State<Pool>) -> (StatusCode, Json<Value>) {
-    match postgres::ping(&pool).await {
-        Ok(()) => (StatusCode::OK, Json(json!({"status": 1, "message": "ok"}))),
-        Err(error) => {
-            eprintln!("electron: {error}");
-            (StatusCode::SERVICE_UNAVAILABLE, Json(json!({"status": 0, "message": "postgres cannot be reached"})))
-        }
+async fn health(State(pool): State<Pool>) -> Answer {
+    if let Err(error) = postgres::ping(&pool).await {
+        eprintln!("electron: {error}");
+        return Err(Failure(StatusCode::SERVICE_UNAVAILABLE, "postgres cannot be reached"));
     }
+    Ok(ok("ok"))
 }

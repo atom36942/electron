@@ -2,6 +2,10 @@
 
 pub const PORT: u16 = 8000;
 
+// response
+pub const RESPONSE_STATUS_OK: u8 = 1;
+pub const RESPONSE_STATUS_FAILURE: u8 = 0;
+
 // env
 pub const ENV_FILE: &str = ".env";
 pub const ENV_KEY_PREFIX: &str = "config_";

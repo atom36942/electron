@@ -7,8 +7,6 @@ use std::path::PathBuf;
 use std::process::{Child, Command, Output, Stdio};
 use std::time::{Duration, Instant};
 
-use serde_json::{json, Value};
-
 const START_TIMEOUT_SEC: u64 = 10;
 const TOKEN_SECRET_KEY: &str = "0123456789abcdef0123456789abcdef";
 const ROOT_USER_PASSWORD: &str = "password-1";
@@ -30,15 +28,14 @@ fn wait_until_listening(port: u16) {
     }
 }
 
-// One GET request; returns the status code and the body as JSON (null when the body is empty).
-fn get(port: u16, path: &str) -> (u16, Value) {
+// One request; returns the status code and the body exactly as sent.
+fn request(port: u16, method: &str, path: &str) -> (u16, String) {
     let mut stream = TcpStream::connect(("127.0.0.1", port)).expect("the server accepts a connection");
-    write!(stream, "GET {path} HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n").unwrap();
+    write!(stream, "{method} {path} HTTP/1.1\r\nHost: localhost\r\nContent-Length: 0\r\nConnection: close\r\n\r\n").unwrap();
     let mut response = String::new();
     stream.read_to_string(&mut response).unwrap();
     let (head, body) = response.split_once("\r\n\r\n").expect("a response has a head and a body");
-    let status = head.split(' ').nth(1).expect("a status code").parse().expect("a numeric status code");
-    (status, if body.is_empty() { Value::Null } else { serde_json::from_str(body).expect("a JSON body") })
+    (head.split(' ').nth(1).expect("a status code").parse().expect("a numeric status code"), body.to_string())
 }
 
 fn postgres_url() -> String {
@@ -109,9 +106,11 @@ fn routes_answer() {
     let child = Command::new(env!("CARGO_BIN_EXE_electron")).env("PORT", PORT.to_string()).stdout(Stdio::null()).stderr(Stdio::null()).spawn().expect("the server binary starts");
     let _server = Server(child);
     wait_until_listening(PORT);
-    assert_eq!(get(PORT, "/"), (200, json!({"status": 1, "message": "ok"})));
-    assert_eq!(get(PORT, "/health"), (200, json!({"status": 1, "message": "ok"})));
-    assert_eq!(get(PORT, "/nothing").0, 404);
+    assert_eq!(request(PORT, "GET", "/"), (200, r#"{"status":1,"message":"ok"}"#.to_string()));
+    assert_eq!(request(PORT, "GET", "/health"), (200, r#"{"status":1,"message":"ok"}"#.to_string()));
+    // Every failure has the same shape.
+    assert_eq!(request(PORT, "GET", "/nothing"), (404, r#"{"status":0,"message":"route not found"}"#.to_string()));
+    assert_eq!(request(PORT, "POST", "/health"), (405, r#"{"status":0,"message":"method not allowed"}"#.to_string()));
 }
 
 #[test]
