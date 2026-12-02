@@ -19,7 +19,7 @@ A minimal Postgres-first server in Rust: Postgres and one server, nothing else. 
 ## Settings
 The single source of truth is `src/config.rs`: the `Config` struct holds exactly the settings needed to start the project, each field named as its `.env` key, and nothing else. Anything derived from them (the loaded schema, its shape) is internal and lives in the code that uses it. `src/load.rs` reads and checks them; a test fails when a key is not a field of `Config`. The code reads a setting only as `config.<key>` (`config.config_is_read_only`).
 
-This project has 7 settings, all mandatory, all in `.env`:
+This project has 6 settings, all mandatory, all in `.env`:
 | Key | Value |
 |---|---|
 | `config_postgres_url` | The one Postgres database |
@@ -27,7 +27,6 @@ This project has 7 settings, all mandatory, all in `.env`:
 | `config_root_user_password` | Password of the admin user; 8+ characters |
 | `config_is_read_only` | `false`: the main database. `true`: a read replica |
 | `config_postgres_schema_path` | Path of the JSON file that lists the tables (`schema.json`) |
-| `config_is_pgweb` | `true`: PgWeb works, on this machine only. `false`: it refuses every request |
 | `config_api_path` | Path of the JSON file with one entry per route (`api.json`) |
 
 - `.env`: one `key=value` per line, no quotes. A missing, empty, repeated or unknown key stops startup. There is no `.env.example`; this table and `src/config.rs` are the list.
@@ -85,7 +84,7 @@ A database tool beside Electron, separate from Electron's own database: it conne
 | `src/pgweb/sql.json` | Atom's catalog and detail queries (`PGWEB_CATALOG_SQL`, `PGWEB_DETAIL_SQL` of its `function/pgweb_catalog.py`), taken as they are: never edit it here |
 
 - One route, `POST /pgweb`: the page sends `{"action": ..., ...}`; the answer is the one shape, a failure is 400 with the raw message (`not_connected` when nothing is connected). A download (`stream`) is sent as a file. The page sends yes/no as `1`/`0`: read them with `flag`, never `as_bool`.
-- It answers only when `config_is_pgweb=true`, from this machine (loopback address, `localhost` host, no proxy header), from its own page (origin) and with `Content-Type: application/json`. Open it as `http://localhost:<port>/page/pgweb`.
+- It has no setting. It answers only this machine (loopback address, `localhost` host, no proxy header), its own page (origin) and `Content-Type: application/json`, so on a deployed server, where requests arrive through a proxy, it always refuses. To switch it off anywhere, set `"is_active": false` on `POST /pgweb` in `api.json`. Open it as `http://localhost:<port>/page/pgweb`.
 - One connection at a time, shared by everyone using the page; connecting again replaces it. Its shown URL has the password hidden. Two pools: one read and write, one whose every connection is read-only (read-only mode needs no transaction).
 - Only the `public` schema. A name is always quoted (`ident`), a value always a parameter sent as text and cast in SQL (`($1::text)::<type>`).
 - Speed, by design: rows go from the server's bytes to JSON in one pass (`encode.rs`), with no value built in between; a type `encode.rs` does not know is cast to text in SQL (`readable`), so any result can be shown; PgWeb's own statements are kept on their connection (`readable`, `query_kept`: one trip to the database, not two) while typed SQL is never kept (`readable_once`); a typed SELECT runs in one trip (`query_typed`); queries that do not depend on each other are sent together (`tokio::try_join!`); a download is passed on from Postgres's own COPY in chunks.

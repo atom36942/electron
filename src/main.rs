@@ -36,7 +36,6 @@ async fn main() {
     }
     println!("electron: config_is_read_only={}", config.config_is_read_only);
     println!("electron: config_postgres_schema_path={} (tables: {})", config.config_postgres_schema_path, postgres_schema.len());
-    println!("electron: config_is_pgweb={}", config.config_is_pgweb);
     println!("electron: config_api_path={} (routes: {})", config.config_api_path, api.len());
 
     // 2. postgres

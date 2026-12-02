@@ -1,7 +1,7 @@
 // PgWeb: a database tool beside Electron. Its page (`pgweb/pgweb.html`, Atom's page, unchanged)
 // sends one `action` at a time to POST /pgweb (the route is in `router.rs`). It connects to any
-// Postgres URL typed in the page, so it answers only this machine, and only when config_is_pgweb
-// is true. This file holds the connection, the actions that list what the database holds, and
+// Postgres URL typed in the page, so it answers only this machine, whatever the settings say; to
+// switch it off, set its route's `is_active` to false in `api.json`. This file holds the connection, the actions that list what the database holds, and
 // what the others share; the table grid is in `pgweb/grid.rs`, the SQL console in
 // `pgweb/console.rs`, the health and server screens in `pgweb/health.rs`, and `pgweb/encode.rs`
 // writes the rows.
@@ -68,8 +68,8 @@ impl Pgweb {
 }
 
 // One action. A failure answers 400 with the raw message, which a SQL console needs.
-pub async fn action(pgweb: &Pgweb, config_is_pgweb: bool, address: SocketAddr, headers: &HeaderMap, body: &str) -> Answer {
-    request_check(config_is_pgweb, address, headers)?;
+pub async fn action(pgweb: &Pgweb, address: SocketAddr, headers: &HeaderMap, body: &str) -> Answer {
+    request_check(address, headers)?;
     let bad_request = |message: String| Failure::new(StatusCode::BAD_REQUEST, message);
     let body: Value = serde_json::from_str(body).map_err(|error| bad_request(format!("the body is not valid JSON: {error}")))?;
     let name = body.get("action").and_then(Value::as_str).ok_or_else(|| bad_request("action is required".to_string()))?;
@@ -107,11 +107,8 @@ pub async fn action(pgweb: &Pgweb, config_is_pgweb: bool, address: SocketAddr, h
 // PgWeb runs on any database it can reach, so each check closes a different hole: a proxy or
 // tunnel makes internet traffic look local, and a website open in the developer's browser can
 // send requests to localhost.
-fn request_check(config_is_pgweb: bool, address: SocketAddr, headers: &HeaderMap) -> Result<(), Failure> {
+fn request_check(address: SocketAddr, headers: &HeaderMap) -> Result<(), Failure> {
     let header_text = |name: header::HeaderName| headers.get(name).and_then(|value| value.to_str().ok()).unwrap_or_default().to_lowercase();
-    if !config_is_pgweb {
-        return Err(Failure::new(StatusCode::NOT_FOUND, "pgweb is disabled; set config_is_pgweb=true to use it locally"));
-    }
     if PGWEB_PROXY_HEADER.iter().any(|name| headers.contains_key(*name)) {
         return Err(Failure::new(StatusCode::FORBIDDEN, "pgweb is not available through a proxy or tunnel"));
     }
@@ -464,8 +461,8 @@ mod tests {
         pairs.iter().map(|(name, value)| (header::HeaderName::from_static(name), value.parse().unwrap())).collect()
     }
 
-    fn refused(config_is_pgweb: bool, address: &str, pairs: &[(&'static str, &'static str)]) -> (u16, String) {
-        let failure = request_check(config_is_pgweb, address.parse().unwrap(), &headers(pairs)).err().expect("the request is refused");
+    fn refused(address: &str, pairs: &[(&'static str, &'static str)]) -> (u16, String) {
+        let failure = request_check(address.parse().unwrap(), &headers(pairs)).err().expect("the request is refused");
         (failure.0.as_u16(), failure.1)
     }
 
@@ -473,18 +470,17 @@ mod tests {
 
     #[test]
     fn local_request_from_the_page_is_accepted() {
-        assert!(request_check(true, "127.0.0.1:5000".parse().unwrap(), &headers(&GOOD)).is_ok());
-        assert!(request_check(true, "[::1]:5000".parse().unwrap(), &headers(&[("host", "[::1]:8000"), ("content-type", "application/json; charset=utf-8"), ("origin", "http://[::1]:8000")])).is_ok());
+        assert!(request_check("127.0.0.1:5000".parse().unwrap(), &headers(&GOOD)).is_ok());
+        assert!(request_check("[::1]:5000".parse().unwrap(), &headers(&[("host", "[::1]:8000"), ("content-type", "application/json; charset=utf-8"), ("origin", "http://[::1]:8000")])).is_ok());
     }
 
     #[test]
     fn every_other_request_is_refused() {
-        assert_eq!(refused(false, "127.0.0.1:5000", &GOOD), (404, "pgweb is disabled; set config_is_pgweb=true to use it locally".to_string()));
-        assert_eq!(refused(true, "127.0.0.1:5000", &[GOOD[0], GOOD[1], ("x-forwarded-for", "1.2.3.4")]).0, 403);
-        assert_eq!(refused(true, "10.0.0.5:5000", &GOOD), (403, "pgweb is restricted to localhost".to_string()));
-        assert_eq!(refused(true, "127.0.0.1:5000", &[("host", "evil.example:8000"), GOOD[1]]).0, 403);
-        assert_eq!(refused(true, "127.0.0.1:5000", &[GOOD[0], GOOD[1], ("origin", "http://evil.example")]), (403, "pgweb only accepts requests from its own page".to_string()));
-        assert_eq!(refused(true, "127.0.0.1:5000", &[GOOD[0], ("content-type", "text/plain")]).0, 415);
+        assert_eq!(refused("127.0.0.1:5000", &[GOOD[0], GOOD[1], ("x-forwarded-for", "1.2.3.4")]).0, 403);
+        assert_eq!(refused("10.0.0.5:5000", &GOOD), (403, "pgweb is restricted to localhost".to_string()));
+        assert_eq!(refused("127.0.0.1:5000", &[("host", "evil.example:8000"), GOOD[1]]).0, 403);
+        assert_eq!(refused("127.0.0.1:5000", &[GOOD[0], GOOD[1], ("origin", "http://evil.example")]), (403, "pgweb only accepts requests from its own page".to_string()));
+        assert_eq!(refused("127.0.0.1:5000", &[GOOD[0], ("content-type", "text/plain")]).0, 415);
     }
 
     #[test]

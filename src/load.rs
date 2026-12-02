@@ -12,9 +12,8 @@ const KEY_TOKEN_SECRET_KEY: &str = "config_token_secret_key";
 const KEY_ROOT_USER_PASSWORD: &str = "config_root_user_password";
 const KEY_IS_READ_ONLY: &str = "config_is_read_only";
 const KEY_POSTGRES_SCHEMA_PATH: &str = "config_postgres_schema_path";
-const KEY_IS_PGWEB: &str = "config_is_pgweb";
 const KEY_API_PATH: &str = "config_api_path";
-const KEYS: [&str; 7] = [KEY_POSTGRES_URL, KEY_TOKEN_SECRET_KEY, KEY_ROOT_USER_PASSWORD, KEY_IS_READ_ONLY, KEY_POSTGRES_SCHEMA_PATH, KEY_IS_PGWEB, KEY_API_PATH];
+const KEYS: [&str; 6] = [KEY_POSTGRES_URL, KEY_TOKEN_SECRET_KEY, KEY_ROOT_USER_PASSWORD, KEY_IS_READ_ONLY, KEY_POSTGRES_SCHEMA_PATH, KEY_API_PATH];
 
 // One source, never both: the `.env` file in the folder Electron is started from; only when that
 // file does not exist, the process environment (how a host such as Azure passes settings).
@@ -117,7 +116,6 @@ fn check(pairs: Vec<(String, String)>) -> Result<Config, Vec<String>> {
         }
     };
     let is_read_only = flag(KEY_IS_READ_ONLY);
-    let is_pgweb = flag(KEY_IS_PGWEB);
     if !errors.is_empty() {
         return Err(errors);
     }
@@ -127,7 +125,6 @@ fn check(pairs: Vec<(String, String)>) -> Result<Config, Vec<String>> {
         config_root_user_password: root_user_password,
         config_is_read_only: is_read_only,
         config_postgres_schema_path: value(KEY_POSTGRES_SCHEMA_PATH),
-        config_is_pgweb: is_pgweb,
         config_api_path: value(KEY_API_PATH),
     })
 }
@@ -229,7 +226,7 @@ fn name_is_valid(name: &str) -> bool {
 mod tests {
     use super::*;
 
-    const GOOD: &str = "# electron\nconfig_postgres_url=postgres://localhost/electron_agent?sslmode=disable\n\nconfig_token_secret_key=0123456789abcdef0123456789abcdef\nconfig_root_user_password=password-1\nconfig_is_read_only=false\nconfig_postgres_schema_path=schema.json\nconfig_is_pgweb=true\nconfig_api_path=api.json\n";
+    const GOOD: &str = "# electron\nconfig_postgres_url=postgres://localhost/electron_agent?sslmode=disable\n\nconfig_token_secret_key=0123456789abcdef0123456789abcdef\nconfig_root_user_password=password-1\nconfig_is_read_only=false\nconfig_postgres_schema_path=schema.json\nconfig_api_path=api.json\n";
 
     fn keys(text: &str) -> Result<Config, Vec<String>> {
         check(file_pairs(text)?)
@@ -253,14 +250,13 @@ mod tests {
     }
 
     #[test]
-    fn seven_keys_are_read() {
+    fn six_keys_are_read() {
         let config = keys(GOOD).ok().expect("the settings are accepted");
         assert_eq!(config.config_postgres_url, "postgres://localhost/electron_agent?sslmode=disable");
         assert_eq!(config.config_token_secret_key, "0123456789abcdef0123456789abcdef");
         assert_eq!(config.config_root_user_password, "password-1");
         assert!(!config.config_is_read_only);
         assert_eq!(config.config_postgres_schema_path, "schema.json");
-        assert!(config.config_is_pgweb);
         assert_eq!(config.config_api_path, "api.json");
     }
 
@@ -298,7 +294,7 @@ mod tests {
 
     #[test]
     fn line_without_equals_stops() {
-        assert_eq!(errors(&format!("{GOOD}hello\n")), [".env line 10: expected key=value"]);
+        assert_eq!(errors(&format!("{GOOD}hello\n")), [".env line 9: expected key=value"]);
     }
 
     #[test]

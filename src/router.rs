@@ -90,5 +90,5 @@ async fn page(Path(name): Path<String>) -> Answer {
 
 // One PgWeb action, named in the body.
 async fn pgweb_action(State(app): State<App>, ConnectInfo(address): ConnectInfo<SocketAddr>, headers: HeaderMap, body: String) -> Answer {
-    pgweb::action(&app.pgweb, app.config.config_is_pgweb, address, &headers, &body).await
+    pgweb::action(&app.pgweb, address, &headers, &body).await
 }

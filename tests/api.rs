@@ -85,7 +85,6 @@ fn sql(query: &str) -> Vec<String> {
 struct Deployment {
     folder: PathBuf,
     is_read_only: bool,
-    is_pgweb: bool,
 }
 
 impl Deployment {
@@ -94,7 +93,7 @@ impl Deployment {
         // Empty on every run: a file left by an earlier run would change the result.
         let _ = std::fs::remove_dir_all(&folder);
         std::fs::create_dir_all(&folder).unwrap();
-        let deployment = Deployment { folder, is_read_only: false, is_pgweb: true };
+        let deployment = Deployment { folder, is_read_only: false };
         deployment.api(include_str!("../api.json"));
         deployment
     }
@@ -117,7 +116,6 @@ impl Deployment {
             .env("config_root_user_password", ROOT_USER_PASSWORD)
             .env("config_is_read_only", self.is_read_only.to_string())
             .env("config_postgres_schema_path", "schema.json")
-            .env("config_is_pgweb", self.is_pgweb.to_string())
             .env("config_api_path", "api.json");
         command
     }
@@ -280,14 +278,15 @@ fn pgweb_page_and_first_actions() {
     sql("DROP TABLE IF EXISTS electron_test_pgweb");
 }
 
+// PgWeb has no setting of its own: like any route, it is switched off in api.json.
 #[test]
-fn pgweb_is_refused_when_disabled() {
+fn pgweb_is_switched_off_in_api_json() {
     const PORT: u16 = 8055;
-    let mut deployment = Deployment::new("pgweb_disabled");
-    deployment.is_pgweb = false;
+    let deployment = Deployment::new("pgweb_disabled");
+    deployment.api(&api_with("POST /pgweb", r#"{"id": 4, "is_active": false, "rate_limit": null}"#));
     deployment.schema(r#"[{"name": "electron_test_pgweb_off", "column": [{"name": "name", "datatype": "text", "null": false}]}]"#);
     let _server = deployment.serve(PORT);
-    assert_eq!(pgweb(PORT, json!({"action": "schema"})), (404, json!({"status": 0, "message": "pgweb is disabled; set config_is_pgweb=true to use it locally"})));
+    assert_eq!(pgweb(PORT, json!({"action": "schema"})), (404, json!({"status": 0, "message": "route not found"})));
     sql("DROP TABLE IF EXISTS electron_test_pgweb_off");
 }
 
