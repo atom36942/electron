@@ -72,13 +72,36 @@ fn postgres_url() -> String {
 
 // Runs SQL on the test database and returns the first column of each row as text.
 fn sql(query: &str) -> Vec<String> {
+    sql_try(query).expect("the query runs")
+}
+
+// The same, for SQL the database may refuse: the refusal is its message.
+fn sql_try(query: &str) -> Result<Vec<String>, String> {
     let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
     runtime.block_on(async {
         let (client, connection) = tokio_postgres::connect(&postgres_url(), tokio_postgres::NoTls).await.expect("the test database answers");
         tokio::spawn(connection);
-        let rows = client.simple_query(query).await.expect("the query runs");
-        rows.iter().filter_map(|message| if let tokio_postgres::SimpleQueryMessage::Row(row) = message { Some(row.get(0).unwrap_or("").to_string()) } else { None }).collect()
+        let rows = client.simple_query(query).await.map_err(|error| error.as_db_error().map_or(error.to_string(), |error| error.message().to_string()))?;
+        Ok(rows.iter().filter_map(|message| if let tokio_postgres::SimpleQueryMessage::Row(row) = message { Some(row.get(0).unwrap_or("").to_string()) } else { None }).collect())
     })
+}
+
+// The parts of a schema.json, for a test to put together.
+fn column(name: &str, datatype: &str, is_not_null: bool, default: Option<&str>) -> Value {
+    json!({"name": name, "datatype": datatype, "is_not_null": is_not_null, "default": default, "identity": null, "old_name": null})
+}
+
+fn table(columns: Vec<Value>) -> Value {
+    json!({"column": columns, "primary_key": [], "unique": [], "index": [], "check": [], "is_update_disabled": false, "is_delete_disabled": false})
+}
+
+fn schema(is_guarded: bool, tables: Value) -> Value {
+    json!({"control": {"extension": [], "is_updated_at_set": is_guarded, "is_truncate_disabled": is_guarded, "is_root_user_set": false}, "table": tables, "sql": {}})
+}
+
+// One table with one text column and no rule or guard.
+fn schema_plain(table_name: &str) -> String {
+    schema(false, json!({table_name: table(vec![column("name", "text", true, None)])})).to_string()
 }
 
 // A deployment in its own empty folder: no .env there, so the settings come from the environment.
@@ -151,12 +174,23 @@ fn routes_answer() {
     // Every failure has the same shape.
     assert_eq!(request(PORT, "GET", "/nothing"), (404, r#"{"status":0,"message":"route not found"}"#.to_string()));
     assert_eq!(request(PORT, "POST", "/health"), (405, r#"{"status":0,"message":"method not allowed"}"#.to_string()));
+
+    // The repo's schema.json switches the root user on: it is user 1, its password stored as a hash.
+    const ROOT: &str = "SELECT username || ' ' || role || ' ' || (password LIKE '$argon2id$%') FROM users WHERE id = 1";
+    assert_eq!(sql(ROOT), ["admin 1 true"]);
+    // The password of .env always wins: one changed in the database is set again at the next start.
+    drop(_server);
+    sql("UPDATE users SET password = 'changed' WHERE id = 1");
+    let child = Command::new(env!("CARGO_BIN_EXE_electron")).env("PORT", PORT.to_string()).stdout(Stdio::null()).stderr(Stdio::null()).spawn().expect("the server binary starts");
+    let _server = Server(child);
+    wait_until_listening(PORT);
+    assert_eq!(sql(ROOT), ["admin 1 true"]);
 }
 
 #[test]
 fn unreachable_postgres_stops_startup() {
     let deployment = Deployment::new("unreachable");
-    deployment.schema(r#"[{"name": "electron_test_none", "column": [{"name": "name", "datatype": "text", "null": false}]}]"#);
+    deployment.schema(&schema_plain("electron_test_none"));
     let (code, message) = deployment.stops("postgres://localhost:1/nothing");
     assert_eq!(code, Some(1));
     assert!(message.contains("electron: postgres cannot be reached"), "got: {message}");
@@ -169,15 +203,17 @@ fn schema_file_problems_stop_startup() {
     assert_eq!(code, Some(1));
     assert!(message.contains("'config_postgres_schema_path': file 'schema.json' cannot be read"), "got: {message}");
 
-    deployment.schema(r#"[{"name": "electron_test_none", "column": [{"name": "name", "datatype": "text"}]}]"#);
+    // a missing key names its table and column
+    deployment.schema(&schema_plain("electron_test_none").replace(r#","old_name":null"#, ""));
     let (code, message) = deployment.stops(&postgres_url());
     assert_eq!(code, Some(1));
-    assert!(message.contains("'schema.json' is not a valid schema: missing field `null`"), "got: {message}");
+    assert!(message.contains("'schema.json': table 'electron_test_none' column 'name': missing field `old_name`"), "got: {message}");
 
-    deployment.schema(r#"[{"name": "electron_test_none", "column": [{"name": "name", "datatype": "varchar", "null": false}]}]"#);
+    deployment.schema(&schema(false, json!({"electron_test_none": table(vec![column("name", "varchar", true, None), column("deleted_at", "timestamptz", false, None)])})).to_string());
     let (code, message) = deployment.stops(&postgres_url());
     assert_eq!(code, Some(1));
     assert!(message.contains("datatype 'varchar' must be one of"), "got: {message}");
+    assert!(message.contains("column 'deleted_at' is not allowed"), "got: {message}");
     assert_eq!(sql("SELECT to_regclass('electron_test_none')::text IS NULL"), ["t"]);
 }
 
@@ -185,50 +221,129 @@ fn schema_file_problems_stop_startup() {
 fn schema_is_applied_and_only_adds() {
     const PORT: u16 = 8053;
     const COLUMNS: &str = "SELECT string_agg(column_name || ' ' || data_type || ' ' || is_nullable, ', ' ORDER BY ordinal_position) FROM information_schema.columns WHERE table_name = 'electron_test_apply'";
-    sql("DROP TABLE IF EXISTS electron_test_apply, electron_test_replica");
+    const CLEAN: &str = "DROP VIEW IF EXISTS electron_test_apply_view; DROP TABLE IF EXISTS electron_test_apply, electron_test_replica";
+    sql(CLEAN);
     let mut deployment = Deployment::new("schema_apply");
+    let id = json!({"name": "id", "datatype": "bigint", "is_not_null": true, "default": null, "identity": "always", "old_name": null});
+    let fixed = || vec![id.clone(), column("updated_at", "timestamptz", false, None)];
 
-    // A missing table is created with the base columns and its own.
-    deployment.schema(r#"[{"name": "electron_test_apply", "column": [{"name": "name", "datatype": "text", "null": false}]}]"#);
+    // A missing table is created with exactly its columns, and its rules and guards.
+    let mut columns = fixed();
+    columns.extend([column("name", "text", true, None), column("score", "smallint", false, Some("1"))]);
+    let mut first = table(columns);
+    first["primary_key"] = json!(["id"]);
+    first["unique"] = json!([["name"]]);
+    first["index"] = json!([{"method": "btree", "on": "lower(name)"}]);
+    first["check"] = json!([{"name": "electron_test_apply_score", "sql": "score between 1 and 5"}]);
+    deployment.schema(&schema(true, json!({"electron_test_apply": first})).to_string());
     deployment.starts(PORT);
-    let created = "id bigint NO, created_at timestamp with time zone NO, created_by_id bigint YES, updated_at timestamp with time zone YES, updated_by_id bigint YES, name text NO";
+    let created = "id bigint NO, updated_at timestamp with time zone YES, name text NO, score smallint YES";
     assert_eq!(sql(COLUMNS), [created]);
+    assert_eq!(sql("SELECT indexname::text FROM pg_indexes WHERE tablename = 'electron_test_apply' ORDER BY 1"), ["electron_test_apply_lower_name_btree", "electron_test_apply_name_unique", "electron_test_apply_pkey"]);
 
     // Starting again changes nothing, and rows are kept.
-    sql("INSERT INTO electron_test_apply (name) VALUES ('first')");
+    sql("INSERT INTO electron_test_apply (name) VALUES ('first'), ('second'), ('third'), ('fourth')");
     deployment.starts(PORT);
     assert_eq!(sql(COLUMNS), [created]);
-    assert_eq!(sql("SELECT id::text || ' ' || name FROM electron_test_apply"), ["1 first"]);
+    assert_eq!(sql("SELECT id::text || ' ' || name || ' ' || score FROM electron_test_apply WHERE id = 1"), ["1 first 1"]);
 
-    // A missing column is added; a column the schema no longer lists is left alone.
-    deployment.schema(r#"[{"name": "electron_test_apply", "column": [{"name": "joined_at", "datatype": "timestamptz", "null": true}]}]"#);
+    // Postgres now refuses what the rules and guards forbid.
+    assert_eq!(sql_try("INSERT INTO electron_test_apply (name) VALUES ('first')").unwrap_err(), r#"duplicate key value violates unique constraint "electron_test_apply_name_unique""#);
+    assert!(sql_try("UPDATE electron_test_apply SET score = 7 WHERE id = 2").unwrap_err().contains(r#"violates check constraint "electron_test_apply_score""#));
+    assert_eq!(sql("UPDATE electron_test_apply SET score = 5 WHERE id = 2 RETURNING updated_at IS NOT NULL"), ["t"]);
+    assert_eq!(sql_try("TRUNCATE electron_test_apply").unwrap_err(), "electron_test_apply: truncate is disabled");
+    sql("DELETE FROM electron_test_apply WHERE id > 2");
+    // what another service adds to the table is never disturbed
+    sql("CREATE INDEX electron_test_apply_other ON electron_test_apply (score); ALTER TABLE electron_test_apply ADD COLUMN other text, ADD CONSTRAINT electron_test_apply_other_check CHECK (other <> '')");
+
+    // A column is renamed and one added; a default is set again; a check whose SQL changed is
+    // replaced; a guard switched off is removed and another added; the schema's own SQL runs.
+    let mut columns = fixed();
+    columns.extend([json!({"name": "title", "datatype": "text", "is_not_null": true, "default": null, "identity": null, "old_name": "name"}), column("score", "smallint", false, Some("2")), column("joined_at", "timestamptz", false, None)]);
+    let mut second = table(columns);
+    second["primary_key"] = json!(["id"]);
+    second["check"] = json!([{"name": "electron_test_apply_score", "sql": "score between 1 and 10"}]);
+    second["is_delete_disabled"] = json!(true);
+    let mut changed = schema(false, json!({"electron_test_apply": second}));
+    changed["sql"] = json!({"view": "CREATE OR REPLACE VIEW electron_test_apply_view AS SELECT id, title FROM electron_test_apply"});
+    deployment.schema(&changed.to_string());
     deployment.starts(PORT);
-    assert_eq!(sql(COLUMNS), [format!("{created}, joined_at timestamp with time zone YES")]);
+    let renamed = format!("{}, other text YES, joined_at timestamp with time zone YES", created.replace("name text", "title text"));
+    assert_eq!(sql("SELECT conname::text FROM pg_constraint WHERE conrelid = 'electron_test_apply'::regclass AND contype = 'c' ORDER BY 1"), ["electron_test_apply_other_check", "electron_test_apply_score"]);
+    assert_eq!(sql(COLUMNS), [renamed.clone()]);
+    assert_eq!(sql("SELECT title FROM electron_test_apply_view ORDER BY id"), ["first", "second"]);
+    assert_eq!(sql("UPDATE electron_test_apply SET score = 7 WHERE id = 2 RETURNING score"), ["7"]);
+    assert_eq!(sql("INSERT INTO electron_test_apply (title) VALUES ('fifth') RETURNING score"), ["2"]);
+    assert_eq!(sql_try("DELETE FROM electron_test_apply WHERE id = 2").unwrap_err(), "electron_test_apply: delete is disabled");
+    // the unique rule and the index the schema no longer lists are removed; an index Electron did not make stays
+    assert_eq!(sql("SELECT indexname::text FROM pg_indexes WHERE tablename = 'electron_test_apply' ORDER BY 1"), ["electron_test_apply_other", "electron_test_apply_pkey"]);
+    assert_eq!(sql("INSERT INTO electron_test_apply (title) VALUES ('first') RETURNING title"), ["first"]);
+    // starting again with the same file: the renamed column is found by its new name
+    deployment.starts(PORT);
+    assert_eq!(sql(COLUMNS), [renamed.clone()]);
 
     // A column that exists with another datatype or null rule stops startup, and nothing is applied.
-    deployment.schema(r#"[{"name": "electron_test_apply", "column": [{"name": "name", "datatype": "bigint", "null": true}, {"name": "extra", "datatype": "text", "null": true}]}]"#);
+    let mut columns = fixed();
+    columns.extend([column("title", "bigint", false, None), column("extra", "text", false, None)]);
+    let mut wrong = table(columns);
+    wrong["primary_key"] = json!(["id"]);
+    deployment.schema(&schema(false, json!({"electron_test_apply": wrong})).to_string());
     let (code, message) = deployment.stops(&postgres_url());
     assert_eq!(code, Some(1));
-    assert!(message.contains("table 'electron_test_apply' column 'name' is (text, null: false) in the database but (bigint, null: true) in the schema"), "got: {message}");
-    assert_eq!(sql(COLUMNS), [format!("{created}, joined_at timestamp with time zone YES")]);
+    assert!(message.contains("table 'electron_test_apply' column 'title' is (text, is_not_null: true, identity: null) in the database but (bigint, is_not_null: false, identity: null) in the schema"), "got: {message}");
+    assert_eq!(sql(COLUMNS), [renamed.clone()]);
 
-    // Read-only: the schema is skipped, so a new table is not created.
-    deployment.is_read_only = true;
-    deployment.schema(r#"[{"name": "electron_test_replica", "column": [{"name": "name", "datatype": "text", "null": false}]}]"#);
-    deployment.starts(PORT);
+    // Found before anything is applied: an index Postgres does not accept, and a new is_not_null
+    // column without a default on a table that has rows.
+    let mut columns = fixed();
+    columns.extend([column("title", "text", true, None), column("score", "smallint", false, Some("2")), column("joined_at", "timestamptz", false, None)]);
+    let mut good = table(columns.clone());
+    good["primary_key"] = json!(["id"]);
+    good["check"] = json!([{"name": "electron_test_apply_score", "sql": "score between 1 and 10"}]);
+    good["is_delete_disabled"] = json!(true);
+    let mut typo = good.clone();
+    typo["index"] = json!([{"method": "btree", "on": "joined_at"}, {"method": "btree", "on": "nothing_here"}]);
+    deployment.schema(&schema(false, json!({"electron_test_apply": typo})).to_string());
+    let (code, message) = deployment.stops(&postgres_url());
+    assert_eq!(code, Some(1));
+    assert!(message.contains("table 'electron_test_apply' index on 'nothing_here' (btree) is not accepted:"), "got: {message}");
+    assert_eq!(sql("SELECT count(*) FROM pg_indexes WHERE tablename = 'electron_test_apply'"), ["2"]);
+    let mut filled = good.clone();
+    filled["column"].as_array_mut().unwrap().push(column("must", "text", true, None));
+    deployment.schema(&schema(false, json!({"electron_test_apply": filled})).to_string());
+    let (code, message) = deployment.stops(&postgres_url());
+    assert_eq!(code, Some(1));
+    assert!(message.contains("table 'electron_test_apply' column 'must' is new with is_not_null true, but the table has rows"), "got: {message}");
+
+    // SQL of the schema that fails stops startup and is named; nothing of that start is applied.
+    let mut failing = schema(false, json!({"electron_test_replica": table(vec![column("name", "text", true, None)])}));
+    failing["sql"] = json!({"broken": "SELECT nothing FROM electron_test_missing"});
+    deployment.schema(&failing.to_string());
+    let (code, message) = deployment.stops(&postgres_url());
+    assert_eq!(code, Some(1));
+    assert!(message.contains("postgres schema cannot be applied: sql 'broken':"), "got: {message}");
     assert_eq!(sql("SELECT to_regclass('electron_test_replica')::text IS NULL"), ["t"]);
 
-    sql("DROP TABLE IF EXISTS electron_test_apply, electron_test_replica");
-}
+    // Read-only: nothing is applied, and the schema is checked against the database instead.
+    deployment.is_read_only = true;
+    deployment.schema(&schema(false, json!({"electron_test_apply": good.clone()})).to_string());
+    deployment.starts(PORT);
+    deployment.schema(&schema(false, json!({"electron_test_apply": filled, "electron_test_replica": table(vec![column("name", "text", true, None)])})).to_string());
+    let (code, message) = deployment.stops(&postgres_url());
+    assert_eq!(code, Some(1));
+    assert!(message.contains("table 'electron_test_apply' column 'must' is in the schema but not in the database"), "got: {message}");
+    assert!(message.contains("table 'electron_test_replica' is in the schema but not in the database"), "got: {message}");
+    assert_eq!(sql("SELECT to_regclass('electron_test_replica')::text IS NULL"), ["t"]);
 
-const SCHEMA_NONE: &str = r#"[{"name": "electron_test_pgweb", "column": [{"name": "name", "datatype": "text", "null": false}]}]"#;
+    sql(CLEAN);
+}
 
 #[test]
 fn pgweb_page_and_first_actions() {
     const PORT: u16 = 8054;
     sql("DROP TABLE IF EXISTS electron_test_pgweb");
     let deployment = Deployment::new("pgweb");
-    deployment.schema(SCHEMA_NONE);
+    deployment.schema(&schema_plain("electron_test_pgweb"));
     let _server = deployment.serve(PORT);
 
     // The page is served as it is in the repo; no other page exists.
@@ -284,7 +399,7 @@ fn pgweb_is_switched_off_in_api_json() {
     const PORT: u16 = 8055;
     let deployment = Deployment::new("pgweb_disabled");
     deployment.api(&api_with("POST /pgweb", r#"{"id": 4, "is_active": false, "rate_limit": null}"#));
-    deployment.schema(r#"[{"name": "electron_test_pgweb_off", "column": [{"name": "name", "datatype": "text", "null": false}]}]"#);
+    deployment.schema(&schema_plain("electron_test_pgweb_off"));
     let _server = deployment.serve(PORT);
     assert_eq!(pgweb(PORT, json!({"action": "schema"})), (404, json!({"status": 0, "message": "route not found"})));
     sql("DROP TABLE IF EXISTS electron_test_pgweb_off");
@@ -300,7 +415,7 @@ fn api_with(key: &str, value: &str) -> String {
 #[test]
 fn api_file_problems_stop_startup() {
     let deployment = Deployment::new("api_file");
-    deployment.schema(r#"[{"name": "electron_test_api_file", "column": [{"name": "name", "datatype": "text", "null": false}]}]"#);
+    deployment.schema(&schema_plain("electron_test_api_file"));
 
     // A route without an entry, and an entry without a route.
     let mut api: serde_json::Map<String, Value> = serde_json::from_str(include_str!("../api.json")).unwrap();
@@ -334,7 +449,7 @@ fn api_file_problems_stop_startup() {
 fn api_entry_is_enforced_on_each_request() {
     const PORT: u16 = 8056;
     let deployment = Deployment::new("api_enforced");
-    deployment.schema(r#"[{"name": "electron_test_api_enforced", "column": [{"name": "name", "datatype": "text", "null": false}]}]"#);
+    deployment.schema(&schema_plain("electron_test_api_enforced"));
     let api: Value = serde_json::from_str(&api_with("GET /", r#"{"id": 1, "is_active": false, "rate_limit": null}"#)).unwrap();
     let mut api = api.as_object().unwrap().clone();
     api.insert("GET /health".to_string(), json!({"id": 2, "is_active": true, "rate_limit": {"limit": 2, "window_sec": 60}}));
@@ -379,7 +494,7 @@ fn pgweb_grid_console_and_catalog() {
     sql("CREATE TABLE electron_test_grid (id bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY, name text NOT NULL, amount numeric(10,2), is_ok boolean, born date, seen_at timestamptz, tags text[], data jsonb, ratio float8, uid uuid, span interval, big bigint, note varchar(20) DEFAULT 'none')");
     sql("INSERT INTO electron_test_grid (name, amount, is_ok, born, seen_at, tags, data, ratio, uid, span, big) SELECT 'row ' || n, n + 0.5, n % 2 = 0, DATE '2026-12-01' + n::int, TIMESTAMPTZ '2026-12-02 10:05:09.5+00', ARRAY['a', NULL, 'c \"q\"'], jsonb_build_object('n', n), n / 4.0, '12121212-1212-1212-1212-121212121212', INTERVAL '1 day 2 hours', 9007199254740993 FROM generate_series(1, 25) n");
     let deployment = Deployment::new("pgweb_grid");
-    deployment.schema(r#"[{"name": "electron_test_grid_none", "column": [{"name": "name", "datatype": "text", "null": false}]}]"#);
+    deployment.schema(&schema_plain("electron_test_grid_none"));
     let _server = deployment.serve(PORT);
     pgweb_ok(PORT, json!({"action": "connect", "dsn": postgres_url()}));
     let table = "electron_test_grid";

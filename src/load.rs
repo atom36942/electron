@@ -3,9 +3,9 @@
 use std::collections::BTreeMap;
 
 use crate::config::Config;
-use crate::constant::{API_METHOD, ENV_FILE, ENV_KEY_PREFIX, POSTGRES_COLUMN_BASE, POSTGRES_DATATYPE, POSTGRES_NAME_LENGTH_MAX, ROOT_USER_PASSWORD_LENGTH_MIN, TOKEN_SECRET_KEY_LENGTH_MIN};
+use crate::constant::{API_METHOD, ENV_FILE, ENV_KEY_PREFIX, ROOT_USER_PASSWORD_LENGTH_MIN, TOKEN_SECRET_KEY_LENGTH_MIN};
 use crate::middleware::{Api, Entry};
-use crate::postgres::Table;
+use crate::schema::{self, Schema};
 
 const KEY_POSTGRES_URL: &str = "config_postgres_url";
 const KEY_TOKEN_SECRET_KEY: &str = "config_token_secret_key";
@@ -26,7 +26,7 @@ pub enum Source {
 pub struct Loaded {
     pub config: Config,
     pub source: Source,
-    pub postgres_schema: Vec<Table>,
+    pub postgres_schema: Schema,
     pub api: Api,
 }
 
@@ -129,43 +129,14 @@ fn check(pairs: Vec<(String, String)>) -> Result<Config, Vec<String>> {
     })
 }
 
-fn schema_read(path: &str) -> Result<Vec<Table>, Vec<String>> {
-    let text = std::fs::read_to_string(path).map_err(|error| vec![format!("'{KEY_POSTGRES_SCHEMA_PATH}': file '{path}' cannot be read: {error}")])?;
-    let schema: Vec<Table> = serde_json::from_str(&text).map_err(|error| vec![format!("'{path}' is not a valid schema: {error}")])?;
-    let errors = schema_check(&schema);
-    if errors.is_empty() { Ok(schema) } else { Err(errors.into_iter().map(|error| format!("'{path}': {error}")).collect()) }
+// A JSON key that may be null must still be written: without this, a missing key would read as null.
+pub fn written<'de, D: serde::Deserializer<'de>, T: serde::Deserialize<'de>>(deserializer: D) -> Result<Option<T>, D::Error> {
+    <Option<T> as serde::Deserialize>::deserialize(deserializer)
 }
 
-fn schema_check(schema: &[Table]) -> Vec<String> {
-    let mut errors = Vec::new();
-    for (position, table) in schema.iter().enumerate() {
-        let table_name = &table.name;
-        if !name_is_valid(table_name) {
-            errors.push(format!("table name '{table_name}' must be lowercase letters, digits and _, starting with a letter, at most {POSTGRES_NAME_LENGTH_MAX} characters"));
-        }
-        if schema[..position].iter().any(|earlier| &earlier.name == table_name) {
-            errors.push(format!("table '{table_name}' is listed twice"));
-        }
-        if table.column.is_empty() {
-            errors.push(format!("table '{table_name}' has no column"));
-        }
-        for (position, column) in table.column.iter().enumerate() {
-            let column_name = &column.name;
-            if !name_is_valid(column_name) {
-                errors.push(format!("table '{table_name}' column name '{column_name}' must be lowercase letters, digits and _, starting with a letter, at most {POSTGRES_NAME_LENGTH_MAX} characters"));
-            }
-            if POSTGRES_COLUMN_BASE.iter().any(|(base, _)| base == column_name) {
-                errors.push(format!("table '{table_name}' column '{column_name}' is a base column: Electron adds it to every table"));
-            }
-            if table.column[..position].iter().any(|earlier| &earlier.name == column_name) {
-                errors.push(format!("table '{table_name}' column '{column_name}' is listed twice"));
-            }
-            if !POSTGRES_DATATYPE.contains(&column.datatype.as_str()) {
-                errors.push(format!("table '{table_name}' column '{column_name}' datatype '{}' must be one of {}", column.datatype, POSTGRES_DATATYPE.join(", ")));
-            }
-        }
-    }
-    errors
+fn schema_read(path: &str) -> Result<Schema, Vec<String>> {
+    let text = std::fs::read_to_string(path).map_err(|error| vec![format!("'{KEY_POSTGRES_SCHEMA_PATH}': file '{path}' cannot be read: {error}")])?;
+    schema::read(&text).map_err(|errors| errors.into_iter().map(|error| format!("'{path}': {error}")).collect())
 }
 
 fn api_read(path: &str, route_keys: &[String]) -> Result<Api, Vec<String>> {
@@ -215,13 +186,6 @@ fn api_check(api: &Api, route_keys: &[String]) -> Vec<String> {
     errors
 }
 
-// A name goes into SQL as written, so only these characters are accepted.
-fn name_is_valid(name: &str) -> bool {
-    let mut characters = name.chars();
-    let first_is_letter = characters.next().is_some_and(|first| first.is_ascii_lowercase());
-    first_is_letter && name.len() <= POSTGRES_NAME_LENGTH_MAX && characters.all(|character| character.is_ascii_lowercase() || character.is_ascii_digit() || character == '_')
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -234,10 +198,6 @@ mod tests {
 
     fn errors(text: &str) -> Vec<String> {
         keys(text).err().expect("the settings are refused")
-    }
-
-    fn schema(text: &str) -> Vec<String> {
-        schema_check(&serde_json::from_str::<Vec<Table>>(text).unwrap())
     }
 
     // Every key is declared in config.rs, as a field with exactly the key's name.
@@ -344,34 +304,5 @@ mod tests {
     #[test]
     fn the_repo_api_file_matches_the_routes() {
         assert!(api(include_str!("../api.json"), &crate::router::keys().iter().map(String::as_str).collect::<Vec<_>>()).is_empty());
-    }
-
-    #[test]
-    fn good_schema_passes() {
-        assert!(schema(r#"[{"name": "jobseeker", "column": [{"name": "name", "datatype": "text", "null": false}]}]"#).is_empty());
-    }
-
-    #[test]
-    fn schema_key_missing_or_unknown_stops() {
-        assert!(serde_json::from_str::<Vec<Table>>(r#"[{"name": "a", "column": [{"name": "b", "datatype": "text"}]}]"#).unwrap_err().to_string().contains("missing field `null`"));
-        assert!(serde_json::from_str::<Vec<Table>>(r#"[{"name": "a", "column": [], "index": []}]"#).unwrap_err().to_string().contains("unknown field `index`"));
-    }
-
-    #[test]
-    fn schema_problems_are_all_reported() {
-        let text = r#"[
-            {"name": "Job", "column": []},
-            {"name": "a", "column": [{"name": "id", "datatype": "bigint", "null": false}, {"name": "x", "datatype": "varchar", "null": true}, {"name": "x", "datatype": "text", "null": true}]},
-            {"name": "a", "column": [{"name": "y; drop", "datatype": "text", "null": true}]}
-        ]"#;
-        let errors = schema(text);
-        assert_eq!(errors.len(), 7, "{errors:#?}");
-        assert!(errors[0].starts_with("table name 'Job' must be"));
-        assert_eq!(errors[1], "table 'Job' has no column");
-        assert_eq!(errors[2], "table 'a' column 'id' is a base column: Electron adds it to every table");
-        assert!(errors[3].starts_with("table 'a' column 'x' datatype 'varchar' must be one of"));
-        assert_eq!(errors[4], "table 'a' column 'x' is listed twice");
-        assert_eq!(errors[5], "table 'a' is listed twice");
-        assert!(errors[6].starts_with("table 'a' column name 'y; drop' must be"));
     }
 }

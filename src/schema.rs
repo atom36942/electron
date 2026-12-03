@@ -1,0 +1,397 @@
+// `schema.json`: its shapes and its check. `migrate.rs` makes the database match it.
+
+use std::collections::BTreeMap;
+
+use serde::Deserialize;
+
+use crate::constant::{POSTGRES_COLUMN_FORBIDDEN, POSTGRES_DATATYPE, POSTGRES_DATATYPE_IDENTITY, POSTGRES_INDEX_METHOD, POSTGRES_NAME_LENGTH_MAX};
+use crate::load::written;
+
+// `schema.json`: every key becomes SQL, and nothing else is in it. Every key is mandatory; a key
+// that does not apply is written `null`, `false` or `[]`. An unknown key stops startup.
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Schema {
+    pub control: Control,
+    pub table: BTreeMap<String, Table>,
+    pub sql: BTreeMap<String, String>,
+}
+
+// What holds for the whole database.
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Control {
+    pub extension: Vec<String>,
+    pub is_updated_at_set: bool,
+    pub is_truncate_disabled: bool,
+    pub is_root_user_set: bool,
+}
+
+// A table as SQL writes it: its columns, then its rules.
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Table {
+    pub column: Vec<Column>,
+    pub primary_key: Vec<String>,
+    pub unique: Vec<Vec<String>>,
+    pub index: Vec<Index>,
+    pub check: Vec<Check>,
+    pub is_update_disabled: bool,
+    pub is_delete_disabled: bool,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Column {
+    pub name: String,
+    pub datatype: String,
+    pub is_not_null: bool,
+    #[serde(deserialize_with = "written")]
+    pub default: Option<String>,
+    #[serde(deserialize_with = "written")]
+    pub identity: Option<Identity>,
+    #[serde(deserialize_with = "written")]
+    pub old_name: Option<String>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Identity {
+    Always,
+    ByDefault,
+}
+
+// `on` is what SQL writes inside the brackets: "email", "created_at desc", "title gin_trgm_ops".
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Index {
+    pub method: String,
+    pub on: String,
+}
+
+// `name` is the constraint's name in Postgres, which names it when it refuses a row.
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Check {
+    pub name: String,
+    pub sql: String,
+}
+
+// Reads the file's text: every key present, then every value sensible. All problems at once.
+pub fn read(text: &str) -> Result<Schema, Vec<String>> {
+    let schema = parse(text)?;
+    let errors = check(&schema);
+    if errors.is_empty() { Ok(schema) } else { Err(errors) }
+}
+
+// The file's three parts. Each table, and each of its columns, is read alone, so a wrong one is
+// named.
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct SchemaFile {
+    control: serde_json::Value,
+    table: BTreeMap<String, serde_json::Value>,
+    sql: BTreeMap<String, String>,
+}
+
+fn parse(text: &str) -> Result<Schema, Vec<String>> {
+    let file: SchemaFile = serde_json::from_str(text).map_err(|error| vec![format!("not a valid schema: {error}")])?;
+    let mut errors = Vec::new();
+    let control = serde_json::from_value(file.control).map_err(|error| errors.push(format!("control: {error}"))).ok();
+    let mut table = BTreeMap::new();
+    for (table_name, mut value) in file.table {
+        // a column that cannot be read is named, then set aside so the rest of the table is read
+        if let Some(columns) = value.get_mut("column").and_then(serde_json::Value::as_array_mut) {
+            columns.retain(|column| match serde_json::from_value::<Column>(column.clone()) {
+                Ok(_) => true,
+                Err(error) => {
+                    let column_name = column.get("name").and_then(serde_json::Value::as_str).unwrap_or("?");
+                    errors.push(format!("table '{table_name}' column '{column_name}': {error}"));
+                    false
+                }
+            });
+        }
+        match serde_json::from_value::<Table>(value) {
+            Ok(read) => drop(table.insert(table_name, read)),
+            Err(error) => errors.push(format!("table '{table_name}': {error}")),
+        }
+    }
+    match control {
+        Some(control) if errors.is_empty() => Ok(Schema { control, table, sql: file.sql }),
+        _ => Err(errors),
+    }
+}
+
+fn check(schema: &Schema) -> Vec<String> {
+    const NAME_RULE: &str = "must be lowercase letters, digits and _, starting with a letter";
+    let mut errors = Vec::new();
+    for extension in &schema.control.extension {
+        if !name_is_valid(extension) {
+            errors.push(format!("control extension '{extension}' {NAME_RULE}"));
+        }
+    }
+    // an index name is made from its table and what it covers; two that come out the same would be one index
+    let mut index_names: Vec<String> = Vec::new();
+    for (table_name, table) in &schema.table {
+        if !name_is_valid(table_name) {
+            errors.push(format!("table name '{table_name}' {NAME_RULE}, at most {POSTGRES_NAME_LENGTH_MAX} characters"));
+        }
+        if table.column.is_empty() {
+            errors.push(format!("table '{table_name}' has no column"));
+        }
+        let column = |name: &str| table.column.iter().find(|column| column.name == name);
+
+        for (position, own) in table.column.iter().enumerate() {
+            let column_name = &own.name;
+            let at = format!("table '{table_name}' column '{column_name}'");
+            if !name_is_valid(column_name) {
+                errors.push(format!("table '{table_name}' column name '{column_name}' {NAME_RULE}, at most {POSTGRES_NAME_LENGTH_MAX} characters"));
+            }
+            if POSTGRES_COLUMN_FORBIDDEN.contains(&column_name.as_str()) {
+                errors.push(format!("{at} is not allowed: a delete removes the row; to keep a row and switch it off, use deactivated_at and deactivated_by_id"));
+            }
+            if table.column[..position].iter().any(|earlier| &earlier.name == column_name) {
+                errors.push(format!("{at} is listed twice"));
+            }
+            if !POSTGRES_DATATYPE.contains(&own.datatype.as_str()) {
+                errors.push(format!("{at} datatype '{}' must be one of {}", own.datatype, POSTGRES_DATATYPE.join(", ")));
+            }
+            if own.default.as_deref().is_some_and(|default| default.trim().is_empty()) {
+                errors.push(format!("{at} default is empty: write the SQL value, or null"));
+            }
+            if own.identity.is_some() {
+                if !POSTGRES_DATATYPE_IDENTITY.contains(&own.datatype.as_str()) {
+                    errors.push(format!("{at} identity needs datatype {}", POSTGRES_DATATYPE_IDENTITY.join(", ")));
+                }
+                if own.default.is_some() || !own.is_not_null {
+                    errors.push(format!("{at} identity needs default null and is_not_null true"));
+                }
+            }
+            if let Some(old_name) = &own.old_name {
+                if !name_is_valid(old_name) {
+                    errors.push(format!("{at} old_name '{old_name}' {NAME_RULE}"));
+                }
+                if column(old_name).is_some() {
+                    errors.push(format!("{at} old_name '{old_name}' is a column of the table"));
+                }
+            }
+        }
+
+        let listed = |what: &str, names: &[String], errors: &mut Vec<String>| {
+            for (position, name) in names.iter().enumerate() {
+                if column(name).is_none() {
+                    errors.push(format!("table '{table_name}' {what} column '{name}' is not a column of the table"));
+                }
+                if names[..position].contains(name) {
+                    errors.push(format!("table '{table_name}' {what} column '{name}' is listed twice"));
+                }
+            }
+        };
+        listed("primary_key", &table.primary_key, &mut errors);
+        for name in &table.primary_key {
+            if column(name).is_some_and(|column| !column.is_not_null) {
+                errors.push(format!("table '{table_name}' primary_key column '{name}' needs is_not_null true"));
+            }
+        }
+        for unique in &table.unique {
+            if unique.is_empty() {
+                errors.push(format!("table '{table_name}' unique has an empty list"));
+            }
+            listed("unique", unique, &mut errors);
+            index_names.push(unique_name(table_name, unique));
+        }
+        for index in &table.index {
+            if !POSTGRES_INDEX_METHOD.contains(&index.method.as_str()) {
+                errors.push(format!("table '{table_name}' index method '{}' must be one of {}", index.method, POSTGRES_INDEX_METHOD.join(", ")));
+            }
+            if index.on.trim().is_empty() {
+                errors.push(format!("table '{table_name}' index has an empty on"));
+            }
+            index_names.push(index_name(table_name, index));
+        }
+        for (position, check) in table.check.iter().enumerate() {
+            if !name_is_valid(&check.name) {
+                errors.push(format!("table '{table_name}' check name '{}' {NAME_RULE}, at most {POSTGRES_NAME_LENGTH_MAX} characters", check.name));
+            }
+            if table.check[..position].iter().any(|earlier| earlier.name == check.name) {
+                errors.push(format!("table '{table_name}' check '{}' is listed twice", check.name));
+            }
+            if check.sql.trim().is_empty() {
+                errors.push(format!("table '{table_name}' check '{}' has an empty sql", check.name));
+            }
+        }
+
+        if schema.control.is_updated_at_set && column(COLUMN_UPDATED_AT).is_some_and(|column| column.datatype != "timestamptz") {
+            errors.push(format!("table '{table_name}' column '{COLUMN_UPDATED_AT}' needs datatype timestamptz while control is_updated_at_set is true"));
+        }
+    }
+    // the root user is written into these columns
+    if schema.control.is_root_user_set {
+        for (name, datatype) in ROOT_USER_COLUMN {
+            let found = schema.table.get(TABLE_USERS).and_then(|table| table.column.iter().find(|column| column.name == name));
+            if found.is_none_or(|column| column.datatype != datatype) {
+                errors.push(format!("control is_root_user_set is true, so table '{TABLE_USERS}' needs column '{name}' with datatype {datatype}"));
+            }
+        }
+    }
+    for (position, name) in index_names.iter().enumerate() {
+        if index_names[..position].contains(name) {
+            errors.push(format!("two unique or index entries get the same index name '{name}': write one of them differently"));
+        }
+    }
+    for (name, statement) in &schema.sql {
+        if !name_is_valid(name) {
+            errors.push(format!("sql name '{name}' {NAME_RULE}"));
+        }
+        if statement.trim().is_empty() {
+            errors.push(format!("sql '{name}' is empty"));
+        }
+    }
+    errors
+}
+
+// A name goes into SQL as written, so only these characters are accepted.
+fn name_is_valid(name: &str) -> bool {
+    let mut characters = name.chars();
+    let first_is_letter = characters.next().is_some_and(|first| first.is_ascii_lowercase());
+    first_is_letter && name.len() <= POSTGRES_NAME_LENGTH_MAX && characters.all(|character| character.is_ascii_lowercase() || character.is_ascii_digit() || character == '_')
+}
+
+// What a control switch acts on.
+pub const COLUMN_UPDATED_AT: &str = "updated_at";
+pub const TABLE_USERS: &str = "users";
+const ROOT_USER_COLUMN: [(&str, &str); 4] = [("id", "bigint"), ("username", "text"), ("password", "text"), ("role", "smallint")];
+
+// The name of the index behind a `unique` entry, and of an `index` entry: made from what it
+// covers, so the same entry always finds its own index again.
+pub fn unique_name(table: &str, columns: &[String]) -> String {
+    name_fit(&format!("{table}_{}_unique", columns.join("_")))
+}
+
+pub fn index_name(table: &str, index: &Index) -> String {
+    let mut slug = String::new();
+    for character in index.on.chars() {
+        if character.is_ascii_alphanumeric() {
+            slug.push(character.to_ascii_lowercase());
+        } else if !slug.ends_with('_') && !slug.is_empty() {
+            slug.push('_');
+        }
+    }
+    name_fit(&format!("{table}_{}_{}", slug.trim_end_matches('_'), index.method))
+}
+
+// Postgres cuts a name at 63 bytes; a longer one keeps its start and ends with a mark of the whole.
+fn name_fit(name: &str) -> String {
+    const MARK_LENGTH: usize = 8;
+    if name.len() <= POSTGRES_NAME_LENGTH_MAX {
+        return name.to_string();
+    }
+    let mark = name.bytes().fold(0xcbf2_9ce4_8422_2325_u64, |hash, byte| (hash ^ u64::from(byte)).wrapping_mul(0x0100_0000_01b3));
+    format!("{}_{:08x}", &name[..POSTGRES_NAME_LENGTH_MAX - MARK_LENGTH - 1], mark as u32)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    // A schema of one table `a`, given its columns and its rules as JSON text.
+    fn schema_text(columns: &str, rules: &str) -> String {
+        format!(r#"{{"control": {{"extension": [], "is_updated_at_set": true, "is_truncate_disabled": true, "is_root_user_set": false}}, "table": {{"a": {{"column": [{columns}], {rules}}}}}, "sql": {{}}}}"#)
+    }
+
+    const RULES_NONE: &str = r#""primary_key": [], "unique": [], "index": [], "check": [], "is_update_disabled": false, "is_delete_disabled": false"#;
+
+    fn column_text(name: &str, datatype: &str) -> String {
+        format!(r#"{{"name": "{name}", "datatype": "{datatype}", "is_not_null": false, "default": null, "identity": null, "old_name": null}}"#)
+    }
+
+    fn schema(text: &str) -> Vec<String> {
+        read(text).err().unwrap_or_default()
+    }
+
+    // The schema.json of this repo is accepted.
+    #[test]
+    fn the_repo_schema_file_passes() {
+        assert_eq!(schema(include_str!("../schema.json")), Vec::<String>::new());
+    }
+
+    #[test]
+    fn good_schema_passes() {
+        let columns = r#"{"name": "id", "datatype": "bigint", "is_not_null": true, "default": null, "identity": "always", "old_name": null}, {"name": "title", "datatype": "text", "is_not_null": true, "default": "'none'", "identity": null, "old_name": "name"}"#;
+        let rules = r#""primary_key": ["id"], "unique": [["title"]], "index": [{"method": "btree", "on": "lower(title)"}], "check": [{"name": "title_short", "sql": "length(title) <= 100"}], "is_update_disabled": false, "is_delete_disabled": false"#;
+        assert_eq!(schema(&schema_text(columns, rules)), Vec::<String>::new());
+    }
+
+    #[test]
+    fn schema_key_missing_or_unknown_stops_and_is_named() {
+        assert_eq!(schema(r#"{"control": {}, "table": {}}"#), ["not a valid schema: missing field `sql` at line 1 column 28"]);
+        let column = r#"{"name": "b", "datatype": "text", "is_not_null": false, "default": null, "identity": null}"#;
+        assert_eq!(schema(&schema_text(column, RULES_NONE)), ["table 'a' column 'b': missing field `old_name`"]);
+        let column = r#"{"name": "b", "datatype": "text", "is_not_null": false, "default": null, "identity": "sometimes", "old_name": null}"#;
+        assert_eq!(schema(&schema_text(column, RULES_NONE)), ["table 'a' column 'b': unknown variant `sometimes`, expected `always` or `by_default`"]);
+        assert_eq!(schema(&schema_text(&column_text("b", "text"), &RULES_NONE.replace(r#", "is_delete_disabled": false"#, ""))), ["table 'a': missing field `is_delete_disabled`"]);
+        assert_eq!(schema(&schema_text(&column_text("b", "text"), &format!(r#"{RULES_NONE}, "tier": []"#)))[0].split(',').next(), Some("table 'a': unknown field `tier`"));
+        let text = schema_text(&column_text("b", "text"), RULES_NONE).replace(r#""extension": [], "#, "");
+        assert_eq!(schema(&text), ["control: missing field `extension`"]);
+    }
+
+    #[test]
+    fn the_root_user_needs_its_columns() {
+        let text = schema_text(&column_text("b", "text"), RULES_NONE).replace(r#""is_root_user_set": false"#, r#""is_root_user_set": true"#);
+        assert_eq!(schema(&text), ["id bigint", "username text", "password text", "role smallint"].map(|column| {
+            let (name, datatype) = column.split_once(' ').unwrap();
+            format!("control is_root_user_set is true, so table 'users' needs column '{name}' with datatype {datatype}")
+        }));
+    }
+
+    #[test]
+    fn schema_problems_are_all_reported() {
+        let columns = [
+            r#"{"name": "id", "datatype": "text", "is_not_null": false, "default": "1", "identity": "always", "old_name": null}"#.to_string(),
+            column_text("x", "varchar"),
+            column_text("x", "text"),
+            column_text("y; drop", "text"),
+            column_text("deleted_at", "timestamptz"),
+            column_text("updated_at", "date"),
+            r#"{"name": "z", "datatype": "text", "is_not_null": false, "default": " ", "identity": null, "old_name": "x"}"#.to_string(),
+        ]
+        .join(", ");
+        let rules = r#""primary_key": ["x", "missing"], "unique": [[], ["x", "x"]], "index": [{"method": "fast", "on": ""}, {"method": "btree", "on": "x"}, {"method": "btree", "on": "x"}], "check": [{"name": "Bad", "sql": ""}, {"name": "ok", "sql": "x <> ''"}, {"name": "ok", "sql": "x <> ''"}], "is_update_disabled": false, "is_delete_disabled": true"#;
+        let text = schema_text(&columns, rules).replace(r#""extension": []"#, r#""extension": ["pg trgm"]"#).replace(r#""sql": {}"#, r#""sql": {"a b": "", "ok": "SELECT 1"}"#);
+        assert_eq!(schema(&text), [
+            "control extension 'pg trgm' must be lowercase letters, digits and _, starting with a letter",
+            "table 'a' column 'id' identity needs datatype smallint, integer, bigint",
+            "table 'a' column 'id' identity needs default null and is_not_null true",
+            "table 'a' column 'x' datatype 'varchar' must be one of text, smallint, integer, bigint, numeric, double precision, boolean, date, timestamptz, jsonb, uuid, text[], integer[], bigint[]",
+            "table 'a' column 'x' is listed twice",
+            "table 'a' column name 'y; drop' must be lowercase letters, digits and _, starting with a letter, at most 63 characters",
+            "table 'a' column 'deleted_at' is not allowed: a delete removes the row; to keep a row and switch it off, use deactivated_at and deactivated_by_id",
+            "table 'a' column 'z' default is empty: write the SQL value, or null",
+            "table 'a' column 'z' old_name 'x' is a column of the table",
+            "table 'a' primary_key column 'missing' is not a column of the table",
+            "table 'a' primary_key column 'x' needs is_not_null true",
+            "table 'a' unique has an empty list",
+            "table 'a' unique column 'x' is listed twice",
+            "table 'a' index method 'fast' must be one of btree, gin, gist, hash, brin",
+            "table 'a' index has an empty on",
+            "table 'a' check name 'Bad' must be lowercase letters, digits and _, starting with a letter, at most 63 characters",
+            "table 'a' check 'Bad' has an empty sql",
+            "table 'a' check 'ok' is listed twice",
+            "table 'a' column 'updated_at' needs datatype timestamptz while control is_updated_at_set is true",
+            "two unique or index entries get the same index name 'a_x_btree': write one of them differently",
+            "sql name 'a b' must be lowercase letters, digits and _, starting with a letter",
+            "sql 'a b' is empty",
+        ]);
+    }
+
+    #[test]
+    fn a_long_name_is_cut_and_stays_distinct() {
+        let index = |on: &str| Index { method: "btree".to_string(), on: on.to_string() };
+        assert_eq!(index_name("users", &index("lower(email), role")), "users_lower_email_role_btree");
+        assert_eq!(unique_name("users", &["username".to_string(), "role".to_string()]), "users_username_role_unique");
+        let long = "a".repeat(80);
+        let (first, second) = (index_name("users", &index(&long)), index_name("users", &index(&format!("{long}b"))));
+        assert_eq!(first.len(), POSTGRES_NAME_LENGTH_MAX);
+        assert_ne!(first, second);
+    }
+}

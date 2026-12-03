@@ -4,7 +4,7 @@ A minimal Postgres-first server in Rust: Postgres and one server, nothing else. 
 ## Rules
 - Explicit over implicit: nothing happens that is not written. No hidden default, no guessed value.
 - One way to do each thing. If a rule needs an exception, change the rule.
-- Postgres owns the data (types, checks, uniqueness, filter, sort, page). Rust owns the request (token, role, rate limit, cache, hashing). A trigger is only ever a guard; no business logic in the database.
+- Postgres owns the data (types, checks, uniqueness, filter, sort, page). Rust owns the request (token, role, rate limit, cache, hashing). A trigger is only ever a guard (the `electron_*` ones of the schema); no business logic in the database.
 - Fail at startup, not at run time: anything wrong stops the server with a message naming the problem; all problems of a step are listed at once.
 - No bare value in logic: every number and fixed value is a named constant with its unit (`_SEC`, `_KB`, `_MAX`). A message is written where it is raised.
 - A rule that code can check is checked (a test or startup), not left as a sentence.
@@ -24,7 +24,7 @@ This project has 6 settings, all mandatory, all in `.env`:
 |---|---|
 | `config_postgres_url` | The one Postgres database |
 | `config_token_secret_key` | Signs the login tokens; 32+ characters |
-| `config_root_user_password` | Password of the admin user; 8+ characters |
+| `config_root_user_password` | Password of the root user; 8+ characters |
 | `config_is_read_only` | `false`: the main database. `true`: a read replica |
 | `config_postgres_schema_path` | Path of the JSON file that lists the tables (`schema.json`) |
 | `config_api_path` | Path of the JSON file with one entry per route (`api.json`) |
@@ -33,13 +33,33 @@ This project has 6 settings, all mandatory, all in `.env`:
 - A value that fits on one line is written in `.env`; a value with structure is a JSON file at the top level and `.env` holds its path (`config_<what>_path`).
 - A key is added only when a deployer must consciously choose it, and in `src/config.rs`, `src/load.rs` and this table together. Everything else is a standard in `src/constant.rs`, which nothing outside overrides except `PORT` (the host sets it).
 - Source: `.env` in the folder Electron is started from; only when that file does not exist, the process environment (how a host passes settings). Never both.
-- `config_is_read_only=true` is one fact every writing part asks: the schema is skipped and every connection is opened read-only, so Postgres refuses any write. `false` on a read-only database stops startup.
+- `config_is_read_only=true` is one fact every writing part asks: the schema is only checked, never applied, and every connection is opened read-only, so Postgres refuses any write. `false` on a read-only database stops startup.
 
-## Schema (`schema.json`)
-A list of tables: `{"name", "column": [{"name", "datatype", "null"}]}`; every key is mandatory, an unknown key stops startup.
-- Names: lowercase letters, digits and `_`, starting with a letter. Datatypes: `POSTGRES_DATATYPE` in `constant.rs`.
-- Every table also gets the base columns (`POSTGRES_COLUMN_BASE`: `id`, `created_at`, `created_by_id`, `updated_at`, `updated_by_id`); a schema file never lists them.
-- Startup only adds: a missing table or column is created; a column that exists with another datatype or null rule stops startup; anything else in the database is left alone. One transaction under an advisory lock.
+## Schema (`schema.json`, `src/schema.rs`, `src/migrate.rs`)
+Every key becomes SQL, and nothing else is in the file: who may read or write what, labels and error texts belong to the routes. Every key is mandatory (one that does not apply is `null`, `false` or `[]`); an unknown or missing key stops startup and names the table and column. Electron adds nothing by itself: a table has exactly the columns written.
+| Level | Keys |
+|---|---|
+| Top | `control`, `table` (name → table), `sql` (name → statement) |
+| `control` | `extension` (list), `is_updated_at_set`, `is_truncate_disabled`, `is_root_user_set` |
+| Table | `column`, `primary_key` (column list), `unique` (list of column lists), `index` (`{"method", "on"}`), `check` (`{"name", "sql"}`), `is_update_disabled`, `is_delete_disabled` |
+| Column | `name`, `datatype`, `is_not_null`, `default` (SQL text or `null`), `identity` (`"always"`, `"by_default"`, `null`), `old_name` (`null` or the previous name) |
+
+- Names: lowercase letters, digits and `_`, starting with a letter. Datatypes: `POSTGRES_DATATYPE` in `constant.rs`; index methods: `POSTGRES_INDEX_METHOD`. `deleted_at` and `deleted_by_id` are refused: a delete removes the row, and a row is switched off with `deactivated_at`.
+- An index's `on` is what SQL writes inside the brackets (`"created_at desc"`, `"lower(email), role"`, `"title gin_trgm_ops"`). Its name, and a unique rule's, is made from the table and what it covers (`users_email_btree`, `users_username_role_unique`); a check's `name` is its constraint name, which Postgres gives when it refuses a row.
+- Guards are triggers named `electron_*`: `is_updated_at_set` sets `updated_at` on every update of a table that has the column; `is_truncate_disabled` refuses `TRUNCATE`; a table's `is_update_disabled` and `is_delete_disabled` refuse every update or delete.
+- `is_root_user_set` (`src/users.rs`): at every start the root user exists (id `ROOT_USER_ID`, username `ROOT_USER_USERNAME`, role `ROOT_USER_ROLE`) and its password is `config_root_user_password`, stored as an Argon2 hash; a password changed anywhere else is set again, so `.env` always wins. It needs `users` with `id`, `username`, `password`, `role`. `false`: Electron never writes a `users` row. Skipped in read-only mode.
+- `src/schema.rs` holds the file's shapes and its check; `src/migrate.rs` reads what the database holds, plans the gap and closes it:
+| What | Rule |
+|---|---|
+| Added when missing | Extension, table, column, primary key, unique rule, index, check, guard |
+| Changed | A column renamed through `old_name`; a default that differs set again; a check whose `sql` changed replaced |
+| Removed | An index, unique rule or check Electron made that the file no longer lists; a guard switched off. They hold no data |
+| Never touched | A table or column the file does not list, and any index or check Electron did not make (another service may own them). Electron knows its own by their comment (`electron`, and `electron: <sql>` on a check) |
+| Refused, startup stops | A column that exists with another datatype, null rule or identity; another primary key; a new `is_not_null` column without a default on a table that has rows; a default or an index's `on` Postgres does not accept (asked of Postgres on an empty trial table, before anything is applied) |
+- Everything but the indexes is one transaction: all of it, or none. Indexes are then built one by one with `CONCURRENTLY`, so writes to a large table go on; a build that fails stops startup and is built again at the next start. Each `sql` statement runs inside the transaction, at every start, so it must be safe to run again.
+- Two servers starting together apply one after the other (an advisory lock, asked for again and again, never waited for inside a query).
+- Read-only mode applies nothing and checks instead: a table or column of the file that the database lacks, or holds differently, stops startup.
+- Tables shipped: `users` (17 columns; unique `username` + `role`; never deleted), `log_api` (never updated), `message`, `test`. Their safe values are in the file, and a project changes them there.
 
 ## API registry (`api.json`, `src/middleware.rs`)
 One entry per route, keyed `"METHOD /path"` exactly as `router.rs` lists it. Every entry has the same keys, all mandatory (a key that does not apply is written `null` or `false`); an unknown or missing key stops startup and names the route.
@@ -55,10 +75,11 @@ One entry per route, keyed `"METHOD /path"` exactly as `router.rs` lists it. Eve
 - A key is added to `Entry` and to every entry of `api.json` in the step that builds its feature. Decided and still to come: `is_token`, `role` (`null` or a list), `is_permission`, `user_check_mode` (`null`, `token`, `memory`, `postgres`) with login; `cache` (`ttl_sec`, `is_per_user`) with the cache; `is_log` with the log.
 
 ## Startup (`src/main.rs`, only startup, in this order)
-1. Read and check the settings and the files they point to, and that `api.json` matches the routes (`src/load.rs`).
+1. Read and check the settings and the files they point to (`src/load.rs`, `src/schema.rs`), and that `api.json` matches the routes.
 2. Open the Postgres pool and run one query (`src/postgres.rs`); stop if it does not answer.
-3. Apply the schema, unless read-only.
-4. Serve.
+3. Apply the schema (`src/migrate.rs`); read-only: only check it against the database.
+4. Set the root user (`src/users.rs`), when `is_root_user_set` and not read-only.
+5. Serve.
 
 ## Routes (`src/router.rs`)
 Every route is listed there once (`.add(Method::GET, "/health", health)`), with its function below the list, in sections in this order: index, page, pgweb. The same list gives the server its routes and `api.json` its keys. A route function is thin: it reads the request, calls one function of the subject's file and returns its answer. The logic lives in the subject's file (`postgres.rs`, `pgweb.rs`), which knows nothing about routes.
@@ -97,4 +118,4 @@ A database tool beside Electron, separate from Electron's own database: it conne
 - Never print `.env` values (key names only). Commit and push only when asked.
 
 ## Not yet
-TLS to Postgres (the pool is `NoTls`, for Electron's database and for PgWeb's); the rate limit counts by the connecting address, so behind a proxy every caller shares one count; a panic inside a route closes the connection without an answer; in read-only mode nothing checks that the schema's tables exist.
+TLS to Postgres (the pool is `NoTls`, for Electron's database and for PgWeb's); the rate limit counts by the connecting address, so behind a proxy every caller shares one count; a panic inside a route closes the connection without an answer; no foreign keys (`parent_id`, `created_by_id` are plain numbers). Left out of `schema.json` until its feature is built: labels for codes (Atom's `int_mapping`), generated columns (with search), log buffer and retention (with the API log), more datatypes.

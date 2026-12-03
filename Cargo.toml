@@ -4,6 +4,7 @@ version = "0.1.0"
 edition = "2021"
 
 [dependencies]
+argon2 = { version = "0.5", features = ["std"] }
 axum = "0.8"
 deadpool-postgres = "0.14"
 futures-util = "0.3"

@@ -13,6 +13,7 @@ use axum::response::{IntoResponse, Response};
 use serde::Deserialize;
 
 use crate::constant::RATE_LIMIT_CLEANUP_SEC;
+use crate::load::written;
 use crate::response::{method_not_allowed, route_not_found, Failure};
 use crate::App;
 
@@ -33,11 +34,6 @@ pub struct Entry {
 pub struct RateLimit {
     pub limit: u32,
     pub window_sec: u64,
-}
-
-// A key that may be null must still be written: without this, a missing key would read as null.
-fn written<'de, D: serde::Deserializer<'de>, T: Deserialize<'de>>(deserializer: D) -> Result<Option<T>, D::Error> {
-    Option::<T>::deserialize(deserializer)
 }
 
 pub async fn check(State(app): State<App>, ConnectInfo(address): ConnectInfo<SocketAddr>, request: Request, next: Next) -> Response {

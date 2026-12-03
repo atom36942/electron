@@ -2,10 +2,13 @@ mod config;
 mod constant;
 mod load;
 mod middleware;
+mod migrate;
 mod pgweb;
 mod postgres;
 mod response;
 mod router;
+mod schema;
+mod users;
 
 use std::net::SocketAddr;
 use std::sync::Arc;
@@ -35,7 +38,7 @@ async fn main() {
         load::Source::Environment => println!("electron: settings read from the environment (no {} file)", constant::ENV_FILE),
     }
     println!("electron: config_is_read_only={}", config.config_is_read_only);
-    println!("electron: config_postgres_schema_path={} (tables: {})", config.config_postgres_schema_path, postgres_schema.len());
+    println!("electron: config_postgres_schema_path={} (tables: {})", config.config_postgres_schema_path, postgres_schema.table.len());
     println!("electron: config_api_path={} (routes: {})", config.config_api_path, api.len());
 
     // 2. postgres
@@ -48,18 +51,28 @@ async fn main() {
     }
     println!("electron: postgres connected");
 
-    // 3. the schema
+    // 3. the schema: applied, or on a read replica only checked
     if config.config_is_read_only {
-        println!("electron: postgres schema skipped (config_is_read_only=true)");
+        if let Err(errors) = migrate::verify(&pool, &postgres_schema).await {
+            stop(&errors);
+        }
+        println!("electron: postgres schema checked, nothing applied (config_is_read_only=true)");
     } else {
-        match postgres::schema_apply(&pool, &postgres_schema).await {
-            Ok(added) if added.is_empty() => println!("electron: postgres schema applied, nothing to add"),
-            Ok(added) => println!("electron: postgres schema applied, added: {}", added.join(", ")),
+        match migrate::apply(&pool, &postgres_schema).await {
+            Ok(changed) if changed.is_empty() => println!("electron: postgres schema applied, nothing to change"),
+            Ok(changed) => println!("electron: postgres schema applied, changed: {}", changed.join(", ")),
             Err(errors) => stop(&errors),
+        }
+        // 4. the root user
+        if postgres_schema.control.is_root_user_set {
+            match users::root_set(&pool, &config.config_root_user_password).await {
+                Ok(done) => println!("electron: root user {done}"),
+                Err(error) => stop(&[error]),
+            }
         }
     }
 
-    // 4. serve
+    // 5. serve
     let port = port_read();
     let app: App = Arc::new(AppState { config, pool, pgweb: pgweb::Pgweb::new(), api, rate_limit_counters: middleware::RateLimitCounters::new() });
     middleware::rate_limit_cleanup_start(app.clone());

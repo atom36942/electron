@@ -1,8 +1,139 @@
-[
-  {"name": "jobseeker", "column": [
-    {"name": "name", "datatype": "text", "null": false},
-    {"name": "email", "datatype": "text", "null": false},
-    {"name": "mobile", "datatype": "text", "null": true},
-    {"name": "experience_year", "datatype": "bigint", "null": true}
-  ]}
-]
+{
+  "control": {
+    "extension": ["pg_trgm"],
+    "is_updated_at_set": true,
+    "is_truncate_disabled": true,
+    "is_root_user_set": true
+  },
+  "table": {
+    "users": {
+      "column": [
+        {"name": "id", "datatype": "bigint", "is_not_null": true, "default": null, "identity": "always", "old_name": null},
+        {"name": "created_at", "datatype": "timestamptz", "is_not_null": true, "default": "now()", "identity": null, "old_name": null},
+        {"name": "created_by_id", "datatype": "bigint", "is_not_null": false, "default": null, "identity": null, "old_name": null},
+        {"name": "updated_at", "datatype": "timestamptz", "is_not_null": false, "default": null, "identity": null, "old_name": null},
+        {"name": "updated_by_id", "datatype": "bigint", "is_not_null": false, "default": null, "identity": null, "old_name": null},
+        {"name": "deactivated_at", "datatype": "timestamptz", "is_not_null": false, "default": null, "identity": null, "old_name": null},
+        {"name": "deactivated_by_id", "datatype": "bigint", "is_not_null": false, "default": null, "identity": null, "old_name": null},
+        {"name": "username", "datatype": "text", "is_not_null": true, "default": null, "identity": null, "old_name": null},
+        {"name": "password", "datatype": "text", "is_not_null": true, "default": null, "identity": null, "old_name": null},
+        {"name": "password_changed_at", "datatype": "timestamptz", "is_not_null": false, "default": null, "identity": null, "old_name": null},
+        {"name": "role", "datatype": "smallint", "is_not_null": true, "default": null, "identity": null, "old_name": null},
+        {"name": "permissions", "datatype": "integer[]", "is_not_null": true, "default": "'{}'", "identity": null, "old_name": null},
+        {"name": "last_active_at", "datatype": "timestamptz", "is_not_null": false, "default": null, "identity": null, "old_name": null},
+        {"name": "name", "datatype": "text", "is_not_null": false, "default": null, "identity": null, "old_name": null},
+        {"name": "email", "datatype": "text", "is_not_null": false, "default": null, "identity": null, "old_name": null},
+        {"name": "mobile", "datatype": "text", "is_not_null": false, "default": null, "identity": null, "old_name": null},
+        {"name": "parent_id", "datatype": "bigint", "is_not_null": false, "default": null, "identity": null, "old_name": null}
+      ],
+      "primary_key": ["id"],
+      "unique": [["username", "role"]],
+      "index": [
+        {"method": "btree", "on": "created_at"},
+        {"method": "btree", "on": "email"},
+        {"method": "btree", "on": "mobile"},
+        {"method": "btree", "on": "parent_id"}
+      ],
+      "check": [
+        {"name": "users_username_length", "sql": "length(username) between 3 and 100"},
+        {"name": "users_username_lowercase", "sql": "username = lower(username)"},
+        {"name": "users_role_min", "sql": "role >= 1"}
+      ],
+      "is_update_disabled": false,
+      "is_delete_disabled": true
+    },
+    "log_api": {
+      "column": [
+        {"name": "id", "datatype": "bigint", "is_not_null": true, "default": null, "identity": "always", "old_name": null},
+        {"name": "created_at", "datatype": "timestamptz", "is_not_null": true, "default": "now()", "identity": null, "old_name": null},
+        {"name": "created_by_id", "datatype": "bigint", "is_not_null": false, "default": null, "identity": null, "old_name": null},
+        {"name": "api_id", "datatype": "smallint", "is_not_null": true, "default": null, "identity": null, "old_name": null},
+        {"name": "method", "datatype": "smallint", "is_not_null": true, "default": null, "identity": null, "old_name": null},
+        {"name": "status_code", "datatype": "smallint", "is_not_null": true, "default": null, "identity": null, "old_name": null},
+        {"name": "response_time_ms", "datatype": "integer", "is_not_null": true, "default": null, "identity": null, "old_name": null},
+        {"name": "ip_address", "datatype": "text", "is_not_null": false, "default": null, "identity": null, "old_name": null},
+        {"name": "error", "datatype": "text", "is_not_null": false, "default": null, "identity": null, "old_name": null}
+      ],
+      "primary_key": ["id"],
+      "unique": [],
+      "index": [
+        {"method": "btree", "on": "created_at"},
+        {"method": "btree", "on": "created_by_id, created_at"},
+        {"method": "btree", "on": "status_code"}
+      ],
+      "check": [
+        {"name": "log_api_method_code", "sql": "method between 1 and 5"}
+      ],
+      "is_update_disabled": true,
+      "is_delete_disabled": false
+    },
+    "message": {
+      "column": [
+        {"name": "id", "datatype": "bigint", "is_not_null": true, "default": null, "identity": "always", "old_name": null},
+        {"name": "created_at", "datatype": "timestamptz", "is_not_null": true, "default": "now()", "identity": null, "old_name": null},
+        {"name": "created_by_id", "datatype": "bigint", "is_not_null": true, "default": null, "identity": null, "old_name": null},
+        {"name": "updated_at", "datatype": "timestamptz", "is_not_null": false, "default": null, "identity": null, "old_name": null},
+        {"name": "updated_by_id", "datatype": "bigint", "is_not_null": false, "default": null, "identity": null, "old_name": null},
+        {"name": "received_by_id", "datatype": "bigint", "is_not_null": true, "default": null, "identity": null, "old_name": null},
+        {"name": "description", "datatype": "text", "is_not_null": true, "default": null, "identity": null, "old_name": null},
+        {"name": "read_at", "datatype": "timestamptz", "is_not_null": false, "default": null, "identity": null, "old_name": null}
+      ],
+      "primary_key": ["id"],
+      "unique": [],
+      "index": [
+        {"method": "btree", "on": "created_at"},
+        {"method": "btree", "on": "created_by_id"},
+        {"method": "btree", "on": "received_by_id"}
+      ],
+      "check": [],
+      "is_update_disabled": false,
+      "is_delete_disabled": false
+    },
+    "test": {
+      "column": [
+        {"name": "id", "datatype": "bigint", "is_not_null": true, "default": null, "identity": "always", "old_name": null},
+        {"name": "created_at", "datatype": "timestamptz", "is_not_null": true, "default": "now()", "identity": null, "old_name": null},
+        {"name": "created_by_id", "datatype": "bigint", "is_not_null": false, "default": null, "identity": null, "old_name": null},
+        {"name": "updated_at", "datatype": "timestamptz", "is_not_null": false, "default": null, "identity": null, "old_name": null},
+        {"name": "updated_by_id", "datatype": "bigint", "is_not_null": false, "default": null, "identity": null, "old_name": null},
+        {"name": "deactivated_at", "datatype": "timestamptz", "is_not_null": false, "default": null, "identity": null, "old_name": null},
+        {"name": "deactivated_by_id", "datatype": "bigint", "is_not_null": false, "default": null, "identity": null, "old_name": null},
+        {"name": "type", "datatype": "smallint", "is_not_null": false, "default": null, "identity": null, "old_name": null},
+        {"name": "title", "datatype": "text", "is_not_null": true, "default": null, "identity": null, "old_name": null},
+        {"name": "description", "datatype": "text", "is_not_null": false, "default": null, "identity": null, "old_name": null},
+        {"name": "slug", "datatype": "text", "is_not_null": false, "default": null, "identity": null, "old_name": null},
+        {"name": "code", "datatype": "text", "is_not_null": false, "default": null, "identity": null, "old_name": null},
+        {"name": "email", "datatype": "text", "is_not_null": false, "default": null, "identity": null, "old_name": null},
+        {"name": "tags", "datatype": "text[]", "is_not_null": false, "default": null, "identity": null, "old_name": null},
+        {"name": "tags_int", "datatype": "integer[]", "is_not_null": false, "default": null, "identity": null, "old_name": null},
+        {"name": "tags_bigint", "datatype": "bigint[]", "is_not_null": false, "default": null, "identity": null, "old_name": null},
+        {"name": "rating", "datatype": "numeric", "is_not_null": false, "default": null, "identity": null, "old_name": null},
+        {"name": "status", "datatype": "smallint", "is_not_null": false, "default": "1", "identity": null, "old_name": null},
+        {"name": "address", "datatype": "text", "is_not_null": false, "default": null, "identity": null, "old_name": null},
+        {"name": "metadata", "datatype": "jsonb", "is_not_null": false, "default": null, "identity": null, "old_name": null}
+      ],
+      "primary_key": ["id"],
+      "unique": [["code", "type"], ["code", "slug"]],
+      "index": [
+        {"method": "btree", "on": "created_at"},
+        {"method": "btree", "on": "created_by_id, id"},
+        {"method": "btree", "on": "type"},
+        {"method": "btree", "on": "status, type"},
+        {"method": "btree", "on": "slug"},
+        {"method": "btree", "on": "email"},
+        {"method": "gin", "on": "title gin_trgm_ops"},
+        {"method": "gin", "on": "tags"},
+        {"method": "gin", "on": "tags_int"},
+        {"method": "gin", "on": "tags_bigint"},
+        {"method": "gin", "on": "metadata"}
+      ],
+      "check": [
+        {"name": "test_email_format", "sql": "email ~ '^[a-zA-Z0-9+_.-]+@[a-zA-Z0-9.-]+$'"},
+        {"name": "test_rating_range", "sql": "rating between 0 and 10"}
+      ],
+      "is_update_disabled": false,
+      "is_delete_disabled": false
+    }
+  },
+  "sql": {}
+}

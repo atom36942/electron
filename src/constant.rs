@@ -21,15 +21,18 @@ pub const POSTGRES_READ_ONLY_OPTION: &str = "-c default_transaction_read_only=on
 // postgres schema
 pub const POSTGRES_NAME_LENGTH_MAX: usize = 63;
 pub const POSTGRES_SCHEMA_LOCK_ID: i64 = 7_316_101;
-pub const POSTGRES_DATATYPE: [&str; 7] = ["text", "bigint", "numeric", "boolean", "date", "timestamptz", "jsonb"];
-// Every table has these columns; a schema file lists only the table's own.
-pub const POSTGRES_COLUMN_BASE: [(&str, &str); 5] = [
-    ("id", "bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY"),
-    ("created_at", "timestamptz NOT NULL DEFAULT now()"),
-    ("created_by_id", "bigint"),
-    ("updated_at", "timestamptz"),
-    ("updated_by_id", "bigint"),
-];
+pub const POSTGRES_SCHEMA_LOCK_WAIT_SEC: u64 = 300;
+pub const POSTGRES_SCHEMA_LOCK_RETRY_MS: u64 = 100;
+pub const POSTGRES_DATATYPE: [&str; 14] = ["text", "smallint", "integer", "bigint", "numeric", "double precision", "boolean", "date", "timestamptz", "jsonb", "uuid", "text[]", "integer[]", "bigint[]"];
+pub const POSTGRES_DATATYPE_IDENTITY: [&str; 3] = ["smallint", "integer", "bigint"];
+pub const POSTGRES_INDEX_METHOD: [&str; 5] = ["btree", "gin", "gist", "hash", "brin"];
+// A delete always removes the row; a row is kept and switched off with deactivated_at.
+pub const POSTGRES_COLUMN_FORBIDDEN: [&str; 2] = ["deleted_at", "deleted_by_id"];
+
+// users
+pub const ROOT_USER_ID: i64 = 1;
+pub const ROOT_USER_USERNAME: &str = "admin";
+pub const ROOT_USER_ROLE: i16 = 1;
 
 // api
 pub const API_METHOD: [&str; 5] = ["GET", "POST", "PUT", "PATCH", "DELETE"];
