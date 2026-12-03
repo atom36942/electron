@@ -94,9 +94,9 @@ Every route is listed there once with what it takes (`.add(Method::GET, "/page/{
 | `GET /openapi.json` | The API list (see API page). |
 | `POST /signup` | A new user (see Users). |
 | `POST /login` | A token pair. |
+| `POST /token-refresh` | A new token pair for the refresh token. |
 | `GET /page/{name}` | A page packed inside the program: `pgweb`, `api`. |
 | `POST /pgweb` | One PgWeb action, named in the body (see PgWeb). |
-| `POST /my/token-refresh` | A new token pair for the refresh token. |
 | `GET /my/profile` | The user's own row. |
 | `PUT /my/profile-update` | The user's own `name`, `email`, `mobile`. |
 | `PUT /my/password-update` | The user's own password. |
@@ -104,19 +104,19 @@ Every route is listed there once with what it takes (`.add(Method::GET, "/page/{
 Every answer has one shape (`src/response.rs`): `{"status": 1, "message": ...}` when it worked, `{"status": 0, "message": ...}` when it did not, with the HTTP code saying why. An unknown path is 404 `route not found`; a wrong method is 405 `method not allowed`. A route returns `Answer`: `Ok(ok(...))` or `Err(Failure(code, message))`.
 
 ## Users (`src/users.rs`, `src/token.rs`)
-Username and password only. The names are fixed: `/signup` and `/login` before login; after it everything is under `/my` (the logged-in user, proven by one of their tokens), `/public`, `/private`.
+Username and password only. The names are fixed: `/signup`, `/login` and `/token-refresh` give tokens; everything after login is under `/my` (the logged-in user: every route there has `is_token: true`), `/public`, `/private`.
 - A user is one `username` per `role`, so signup and login both send `username`, `password`, `role`. A password is 8 to 200 characters, stored as an Argon2 hash made off the request threads.
 - `/signup` creates a user only of a role in `config_signup_role` (403 otherwise; `none`: never) and answers like login. A rule of `schema.json` that refuses the row answers 400 `check failed: <its name>`; a taken username 409.
 - `/login` answers 401 `wrong username or password` for an unknown user and a wrong password alike, after the same work; a deactivated user 403 `account deactivated`.
 - Tokens (JWT, HS256, signed with `config_token_secret_key`, nothing stored): a pair `{access_token, refresh_token, access_token_expires_at, refresh_token_expires_at}`, valid `ACCESS_TOKEN_EXPIRE_SEC` (7 days) and `REFRESH_TOKEN_EXPIRE_SEC` (30 days). Both carry `id`, `type`, `role`, `permissions`, `iat`, `exp`.
-- `/my/token-refresh` takes the refresh token in `Authorization` (its entry has `is_token: false`: the route checks that token itself), reads the user again, and refuses a deactivated user and a token made before the last password change (`password_changed_at`). Login, signup and refresh write `last_active_at`.
+- `/token-refresh` takes the refresh token in `Authorization`. It is not under `/my`: like login it takes a credential and answers tokens, and the access token may have ended, so its entry has `is_token: false` and the route checks the refresh token itself. It reads the user again, and refuses a deactivated user and a token made before the last password change (`password_changed_at`). Login, signup and refresh write `last_active_at`.
 - `/my/profile` answers every column but `password`. `/my/profile-update`: a key left out is unchanged, `null` clears it. `/my/password-update` needs the current password and answers a new pair; the root user is refused (its password is `config_root_user_password`).
 
 ## API page (`src/openapi.rs`, `src/api.html`)
 The list of every route and a runner for them, at `/page/api`.
 - `GET /openapi.json` is the list, in the OpenAPI format so other tools can read it too: each route with its inputs (from `router.rs`) and its `api.json` entry as `x-` keys (`x-id`, `x-active`, `x-auth-required`, `x-roles-allowed`, `x-permission`, `x-user-check-mode`, `x-rate-limit`). It is made once at startup. A key added to `api.json` is added there and to the page's `routeAccess`.
-- `src/api.html` is Atom's `static/api.html` adapted, and from now on Electron's own file: Electron's route names, no WebSocket runner, the version from the list. Kept: the catalog and its search, the runner (path, query, header, JSON, form, raw body), the response viewer (JSON tree and table), cURL view and paste, split layout, theme and density.
-- Login is the page's own flow, as in Atom: Log in opens the runner of `POST /login`, a run that answers a token pair (`/login`, `/signup`) logs the page in, and the account menu has My profile, Sync, Settings and Logout. The token is renewed with `/my/token-refresh` before it ends. The Log in button shows only when the list has `POST /login`.
+- `src/api.html` is Atom's `static/api.html` adapted, and from now on Electron's own file: Electron's route names, the version from the list. Kept: the catalog and its search, the runner (path, query, header, JSON, form, raw body), the response viewer (JSON tree and table), cURL view and paste, theme and density. Under the search are the group tabs: All, then `index`, `my`, `public`, `private`, `admin` (a route's first path part; a one-part path is `index`), each with its count, dimmed while it has no route; the search looks inside the selected tab, which is remembered. Removed: the WebSocket runner, the split layout, the API info dialog (base URL, CSV catalog, tags). A route that reads a token itself (`/token-refresh`) shows `Refresh token` as its access.
+- Login is the page's own flow, as in Atom: Log in opens the runner of `POST /login`, a run that answers a token pair (`/login`, `/signup`) logs the page in, and the account menu has My profile, Sync, Settings and Logout. The token is renewed with `/token-refresh` before it ends. The Log in button shows only when the list has `POST /login`.
 - My profile shows the user from `GET /my/profile` (Account: id, created, role, permissions with each route's name; Login: username, password; Profile: `name`, `email`, `mobile`, the columns `PROFILE` lists). Edit profile saves through `/my/profile-update`; Update password asks the current password and saves through `/my/password-update`, keeping the new token pair. A column added to `users` for the profile is added to `PROFILE` and to `users::profile_update`.
 - A page and the list are kept answers (`response::Kept`): made once, sent with a mark (`ETag`), and a browser that already holds one gets `304` and no body.
 

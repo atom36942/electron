@@ -710,8 +710,8 @@ fn a_user_signs_up_logs_in_and_owns_their_row() {
     assert_eq!(refused(PORT, "PUT", "/my/profile-update", Some(&access), json!({"role": 1})), (400, "'role' is not accepted".to_string()));
 
     // refresh: the refresh token, never the access token, for a new pair
-    assert_eq!(refused(PORT, "POST", "/my/token-refresh", Some(&access), Value::Null), (401, "token invalid".to_string()));
-    let (code, renewed) = call(PORT, "POST", "/my/token-refresh", Some(&refresh), Value::Null);
+    assert_eq!(refused(PORT, "POST", "/token-refresh", Some(&access), Value::Null), (401, "token invalid".to_string()));
+    let (code, renewed) = call(PORT, "POST", "/token-refresh", Some(&refresh), Value::Null);
     assert_eq!(code, 200, "{renewed}");
     assert_eq!(call(PORT, "GET", "/my/profile", renewed["message"]["access_token"].as_str(), Value::Null).0, 200);
 
@@ -723,13 +723,13 @@ fn a_user_signs_up_logs_in_and_owns_their_row() {
     assert_eq!(call(PORT, "POST", "/login", None, user("password-2", 2)).0, 200);
     // a refresh token made before a password change is refused (the change is moved ahead of the clock tolerance)
     sql(&format!("UPDATE users SET password_changed_at = now() + interval '1 minute' WHERE username = '{username}'"));
-    assert_eq!(refused(PORT, "POST", "/my/token-refresh", Some(&refresh), Value::Null), (401, "password changed: log in again".to_string()));
+    assert_eq!(refused(PORT, "POST", "/token-refresh", Some(&refresh), Value::Null), (401, "password changed: log in again".to_string()));
 
     // a deactivated user: no login, no refresh, and stopped at once where the route reads the row
     sql(&format!("UPDATE users SET deactivated_at = now(), password_changed_at = NULL WHERE username = '{username}'"));
     let deactivated = (403, "account deactivated".to_string());
     assert_eq!(refused(PORT, "POST", "/login", None, user("password-2", 2)), deactivated);
-    assert_eq!(refused(PORT, "POST", "/my/token-refresh", Some(&refresh), Value::Null), deactivated);
+    assert_eq!(refused(PORT, "POST", "/token-refresh", Some(&refresh), Value::Null), deactivated);
     assert_eq!(refused(PORT, "PUT", "/my/profile-update", Some(&access), json!({"name": "x"})), deactivated);
     assert_eq!(call(PORT, "GET", "/my/profile", Some(&access), Value::Null).0, 200);
 

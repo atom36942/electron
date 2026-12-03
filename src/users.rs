@@ -131,7 +131,7 @@ pub async fn login(app: &AppState, username: &str, password: &str, role: i64) ->
     pair_for(app, &client, row.get(0), row.get(2), &row.get::<_, Vec<i32>>(3)).await
 }
 
-// `POST /my/token-refresh`: a refresh token for a new pair, with the user's role and permissions
+// `POST /token-refresh`: a refresh token for a new pair, with the user's role and permissions
 // as they are now. Refused once the user is deactivated or has changed their password since.
 pub async fn token_refresh(app: &AppState, refresh_token: &str) -> Result<Pair, Failure> {
     let claims = token::decode(&app.config.config_token_secret_key, refresh_token, token::Kind::Refresh, token::now_sec()).map_err(|message| Failure::new(StatusCode::UNAUTHORIZED, message))?;

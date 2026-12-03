@@ -154,7 +154,7 @@ dialog.dlg .dlg-actions button:not(.kv-btn){height:var(--control-h);padding:0 14
 /* header account area: the avatar and its menu (My profile, Sync, Settings, Logout, as in the apps), or Login when logged out */
 .atom-account{display:flex;align-items:center;gap:8px}
 .account{position:relative;display:flex;margin-left:8px}    /* the avatar 16px from the header's last button (its 8px gap + 8px), as in the apps */
-.avatar{width:32px;height:32px;border-radius:50%;border:none;padding:0;background:var(--accent);color:#fff;font-size:12px;font-weight:700;letter-spacing:.5px;display:inline-flex;align-items:center;justify-content:center}
+.avatar{width:26px;height:26px;border-radius:50%;border:none;padding:0;background:var(--accent);color:#fff;font-size:10px;font-weight:700;letter-spacing:.5px;display:inline-flex;align-items:center;justify-content:center}
 .avatar:hover:not(:disabled),.avatar[aria-expanded="true"]{background:var(--accent);border:none;box-shadow:0 0 0 3px rgba(66,153,225,.35)}
 .account-menu{position:absolute;right:0;top:calc(100% + 8px);z-index:60;min-width:150px;padding:6px;border-radius:12px;background:var(--panel);border:1px solid var(--line-strong);box-shadow:0 12px 32px rgba(0,0,0,.45)}
 .account-item{display:flex;align-items:center;gap:9px;width:100%;height:36px;padding:0 12px 0 11px;border:none;border-radius:var(--radius);background:none;color:var(--text);font-size:var(--fs);font-weight:400;text-align:left}
@@ -216,7 +216,7 @@ dialog.dlg .choices button[aria-checked="true"]{background:var(--card);border-co
 :root{--card-pad:22px}
 body{height:100vh;overflow:hidden;display:flex;flex-direction:column}
 /* this page's own buttons size themselves */
-.icon-btn,.view-btn,.copy-endpoint-btn,.endpoint-curl-btn,.clear-input-btn,.remove-btn,.toggle-mode-btn,.link-btn,.tag-filter,.info-icon-btn,.tree-toggle,.nested-toggle,.run-btn{height:auto;font-weight:inherit}
+.icon-btn,.view-btn,.copy-endpoint-btn,.endpoint-curl-btn,.clear-input-btn,.remove-btn,.toggle-mode-btn,.link-btn,.info-icon-btn,.tree-toggle,.nested-toggle,.run-btn{height:auto;font-weight:inherit}
 .info-icon-btn,.tree-toggle,.nested-toggle,.run-btn{border:none;background:none;padding:0;font-family:inherit}
 .tree-toggle{width:100%;color:inherit;text-align:left}
 .run-btn{display:inline-flex;cursor:pointer;color:inherit}
@@ -233,6 +233,13 @@ body{height:100vh;overflow:hidden;display:flex;flex-direction:column}
 .modal-actions.app-actions{gap:6px}
 .modal-body.app-body{padding:var(--card-pad);max-height:none;flex:1;display:flex;flex-direction:column;min-height:0;overflow:hidden}
 .search-row{display:flex;gap:12px;align-items:stretch;flex-wrap:wrap;margin-bottom:var(--card-pad);flex-shrink:0}
+/* the group tabs under the search: All, then one per route group, sharing the card's width equally; a group without routes yet is dimmed */
+.catalog-tabs{display:flex;gap:4px;margin:calc(var(--card-pad) * -.5) 0 var(--card-pad);border-bottom:1px solid var(--line);flex-shrink:0}
+.catalog-tabs button{flex:1 1 0;min-width:0;height:34px;padding:0 4px;overflow:hidden;text-overflow:ellipsis;margin-bottom:-1px;border:0;border-bottom:2px solid transparent;border-radius:0;background:none;color:var(--muted);font-weight:600;white-space:nowrap}
+.catalog-tabs button[aria-selected="true"]{color:var(--text);border-bottom-color:var(--primary)}
+.catalog-tabs button:hover:not(:disabled){background:none;color:var(--text)}
+.catalog-tabs button.empty{opacity:.45}
+.catalog-tabs .tab-count{margin-left:6px;font-size:11px;font-weight:500;opacity:.75}
 .header-search{position:relative;display:flex;align-items:center;background:var(--field);border:1px solid var(--line);border-radius:6px;box-sizing:border-box;height:42px;padding:2px 10px;gap:6px;transition:border-color .2s;flex:1 1 320px;min-width:280px}
 .header-search:focus-within{border-color:var(--accent)}
 #catalogSearch{padding:4px 24px 4px 6px;font-size:15px;font-weight:600;color:var(--danger);background:transparent;border:none;flex:1;min-width:60px;height:100%;outline:none;border-radius:0;box-shadow:none}
@@ -248,7 +255,6 @@ dialog.modal::backdrop{background:rgba(0,0,0,.8);backdrop-filter:blur(4px)}
 .runner-content{max-width:760px;height:92vh}
 .narrow-content{max-width:760px}
 .detail-content{max-width:700px}
-.info-content{max-width:800px;margin:1vh auto;height:98vh;max-height:98vh}
 .paste-content{max-width:760px;margin:5vh auto}
 .param-info-content{width:fit-content;max-width:600px}
 .modal-header{display:flex;justify-content:space-between;align-items:center;gap:16px;padding:12px 24px;background:var(--panel);border-bottom:1px solid var(--line);border-radius:12px 12px 0 0}
@@ -451,21 +457,6 @@ select.row-val{padding-right:64px}
 .param-empty{color:var(--muted);text-align:center;padding:20px}
 
 /* ==== info modal ==== */
-.info-content>.modal-body{max-height:none;display:flex;flex-direction:column;gap:10px}
-.info-content .modal-card{flex-shrink:0;margin-bottom:0}
-.info-content .tags-card{flex:1 0 auto}
-.info-list{display:flex;flex-direction:column;gap:12px}
-.info-property{font-size:13px;color:var(--muted);display:flex;gap:12px;align-items:center}
-.info-property-label{opacity:.6;flex:0 0 145px;min-width:0}
-.info-link{color:var(--primary);text-decoration:none;font-weight:600}
-#baseUrl{color:var(--accent);font-weight:600;letter-spacing:.5px;min-width:0;word-break:break-all}
-#catalogTags{padding:16px;overflow-y:auto;overflow-x:hidden;box-sizing:border-box}
-.tag-group{display:flex;flex-wrap:wrap;gap:8px;width:100%;min-width:0;max-width:100%}
-.tag-filter{display:inline-block;padding:4px 10px;font-size:11px;font-weight:600;border-radius:12px;background:rgba(var(--hl),.05);color:var(--muted);cursor:pointer;transition:all .2s;border:1px solid transparent}
-.tag-filter:hover{background:rgba(var(--hl),.1);color:var(--text)}
-.tag-filter.active{background:rgba(66,153,225,.15);color:var(--accent);border-color:rgba(66,153,225,.2)}
-.tag-filter-count{font-size:10px;font-weight:500;color:rgba(154,160,166,.85);margin-left:4px}
-.tag-filter.active .tag-filter-count{color:rgba(66,153,225,.95)}
 
 /* ==== paste cURL modal ==== */
 .paste-body{padding:20px;display:flex;flex-direction:column}
@@ -477,44 +468,6 @@ select.row-val{padding-right:64px}
 .paste-error{margin-top:10px;padding:10px 12px;background:rgba(220,53,69,.1);border:1px solid rgba(220,53,69,.3);border-radius:6px;color:var(--danger);font-size:12px;font-family:var(--mono)}
 
 .resp-header{display:flex;justify-content:space-between;align-items:center;padding:12px 16px;background:var(--panel);border-bottom:1px solid var(--line);font-size:11px;font-weight:700;color:var(--accent);text-transform:uppercase;letter-spacing:1px}
-
-/* ==== opt-in split layout: ?layout=split ==== */
-.split-preview .container{max-width:98vw}
-.split-workspace{display:grid;grid-template-columns:minmax(300px,30%) minmax(0,1fr);gap:16px;flex:1;min-height:0;padding:16px}
-.split-catalog{min-width:0;padding:0}
-.split-catalog>.search-row{margin-bottom:12px}
-.search-count{align-self:center;font-size:13px;font-weight:600;color:var(--muted);white-space:nowrap}
-.split-catalog .header-search{min-width:0}
-.split-catalog .modal-card.app-panel,.split-catalog .catalog-wrap{width:100%}
-.split-preview #catalogTable{width:100%;min-width:0;table-layout:fixed}
-.split-preview #catalogTable .col-id,.split-preview #catalogTable .col-run,.split-preview #catalogTable .col-access,.split-preview #catalogTable .col-rate,.split-preview #catalogTable .col-cache{display:none}
-.split-preview #catalogTable .col-method{width:62px;padding:12px 8px}
-.split-preview #catalogTable .col-path{width:auto;max-width:none;white-space:normal;overflow-wrap:anywhere;padding:12px 8px}
-.split-preview #catalogTable tr[aria-selected="true"]{background:rgba(66,153,225,.14);box-shadow:inset 3px 0 var(--accent)}
-.split-preview #catalogTable tr[data-i]:hover{background:rgba(66,153,225,.08)}
-.split-preview #catalogTable tr[data-i]:focus-visible{outline:2px solid var(--accent);outline-offset:-2px}
-.split-runner-host{min-width:0;min-height:0;display:flex;flex-direction:column}
-.docked-runner{position:static;width:100%;height:100%;min-height:0;max-width:none;max-height:none;margin:0;padding:0;border:none;background:none;color:var(--text)}
-.docked-runner>.modal-content{width:100%;max-width:none;height:100%;max-height:100%;margin:0;box-sizing:border-box}
-.docked-runner>.modal-content>.modal-body{max-height:none;padding:16px}
-.docked-runner .modal-header{padding:12px 16px}
-.docked-runner .input-wrapper{min-width:0}
-.split-empty{margin:auto;padding:24px;color:var(--muted);text-align:center}
-.layout-switch{display:inline-flex;align-items:center;justify-content:center;color:var(--muted);text-decoration:none;border:1px solid transparent;border-radius:6px;padding:8px;flex-shrink:0;transition:all .2s}
-.layout-switch:hover{color:var(--text);background:rgba(var(--hl),.04)}
-.layout-switch:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
-@media (min-width:901px){.docked-runner #runnerCloseBtn{display:none}}
-@media (max-width:900px){
-  .split-workspace{grid-template-columns:minmax(0,1fr);padding:10px}
-  .split-preview .container{max-width:100vw;padding:6px;margin:0;height:100dvh}
-  .split-workspace:not(.show-runner) .split-runner-host,.split-workspace.show-runner .split-catalog{display:none}
-  .split-preview .app-header{flex-wrap:wrap;padding:8px 10px}
-  .docked-runner .modal-header{flex-wrap:wrap;gap:8px}
-  .docked-runner .input-row{flex-wrap:wrap}
-  .docked-runner .input-row>:first-child{flex-basis:100%}
-  .docked-runner #responseBox>.modal-card-header{height:auto;min-height:40px;flex-wrap:wrap;padding:8px}
-  .docked-runner #responseBox .card-actions{flex-wrap:wrap;margin-left:0}
-}
 
 /* ==== phones ==== */
 @media (max-width:760px){
@@ -534,7 +487,6 @@ select.row-val{padding-right:64px}
   .modal-card-header h4{line-height:1.35;min-width:0}
   .modal-card-body{padding:12px}
   .header-search{margin-bottom:var(--card-pad)}
-  .tag-filter{padding:6px 9px;line-height:1.2}
   .catalog-wrap{max-height:calc(100vh - 300px);min-height:280px}
   #catalogTable{min-width:620px}
   #catalogTable th,#catalogTable td{padding:calc(var(--cell-y) + 1px) 8px;font-size:12px}
@@ -574,7 +526,6 @@ select.row-val{padding-right:64px}
     <div class="modal-header app-header">
       <h3>API<span class="atom-ver"></span></h3>
       <div class="modal-actions app-actions">
-        <button type="button" class="icon-btn" id="infoToggleBtn" data-icon="info" data-size="18" data-tip="API info (D)"></button>
         <button type="button" class="icon-btn" id="pasteCurlToggleBtn" data-icon="curl" data-size="18" data-tip="Paste cURL"></button>
         <!-- ==== atom page: account header ==== -->
         <div class="atom-account">
@@ -599,6 +550,7 @@ select.row-val{padding-right:64px}
         </div>
         <span id="catalogCount" class="search-count" aria-live="polite"></span>
       </div>
+      <div class="catalog-tabs" id="catalogTabs" role="tablist" aria-label="API groups"></div>
       <div class="modal-card app-panel">
         <div class="modal-card-body"><div class="catalog-wrap"><table id="catalogTable"></table></div></div>
       </div>
@@ -680,32 +632,6 @@ select.row-val{padding-right:64px}
       </div>
     </div>
     <div class="modal-body"><div id="apiDetailContent"></div></div>
-  </div>
-</dialog>
-
-<!-- ==== Documentation ==== -->
-<dialog id="infoModal" class="modal" tabindex="-1" aria-labelledby="infoTitle">
-  <div class="modal-content info-content">
-    <div class="modal-header">
-      <h3 id="infoTitle">API info</h3>
-      <div class="modal-actions"><button type="button" class="icon-btn" id="infoCloseBtn" data-icon="close" data-size="24" data-tip="Close"></button></div>
-    </div>
-    <div class="modal-body">
-      <div class="modal-card">
-        <div class="modal-card-header"><h4>General</h4></div>
-        <div class="modal-card-body">
-          <div class="info-list">
-            <div class="info-property"><span class="info-property-label">Base URL</span><span id="baseUrl"></span></div>
-            <div class="info-property"><span class="info-property-label">OpenAPI Specification</span><a class="info-link" href="/openapi.json" target="_blank">/openapi.json</a></div>
-            <div class="info-property"><span class="info-property-label">API CSV Catalog</span><a class="info-link" href="#" id="catalogCsvLink" title="Export CSV catalog (E)">Download CSV</a></div>
-          </div>
-        </div>
-      </div>
-      <div class="modal-card tags-card">
-        <div class="modal-card-header"><h4>Tags</h4></div>
-        <div class="modal-card-body" id="catalogTags"></div>
-      </div>
-    </div>
   </div>
 </dialog>
 
@@ -914,7 +840,7 @@ const Page = (() => {
     const token = read().token;
     if (!loginValid(token)) return false;
     try {
-      const response = await fetch("/my/token-refresh", { method: "POST", headers: { Authorization: `Bearer ${token.refresh_token}` } });
+      const response = await fetch("/token-refresh", { method: "POST", headers: { Authorization: `Bearer ${token.refresh_token}` } });
       const body = await response.json().catch(() => ({}));
       if (response.ok && body.status === 1) { if (!loginValid(body.message)) return false; save({ token: body.message }); return true }
       if (response.status === 403) accountRefused = ACCOUNT_REFUSED[body.message] || accountRefused;
@@ -1256,18 +1182,12 @@ let COMMANDS = [];
 let SPEC = null;
 let curr = null;                    // the command loaded in the runner
 let activeIndex = null;             // its row in COMMANDS, or null (ad-hoc cURL)
-const splitPreview = new URLSearchParams(location.search).get("layout") === "split";
 const { esc, toast } = Page;
 const routeKey = c => `${c.m} ${c.p}`;    // a route's key: saved responses and the open command survive a new spec
 const debounce = (fn, ms) => {
   let t;
   return (...a) => { clearTimeout(t); t = setTimeout(() => fn(...a), ms) };
 };
-const getPathTags = p => {
-  const endpoint = String(p || "").replace(/\{[^}]*\}/g, "").split("/").filter(Boolean).pop() || "";
-  return [...new Set(endpoint.split("-").map(tag => tag.trim()).filter(Boolean))];
-};
-
 /* ==== icons and tooltips ==== */
 // icons: an element with data-icon="name" (data-size, default 16) gets ICON[name] at boot
 const SVG = (w, paths, stroke = "currentColor") => `<svg xmlns="http://www.w3.org/2000/svg" width="${w}" height="${w}" viewBox="0 0 24 24" fill="none" stroke="${stroke}" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${paths}</svg>`;
@@ -1280,7 +1200,6 @@ const ICON = {
   list: s => SVG(s, '<line x1="8" y1="6" x2="21" y2="6"/><line x1="8" y1="12" x2="21" y2="12"/><line x1="8" y1="18" x2="21" y2="18"/><line x1="3" y1="6" x2="3.01" y2="6"/><line x1="3" y1="12" x2="3.01" y2="12"/><line x1="3" y1="18" x2="3.01" y2="18"/>'),
   code: s => SVG(s, '<polyline points="16 18 22 12 16 6"/><polyline points="8 6 2 12 8 18"/>'),
   table: s => SVG(s, '<rect x="3" y="3" width="18" height="18" rx="2" ry="2"/><line x1="3" y1="9" x2="21" y2="9"/><line x1="3" y1="15" x2="21" y2="15"/><line x1="9" y1="3" x2="9" y2="21"/><line x1="15" y1="3" x2="15" y2="21"/>'),
-  split: s => SVG(s, '<rect x="3" y="3" width="18" height="18" rx="2"/><path d="M10 3v18M3 9h7M3 15h7"/>'),
   expand: s => SVG(s, '<polyline points="15 3 21 3 21 9"/><polyline points="9 21 3 21 3 15"/><line x1="21" y1="3" x2="14" y2="10"/><line x1="3" y1="21" x2="10" y2="14"/>'),
   chart: s => SVG(s, '<path d="M18 20V10M12 20V4M6 20v-6"/>'),
   headers: s => SVG(s, '<rect x="4" y="4" width="16" height="16" rx="2" ry="2"/><line x1="4" y1="10" x2="20" y2="10"/><line x1="4" y1="16" x2="20" y2="16"/>'),
@@ -1375,7 +1294,7 @@ const arrayToCsv = arr => {
 };
 
 /* ==== login for the runner ==== */
-// the runner sends the saved access token (the refresh token to /my/token-refresh); responses stay in memory, the newest RESPONSES_MAX by route
+// the runner sends the saved access token (the refresh token to /token-refresh); responses stay in memory, the newest RESPONSES_MAX by route
 const RESPONSES_MAX = 20;
 const Store = {
   responses: new Map(),
@@ -1390,7 +1309,7 @@ const Store = {
     if (this.responses.size > RESPONSES_MAX) this.responses.delete(this.responses.keys().next().value);
   }
 };
-const getAuthTokenFor = api => api?.p === "/my/token-refresh" ? Store.refreshToken || Store.token : Store.token;
+const getAuthTokenFor = api => api?.p === "/token-refresh" ? Store.refreshToken || Store.token : Store.token;
 // an Authorization value: a bare token gets "Bearer "; a value with a scheme ("Bearer x", "Basic x") is sent as it is
 const authHeader = v => /\s/.test(v) ? v : `Bearer ${v}`;
 // an Authorization row the user typed, pasted or added (no token filled in, or its value is not the token the page filled in): sent as it is, never replaced by the page's token; a spec row not yet in the runner (filled undefined) gets the token
@@ -1440,7 +1359,7 @@ const getBodyRows = (bodyContent, mediaType, rowType) => {
 const routeAccess = op => {
   const roleCfg = op["x-roles-allowed"], roles = Array.isArray(roleCfg) ? roleCfg[1] || [] : roleCfg?.roles || [], perm = op["x-permission"] != null;
   const roleText = roles.length ? `Role${roles.length > 1 ? "s" : ""} ${roles.join(", ")}` : "";
-  const [access, kind] = op["x-active"] === false ? ["Off", "off"] : roleText && perm ? [`${roleText} + permission`, "perm"] : roleText ? [roleText, "role"] : perm ? ["Permission", "perm"] : op["x-auth-required"] ? ["Token", "token"] : ["No token", "open"];
+  const [access, kind] = op["x-active"] === false ? ["Off", "off"] : roleText && perm ? [`${roleText} + permission`, "perm"] : roleText ? [roleText, "role"] : perm ? ["Permission", "perm"] : op["x-auth-required"] ? ["Token", "token"] : op.security?.length ? ["Refresh token", "token"] : ["No token", "open"];
   const rl = op["x-rate-limit"], cache = op["x-cache"] && typeof op["x-cache"] === "object" ? op["x-cache"] : null;
   return {
     id: op["x-id"] ?? null, access, kind,
@@ -1527,7 +1446,7 @@ const generateCurl = (cmdOrIdx, opts = {}) => {
   const sanitize = v => v === "" || typeof v === "string" && v.includes("{") && v.includes("}") ? "null" : v;
   const valueFor = x => usePlaceholders ? placeholder(x) : sanitize(x.v);
   const header = (k, v) => `-H ${shellQuote(`${k}: ${v}`)}`;
-  const tokenKey = c.p === "/my/token-refresh" ? "refresh_token" : "token";
+  const tokenKey = c.p === "/token-refresh" ? "refresh_token" : "token";
   const hData = merge(c.h, live.h), qData = merge(c.q, live.q), fData = merge(c.f, live.f), uData = merge(c.u, live.u), jData = merge(c.j, live.j);
   let path = c.p;
   uData.forEach(x => { path = path.replace(`{${x.k}}`, usePlaceholders ? placeholder(x) : x.v || "null") });
@@ -1572,12 +1491,6 @@ const downloadCurlCommand = (command = curr, opts = {}) => {
   downloadBlob(new Blob([curlText + "\n"], { type: "text/plain;charset=utf-8;" }), filename);
   toast(`Downloaded cURL: ${filename}`);
 };
-const exportCatalogCsv = () => {
-  const params = c => [c.h.length && "H", c.q.length && "Q", c._hf && "F", c._hj && "B"].filter(Boolean).join(" ") || "-";
-  const csv = ["#,Method,Path,Params,Curl", ...COMMANDS.map((c, i) => `${i + 1},${csvEscape(c.m)},${csvEscape(c.p)},${csvEscape(params(c))},${csvEscape(generateCurl(i))}`)].join("\n");
-  downloadCsv("api_catalog.csv", csv);
-};
-
 /* ==== response rendering: highlighted JSON, tree, grid and chart ==== */
 // JSON text coloured in one pass: each token (a key, a string, a number, true/false, null) is wrapped and escaped, everything between is only escaped
 const JSON_TOKEN = /("(?:[^"\\]|\\.)*")(\s*:)?|(?<![\w.])(-?\d+(?:\.\d+)?(?:[eE][+-]?\d+)?)(?![\w.])|\b(true|false|null)\b/g;
@@ -1720,29 +1633,13 @@ const ResponseView = {
 };
 
 /* ==== modals ==== */
-// the page's dialogs open with showModal (the top layer: Escape closes the top one, focus stays inside and comes back); in split layout the runner is a docked pane instead
+// the page's dialogs open with showModal (the top layer: Escape closes the top one, focus stays inside and comes back); 
 const showModal = id => {
   const el = UI(id);
-  if (el.classList.contains("docked-runner")) {
-    el.show();
-    UI("splitEmpty").hidden = true;
-    UI("splitWorkspace").classList.add("show-runner");
-    return;
-  }
   if (!el.open) { el.showModal(); el.focus() }    // the dialog itself takes the focus, not its first button (Enter would run it)
 };
 // closing the runner stops its request (the dialog's close event, so Escape does it too)
-const hideModal = id => {
-  const el = UI(id);
-  if (el.classList.contains("docked-runner")) {
-    if (matchMedia("(max-width:900px)").matches) {
-      UI("splitWorkspace").classList.remove("show-runner");
-      UI("catalogTable").querySelector('tr[aria-selected="true"]')?.focus();
-    }
-    return;
-  }
-  el.close();
-};
+const hideModal = id => UI(id).close();
 
 // the detail modal shows either JSON (tree or table) or the two cURL cards
 const setDetailMode = (title, json) => {
@@ -1794,10 +1691,25 @@ const getNamespacePrefix = path => {
   return parts.length ? `/${parts[0]}/` : "/";
 };
 const isNamespaceSearch = value => value === "/" || /^\/[^\/]+\/$/.test(value || "");
+// the group tabs: All, Electron's five groups in order, then any other group the list has. The search looks only inside the selected tab; the tab is remembered (localStorage "api".tab)
+const TAB_ALL = "all";
+let catalogTab = TAB_ALL;
+const catalogTabs = () => [TAB_ALL, ...ROUTE_GROUPS, ...[...new Set(COMMANDS.map(c => routeGroup(c.p)))].filter(g => !ROUTE_GROUPS.includes(g))];
+const renderCatalogTabs = () => {
+  const count = g => g === TAB_ALL ? COMMANDS.length : COMMANDS.filter(c => routeGroup(c.p) === g).length;
+  UI("catalogTabs").innerHTML = catalogTabs().map(g => { const n = count(g); return `<button type="button" role="tab" data-tab="${esc(g)}" aria-selected="${g === catalogTab}"${n ? "" : ' class="empty"'}>${esc(g[0].toUpperCase() + g.slice(1))}<span class="tab-count">${n}</span></button>` }).join("");
+};
+const setCatalogTab = tab => {
+  catalogTab = catalogTabs().includes(tab) ? tab : TAB_ALL;
+  Page.save({ tab: catalogTab });
+  renderCatalogTabs();
+  renderCatalog();
+};
 const catalogMatches = () => {
   const query = UI("catalogSearch").value.trim().toLowerCase();
   const special = { "is:query": c => c.q.length > 0, "is:header": c => c.h.length > 0, "is:form": c => c.f.length > 0, "is:body": c => c.j.length > 0 }[query];
   return COMMANDS.reduce((acc, c, i) => {
+    if (catalogTab !== TAB_ALL && routeGroup(c.p) !== catalogTab) return acc;
     let match;
     if (special) match = special(c);
     else if (!query) match = true;
@@ -1810,20 +1722,12 @@ const catalogMatches = () => {
     return acc;
   }, []);
 };
-const renderCatalogTags = () => {
-  const counts = {};
-  COMMANDS.forEach(c => getPathTags(c.p).forEach(t => { counts[t] = (counts[t] || 0) + 1 }));
-  const tags = Object.entries(counts).sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]));
-  const searchVal = UI("catalogSearch").value;
-  UI("catalogTags").innerHTML = `<div class="tag-group">${tags.map(([t, count]) => `<button type="button" class="tag-filter${searchVal === t ? " active" : ""}" data-tag="${esc(t)}" aria-pressed="${searchVal === t}">${esc(t)}<span class="tag-filter-count">(${count})</span></button>`).join("")}</div>`;
-};
 // size the catalog to its longest path; CSS reads these variables
 // the card is as wide as the table's content (the longest path and each column's widest value), measured once on the full list so it does not change while searching;
 // when that is wider than the page, the card takes the page width and long paths wrap
 let catalogWidth = 0;
 const catalogLayout = () => {
   const table = UI("catalogTable");
-  if (splitPreview) return;
   // the widest the card can be: .container is at most 98vw and adds 64px around the card (its padding and the page body's)
   const scrollbar = 14, room = Math.max(320, Math.floor(innerWidth * .98) - 64);
   const root = d.documentElement.style;
@@ -1838,7 +1742,7 @@ const catalogLayout = () => {
   root.setProperty("--catalog-table-width", "100%");
   root.setProperty("--catalog-shell-width", `${fits ? catalogWidth + scrollbar : room}px`);
 };
-// the table lists routes in Electron's group order, then any other group in the order it comes; a one-segment path (/, /health, /login, /page/{name}) is index
+// the table lists routes in Electron's group order, then any other group in the order it comes; a one-segment path (/, /health, /login, /token-refresh, /page/{name}) is index
 const ROUTE_GROUPS = ["index", "my", "public", "private", "admin"];
 const routeGroup = path => {
   const parts = String(path || "").split("/").filter(Boolean);
@@ -1852,35 +1756,17 @@ const orderedIndexes = indexes => {
 };
 const renderCatalog = () => {
   const indexes = catalogMatches();
-  UI("catalogCount").textContent = UI("catalogSearch").value.trim() ? `${indexes.length} of ${COMMANDS.length} APIs` : `${COMMANDS.length} APIs`;
+  UI("catalogCount").textContent = UI("catalogSearch").value.trim() || catalogTab !== TAB_ALL ? `${indexes.length} of ${COMMANDS.length} APIs` : `${COMMANDS.length} APIs`;
   const rows = orderedIndexes(indexes).map(i => {
     const c = COMMANDS[i];
     return `<tr data-i="${i}"><td class="col-id">${c.id ?? "—"}</td><td class="col-method"><span class="method-badge ${c.m.toLowerCase()}">${c.m}</span></td><td class="col-path" title="${esc(c.p)}">${esc(c.p)}</td><td class="col-access"><span class="access access-${c.kind}">${esc(c.access)}</span></td><td class="col-rate"${c.rateTip ? ` ${tipAttrs(c.rateTip)}` : ""}>${esc(c.rate)}</td><td class="col-cache"${c.cacheTip ? ` ${tipAttrs(c.cacheTip)}` : ""}>${esc(c.cache)}</td><td class="col-run"><button type="button" class="run-btn" data-tip="Run" aria-label="Run ${c.m} ${esc(c.p)}">${ICON.play(16)}</button></td></tr>`;
-  }).join("") || '<tr><td colspan="7" class="table-message">No matching APIs</td></tr>';
+  }).join("") || `<tr><td colspan="7" class="table-message">${UI("catalogSearch").value.trim() ? "No matching APIs" : "No APIs in this group yet"}</td></tr>`;
   UI("catalogTable").innerHTML = `<thead><tr><th class="col-id" ${tipAttrs("Route id in api.json (also the permission id)")}>ID</th><th class="col-method">Method</th><th class="col-path">Path</th><th class="col-access" ${tipAttrs("What api.json checks before the route runs")}>Access</th><th class="col-rate" ${tipAttrs("Requests allowed per time window, per caller")}>Rate limit</th><th class="col-cache" ${tipAttrs("How long a response is reused")}>Cache</th><th class="col-run">Run</th></tr></thead><tbody>${rows}</tbody>`;
   catalogLayout();
-  if (!splitPreview) return;
-  if (!indexes.length) {
-    preparePreviewApi(null);
-    curr = null;
-    UI("apiRunnerModal").close();
-    UI("splitEmpty").textContent = "No APIs match your search.";
-    UI("splitEmpty").hidden = false;
-    UI("splitWorkspace").classList.remove("show-runner");
-  } else if (!indexes.includes(activeIndex)) {
-    selectPreviewApi(indexes[0]);
-    if (matchMedia("(max-width:900px)").matches) UI("splitWorkspace").classList.remove("show-runner");
-  }
-  highlightSelectedApi();
 };
 const setSearch = value => {
   if (UI("catalogSearch").value !== value) UI("catalogSearch").value = value;
-  renderCatalogTags();
   renderCatalog();
-};
-const catalogTagToggle = t => {
-  setSearch(UI("catalogSearch").value === t ? "" : t);
-  hideModal("infoModal");
 };
 // Log in: the runner of POST /login, the same runner as any route; a run that succeeds logs the page in
 const LOGIN_PATH = "/login", TOKEN_PATHS = ["/login", "/signup"];
@@ -1895,63 +1781,6 @@ const openCommand = i => {
   showModal("apiRunnerModal");
   load(i);
 };
-
-/* ==== split layout preview ==== */
-// split layout preview (?layout=split): catalog on the left, the runner docked on the right
-function setupLayoutPreview() {
-  const card = d.querySelector(".container > .card");
-  const link = d.createElement("a");
-  const url = new URL(location.href);
-  if (splitPreview) url.searchParams.delete("layout");
-  else url.searchParams.set("layout", "split");
-  link.href = url.pathname + url.search + url.hash;
-  link.className = "layout-switch";
-  link.dataset.tip = splitPreview ? "Switch to classic view" : "Switch to split view";
-  link.setAttribute("aria-label", link.dataset.tip);
-  link.innerHTML = splitPreview ? ICON.table(18) : ICON.split(18);
-  card.querySelector(".modal-actions").prepend(link);
-  if (!splitPreview) return;
-  d.body.classList.add("split-preview");
-  const catalog = card.querySelector(":scope > .modal-body");
-  catalog.classList.add("split-catalog");
-  const workspace = d.createElement("div");
-  workspace.id = "splitWorkspace";
-  workspace.className = "split-workspace";
-  card.append(workspace);
-  workspace.append(catalog);
-  const host = d.createElement("section");
-  host.className = "split-runner-host";
-  host.setAttribute("aria-label", "API runner");
-  host.innerHTML = '<div id="splitEmpty" class="split-empty">Select an API</div>';
-  workspace.append(host);
-  const runner = UI("apiRunnerModal");
-  runner.classList.replace("modal", "docked-runner");
-  host.append(runner);
-  UI("catalogTable").addEventListener("keydown", event => {
-    if ((event.key === "Enter" || event.key === " ") && event.target.matches("tr[data-i]")) {
-      event.preventDefault();
-      event.target.click();
-    }
-  });
-}
-function highlightSelectedApi() {
-  if (!splitPreview) return;
-  UI("catalogTable").querySelectorAll("tr[data-i]").forEach(row => {
-    row.setAttribute("aria-selected", String(Number(row.dataset.i) === activeIndex));
-    row.tabIndex = 0;
-  });
-}
-function selectPreviewApi(index) {
-  if (COMMANDS[index]) openCommand(index);
-}
-function preparePreviewApi(index) {
-  if (!splitPreview) return;
-  const next = index === null ? null : COMMANDS[index];
-  if (curr) syncParams();
-  if (curr && curr !== next) cancelCurrentRequest("closed");
-  activeIndex = index;
-  highlightSelectedApi();
-}
 
 /* ==== runner form rows ==== */
 const SECTIONS = [["headersAdd", "headersSection", "headersList"], ["queryAdd", "querySection", "queryList"], ["formAdd", "formSection", "formList"], ["jsonAdd", "jsonSection", "jsonList"], ["pathAdd", "pathSection", "pathList"]];
@@ -2002,7 +1831,7 @@ const mkRow = (ct, { k = "", v = "", t = "string", e = null, r: pattern = null, 
   bindClear(row);
   ct.appendChild(row);
 };
-// keep edits in the command, so switching APIs and back (split layout) and the cURL view keep them
+// keep edits in the command, so switching APIs and back and the cURL view keep them
 const syncParams = () => {
   if (!curr) return;
   const p = ParamManager.getCurrent();
@@ -2042,7 +1871,6 @@ const rawShow = text => {
   ["jsonSection", "formSection"].forEach(id => UI(id).classList.remove("active"));
 };
 const load = i => {
-  preparePreviewApi(i);
   resetRunner(i === null ? null : COMMANDS[i]);
   if (!curr) return;
   populate("headersList", "headersSection", curr.h);
@@ -2095,7 +1923,7 @@ const executeCurrentApi = async () => {
     const qs = params.q.filter(x => x.k).map(x => `${encodeURIComponent(x.k)}=${encodeURIComponent(x.v || "null")}`).join("&");
     const url = location.origin + urlPath + (qs ? "?" + qs : "");
     const h = {};
-    if (command.p !== "/my/token-refresh" && Page.loggedIn()) await Page.tokenFresh();    // e.g. after the laptop slept: renew before sending, not after a 401
+    if (command.p !== "/token-refresh" && Page.loggedIn()) await Page.tokenFresh();    // e.g. after the laptop slept: renew before sending, not after a 401
     const authToken = getAuthTokenFor(command);
     params.h.forEach(x => {
       if (!x.k) return;
@@ -2137,7 +1965,7 @@ const executeCurrentApi = async () => {
     // a login run here logs the page in (the same checks as the login dialog); a refresh run here keeps its new token; /my/profile updates the user
     if (r.ok && json?.status === 1 && Page.loginValid(json.message)) {
       if (TOKEN_PATHS.includes(command.p)) { try { await Page.signIn(json.message); toast(`Logged in as ${userName(Store.user) || "user"}`) } catch (e) { toast(e.message, true) } }
-      else if (command.p === "/my/token-refresh" && Page.loggedIn()) Page.save({ token: json.message });
+      else if (command.p === "/token-refresh" && Page.loggedIn()) Page.save({ token: json.message });
     }
     if (r.ok && command.p === "/my/profile" && command.m === "GET" && json?.status === 1 && json.message && typeof json.message === "object" && Page.loggedIn()) Page.save({ user: json.message });
     toast(`Execution Complete: ${r.status}`);
@@ -2317,7 +2145,6 @@ const submitPasteCurl = () => {
     applyParsedCurlToRunner(parsed, match.pathParams);
     toast(`cURL matched: ${parsed.method} ${COMMANDS[match.idx].p}`);
   } else {
-    preparePreviewApi(null);
     activeIndex = null;
     showModal("apiRunnerModal");
     resetRunner({ p: parsed.path, m: parsed.method, h: [], q: [], u: [], f: [], j: [], raw: parsed.raw, _hj: parsed.jsonRows.length > 0, _hf: parsed.formData.length > 0, _needsAuth: false, _adhoc: true });
@@ -2339,10 +2166,8 @@ const setupEventListeners = () => {
   });
   addEventListener("resize", debounce(catalogLayout, 120));
   UI("catalogSearch").addEventListener("input", e => setSearch(e.target.value));
-  UI("catalogTags").addEventListener("click", e => { const tag = e.target.closest(".tag-filter"); if (tag) catalogTagToggle(tag.dataset.tag) });
+  UI("catalogTabs").addEventListener("click", e => { const tab = e.target.closest("[data-tab]"); if (tab) setCatalogTab(tab.dataset.tab) });
   UI("catalogTable").addEventListener("click", e => { const tr = e.target.closest("tr[data-i]"); if (tr) openCommand(Number(tr.dataset.i)) });
-  UI("infoToggleBtn").addEventListener("click", () => showModal("infoModal"));
-  UI("catalogCsvLink").addEventListener("click", e => { e.preventDefault(); exportCatalogCsv() });
   UI("pasteCurlToggleBtn").addEventListener("click", openPasteCurlModal);
   // a click beside the card closes the dialog (one that started inside it, a text selection dragged out, does not)
   d.querySelectorAll("dialog.modal").forEach(modal => {
@@ -2351,7 +2176,7 @@ const setupEventListeners = () => {
     modal.addEventListener("click", e => { if (e.target === modal && downOnModal) hideModal(modal.id) });
   });
   UI("apiRunnerModal").addEventListener("close", () => cancelCurrentRequest("closed"));
-  const closeButtons = { runnerCloseBtn: "apiRunnerModal", apiDetailCloseBtn: "apiDetailModal", infoCloseBtn: "infoModal", paramInfoCloseBtn: "paramInfoModal", pasteCurlCloseBtn: "pasteCurlModal" };
+  const closeButtons = { runnerCloseBtn: "apiRunnerModal", apiDetailCloseBtn: "apiDetailModal", paramInfoCloseBtn: "paramInfoModal", pasteCurlCloseBtn: "pasteCurlModal" };
   Object.entries(closeButtons).forEach(([btnId, modalId]) => UI(btnId).addEventListener("click", () => hideModal(modalId)));
   // paste cURL
   const curlInput = UI("pasteCurlInput");
@@ -2489,11 +2314,6 @@ const setupEventListeners = () => {
       e.preventDefault();
       UI("apiForm").requestSubmit();
     }
-    // D and E: only on the catalog, never while a dialog is open or a field has the focus
-    const typing = ["INPUT", "TEXTAREA", "SELECT"].includes(d.activeElement.tagName);
-    if (typing || e.ctrlKey || e.metaKey || e.altKey || d.querySelector("dialog:modal")) return;
-    if (e.key.toLowerCase() === "d") { e.preventDefault(); showModal("infoModal") }
-    if (e.key.toLowerCase() === "e") { e.preventDefault(); exportCatalogCsv() }
   });
 };
 
@@ -2506,21 +2326,25 @@ const specApply = spec => {
   // the Electron version, small after the page title, and the Log in button only when the server has a login
   if (spec.info?.version) d.querySelectorAll(".atom-ver").forEach(e => { e.textContent = "v" + spec.info.version });
   PAGE.hasLogin = loginIndex() !== -1;
+  if (!specShown) catalogTab = Page.read().tab;
+  if (!catalogTabs().includes(catalogTab)) catalogTab = TAB_ALL;    // a remembered group the list no longer has
+  renderCatalogTabs();
   if (!Page.loggedIn()) UI("loginOpenBtn").hidden = !PAGE.hasLogin;
+  // the card's width is measured on the full list, so that is drawn once before the selected tab
   catalogWidth = 0;
+  if (catalogTab !== TAB_ALL) { const tab = catalogTab; catalogTab = TAB_ALL; renderCatalog(); catalogTab = tab }
   if (curr && !curr._adhoc) {    // the open command stays open, with its edits, at its new row
     const i = COMMANDS.findIndex(c => routeKey(c) === routeKey(curr));
     if (i !== -1) COMMANDS[i] = curr;
     activeIndex = i === -1 ? null : i;
   }
-  renderCatalogTags();
   if (specShown) return renderCatalog();
   specShown = true;
   const runApi = new URLSearchParams(location.search).get("api");
   const [method, path] = runApi?.includes("|") ? runApi.split("|") : [null, runApi];
   const idx = runApi ? COMMANDS.findIndex(c => c.p === path && (!method || c.m === method.toUpperCase())) : -1;
-  if (idx !== -1) { setSearch(path); openCommand(idx) }
-  else { renderCatalog(); if (!splitPreview) load(null) }
+  if (idx !== -1) { catalogTab = TAB_ALL; renderCatalogTabs(); setSearch(path); openCommand(idx) }
+  else { renderCatalog(); load(null) }
 };
 // the sync's download (PAGE.refresh): /openapi.json into the IndexedDB record "openapi", then shown
 const specRefresh = async () => {
@@ -2542,10 +2366,8 @@ async function init() {
   renderIcons();
   labelIcons();
   setupHoverTips();
-  setupLayoutPreview();
   setupEventListeners();
   Page.start();
-  UI("baseUrl").textContent = location.origin;
   UI("catalogTable").innerHTML = '<tbody><tr><td colspan="7" class="table-message">Loading the API list…</td></tr></tbody>';
   try {
     const saved = await Page.cacheGet("openapi");

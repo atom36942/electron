@@ -25,12 +25,12 @@ fn routes() -> Routes {
         .add(Method::GET, "/openapi.json", openapi_document, NONE)
         .add(Method::POST, "/signup", signup, SIGNUP)
         .add(Method::POST, "/login", login, LOGIN)
+        .add(Method::POST, "/token-refresh", token_refresh, TOKEN_REFRESH)
         // page
         .add(Method::GET, "/page/{name}", page, PAGE)
         // pgweb
         .add(Method::POST, "/pgweb", pgweb_action, PGWEB)
-        // my: the logged-in user, proven by one of their tokens
-        .add(Method::POST, "/my/token-refresh", my_token_refresh, MY_TOKEN_REFRESH)
+        // my: the logged-in user; every route here needs the access token
         .add(Method::GET, "/my/profile", my_profile, NONE)
         .add(Method::PUT, "/my/profile-update", my_profile_update, MY_PROFILE_UPDATE)
         .add(Method::PUT, "/my/password-update", my_password_update, MY_PASSWORD_UPDATE)
@@ -47,9 +47,9 @@ const USERNAME: Field = text("username", true, "The login name, unique per role"
 const ROLE: Field = Field { name: "role", kind: Kind::Int, is_required: true, description: "The user's role" };
 const SIGNUP: Input = body(&[USERNAME, text("password", true, "8 to 200 characters"), ROLE]);
 const LOGIN: Input = body(&[USERNAME, text("password", true, ""), ROLE]);
+const TOKEN_REFRESH: Input = Input { path: &[], body: None, is_bearer: true };
 const PAGE: Input = Input { path: &[text("name", true, "The page: pgweb or api")], body: None, is_bearer: false };
 const PGWEB: Input = Input { path: &[], body: Some(Body { field: &[text("action", true, "What PgWeb does; the other keys depend on it")], is_open: true }), is_bearer: false };
-const MY_TOKEN_REFRESH: Input = Input { path: &[], body: None, is_bearer: true };
 const MY_PROFILE_UPDATE: Input = body(&[text("name", false, ""), text("email", false, ""), text("mobile", false, "")]);
 const MY_PASSWORD_UPDATE: Input = body(&[text("password_current", true, "The password now"), text("password", true, "The new one, 8 to 200 characters")]);
 
@@ -125,6 +125,12 @@ async fn login(State(app): State<App>, body: String) -> Answer {
     Ok(ok(users::login(&app, input.text("username"), input.text("password"), input.int("role")).await?))
 }
 
+// A new token pair for the refresh token in the Authorization header. Like login, it takes a
+// credential and answers tokens, so it is not under /my: the access token may have ended.
+async fn token_refresh(State(app): State<App>, headers: HeaderMap) -> Answer {
+    Ok(ok(users::token_refresh(&app, bearer(&headers)?).await?))
+}
+
 // page
 
 // A page packed inside the program.
@@ -143,11 +149,6 @@ async fn pgweb_action(State(app): State<App>, ConnectInfo(address): ConnectInfo<
 }
 
 // my
-
-// A new token pair for the refresh token in the Authorization header.
-async fn my_token_refresh(State(app): State<App>, headers: HeaderMap) -> Answer {
-    Ok(ok(users::token_refresh(&app, bearer(&headers)?).await?))
-}
 
 // The user's own row.
 async fn my_profile(State(app): State<App>, Extension(user): Extension<User>) -> Answer {

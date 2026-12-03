@@ -358,6 +358,15 @@ mod tests {
         ]);
     }
 
+    // /my is the logged-in user: every route under it needs the access token.
+    #[test]
+    fn every_my_route_needs_a_token() {
+        let entries: BTreeMap<String, Entry> = serde_json::from_str(include_str!("../api.json")).unwrap();
+        for (key, entry) in entries.iter().filter(|(key, _)| key.split_once(' ').is_some_and(|(_, path)| path.starts_with("/my/"))) {
+            assert!(entry.is_token, "{key}");
+        }
+    }
+
     // The api.json of this repo matches the routes of this build.
     #[test]
     fn the_repo_api_file_matches_the_routes() {
