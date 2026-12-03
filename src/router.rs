@@ -96,7 +96,7 @@ fn admin_user_update_input() -> Input {
 }
 const ADMIN_PASSWORD_UPDATE: Input = body(&[USER_ID, text("password", true)]);
 // what a route that reads rows takes in its query string (`read.rs`)
-const READ: Input = Input { path: &[], query: &[text("column", false), text("filter", false), text("order", false), Field { name: "limit", kind: Kind::Int, is_required: false }, text("after", false)], body: None, is_bearer: false };
+const READ: Input = Input { path: &[], query: &[text("column", false), text("filter", false), text("order", false), Field { name: "limit", kind: Kind::Int, is_required: false }, text("after", false), text("relation", false)], body: None, is_bearer: false };
 const ADMIN_USER_CREATE: Input = body(&[USERNAME, text("password", true), ROLE]);
 // what a user may do: either or both, each as it should be from now on
 const ADMIN_ACCESS_UPDATE: Input = body(&[USER_ID, Field { name: "role", kind: Kind::Int, is_required: false }, Field { name: "permissions", kind: Kind::List, is_required: false }]);
@@ -247,7 +247,7 @@ async fn admin_password_update(State(app): State<App>, Extension(user): Extensio
 async fn admin_user_read(State(app): State<App>, Query(query): Query<Vec<(String, String)>>) -> Answer {
     let request = crate::read::Request::read(query).map_err(|message| Failure::new(StatusCode::BAD_REQUEST, message))?;
     let table = app.read.get(crate::schema::TABLE_USERS).ok_or_else(|| Failure::new(StatusCode::NOT_FOUND, "table users is not in schema.json"))?;
-    Ok(ok_raw(crate::read::rows(&app.pool, table, &request).await?))
+    Ok(ok_raw(crate::read::rows(&app.pool, &app.read, table, &request).await?))
 }
 
 // A new user: a login name, a password and a role. Answers their row.

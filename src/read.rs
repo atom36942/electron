@@ -15,7 +15,7 @@ use deadpool_postgres::Pool;
 use serde_json::Value;
 use tokio_postgres::types::{ToSql, Type};
 
-use crate::constant::{READ_FILTER_MAX, READ_LIMIT_DEFAULT, READ_LIMIT_MAX, READ_LIST_MAX};
+use crate::constant::{READ_FILTER_MAX, READ_LIMIT_DEFAULT, READ_LIMIT_MAX, READ_LIST_MAX, READ_RELATION_MAX, READ_RELATION_ROWS_DEFAULT, READ_RELATION_ROWS_MAX};
 use crate::response::Failure;
 
 // A table as a route lets it be read: its name, the columns that may be read with their
@@ -34,10 +34,11 @@ pub struct Request {
     pub order: Option<String>,
     pub limit: Option<String>,
     pub after: Option<String>,
+    pub relation: Option<String>,
 }
 
 impl Request {
-    // The query string as declared: a key that is not one of the five is refused.
+    // The query string as declared: a key that is not one of the six is refused.
     pub fn read(pairs: Vec<(String, String)>) -> Result<Request, String> {
         let mut request = Request::default();
         for (key, value) in pairs {
@@ -47,6 +48,7 @@ impl Request {
                 "order" => &mut request.order,
                 "limit" => &mut request.limit,
                 "after" => &mut request.after,
+                "relation" => &mut request.relation,
                 _ => return Err(format!("'{key}' is not accepted")),
             };
             if place.replace(value).is_some() {
@@ -161,6 +163,65 @@ impl Build<'_> {
     }
 }
 
+// One relation: what each row gets from another table, joined on a column of each. It becomes a
+// part of the row's own JSON, read by Postgres in the same statement, so a page with relations is
+// still one trip. `to` should be indexed in the other table: it is looked up once per row.
+//   {"table": "users", "from": "created_by_id", "to": "id", "take": "row"}            -> "users": {...} or null
+//   {"table": "comment", "from": "id", "to": "post_id", "take": "rows", "limit": 5}  -> "comment": [...]
+//   {"table": "like", "from": "id", "to": "post_id", "take": "count"}                 -> "like_count": 12
+//   {"table": "order", "from": "id", "to": "user_id", "take": "sum", "of": "amount"} -> "order_sum": 99.5
+fn relation(table: &Table, tables: &Tables, entry: &Value) -> Result<(String, String), String> {
+    const FORM: &str = r#"a relation is {"table", "from", "to", "take"}, with "of" for sum, avg, min and max, and "limit" and "column" for rows"#;
+    let Value::Object(given) = entry else { return Err(FORM.to_string()) };
+    if let Some(key) = given.keys().find(|key| !["table", "from", "to", "take", "of", "limit", "column"].contains(&key.as_str())) {
+        return Err(format!("relation: '{key}' is not accepted; {FORM}"));
+    }
+    let text = |key: &str| given.get(key).and_then(Value::as_str);
+    let (Some(other_name), Some(from), Some(to), Some(take)) = (text("table"), text("from"), text("to"), text("take")) else { return Err(FORM.to_string()) };
+    let other = tables.get(other_name).ok_or_else(|| format!("relation: table '{other_name}' cannot be read"))?;
+    let datatype_of = |table: &Table, column: &str| table.column.iter().find(|(name, _)| name == column).map(|(_, datatype)| datatype.clone()).ok_or_else(|| format!("relation: column '{column}' of '{}' cannot be read", table.name));
+    if datatype_of(table, from)? != datatype_of(other, to)? {
+        return Err(format!("relation: '{from}' and '{other_name}.{to}' are not of the same datatype"));
+    }
+    let joined = format!("FROM \"{other_name}\" o WHERE o.\"{to}\" = t.\"{from}\"");
+    let columns = || -> Result<String, String> {
+        let names: Vec<&str> = match text("column") {
+            Some(named) => named.split(',').map(str::trim).collect(),
+            None => other.column.iter().map(|(name, _)| name.as_str()).collect(),
+        };
+        for name in &names {
+            datatype_of(other, name)?;
+        }
+        Ok(names.iter().map(|name| format!("o.\"{name}\"")).collect::<Vec<_>>().join(", "))
+    };
+    match take {
+        "row" => Ok((other_name.to_string(), format!("(SELECT row_to_json(x) FROM (SELECT {} {joined} LIMIT 1) x)", columns()?))),
+        "rows" => {
+            let limit = match given.get("limit") {
+                None => READ_RELATION_ROWS_DEFAULT,
+                Some(limit) => limit.as_u64().and_then(|limit| usize::try_from(limit).ok()).filter(|limit| (1..=READ_RELATION_ROWS_MAX).contains(limit)).ok_or_else(|| format!("relation: limit is a number from 1 to {READ_RELATION_ROWS_MAX}"))?,
+            };
+            // the newest first, when the other table has a key to tell. The joined column leads the
+            // order though every row found has the same value in it: Postgres then looks the rows
+            // up by that column's index and sorts the few it finds, where ordering by the key
+            // alone makes it walk the whole table backwards looking for them.
+            let order = other.key.as_ref().map(|key| format!(" ORDER BY o.\"{to}\" DESC, o.\"{key}\" DESC")).unwrap_or_default();
+            Ok((other_name.to_string(), format!("(SELECT coalesce(json_agg(x), '[]'::json) FROM (SELECT {} {joined}{order} LIMIT {limit}) x)", columns()?)))
+        }
+        "count" => Ok((format!("{other_name}_count"), format!("(SELECT count(*) {joined})"))),
+        "sum" | "avg" | "min" | "max" => {
+            let of = text("of").ok_or_else(|| format!("relation: '{take}' needs \"of\", the column it is taken of"))?;
+            let datatype = datatype_of(other, of)?;
+            let is_number = ["smallint", "integer", "bigint", "numeric", "double precision"].contains(&datatype.as_str());
+            if datatype.ends_with("[]") || datatype == "jsonb" || (!is_number && (take == "sum" || take == "avg")) {
+                return Err(format!("relation: '{take}' cannot be taken of '{of}', a {datatype} column"));
+            }
+            Ok((format!("{other_name}_{take}"), format!("(SELECT {take}(o.\"{of}\") {joined})")))
+        }
+        _ => Err(format!("relation: take '{take}' is not one of row, rows, count, sum, avg, min, max")),
+    }
+}
+
 // A single value as the text Postgres reads: a text, a number, true or false.
 fn scalar(value: &Value, column: &str) -> Result<String, String> {
     match value {
@@ -172,7 +233,7 @@ fn scalar(value: &Value, column: &str) -> Result<String, String> {
     }
 }
 
-fn plan(table: &Table, request: &Request) -> Result<Plan, String> {
+fn plan(table: &Table, tables: &Tables, request: &Request) -> Result<Plan, String> {
     let mut build = Build { table, values: Vec::new(), conditions: 0 };
 
     // 1. the columns: the ones named, or every one that may be read
@@ -186,7 +247,24 @@ fn plan(table: &Table, request: &Request) -> Result<Plan, String> {
             return Err(format!("column '{column}' is named twice"));
         }
     }
-    let selected: Vec<String> = columns.iter().map(|column| format!("t.\"{column}\"")).collect();
+    let mut selected: Vec<String> = columns.iter().map(|column| format!("t.\"{column}\"")).collect();
+
+    // 1b. the relations: each adds one key to every row, which must not be a key the row has
+    if let Some(relations) = request.relation.as_deref() {
+        let Ok(Value::Array(entries)) = serde_json::from_str::<Value>(relations) else { return Err("relation is a JSON list of relations".to_string()) };
+        if entries.len() > READ_RELATION_MAX {
+            return Err(format!("a read holds at most {READ_RELATION_MAX} relations"));
+        }
+        let mut names: Vec<String> = columns.iter().map(|column| column.to_string()).collect();
+        for entry in &entries {
+            let (name, sql) = relation(table, tables, entry)?;
+            if names.contains(&name) {
+                return Err(format!("relation: the row already has '{name}'"));
+            }
+            selected.push(format!("{sql} AS \"{name}\""));
+            names.push(name);
+        }
+    }
 
     // 2. the rows: every entry of the filter must hold
     let mut conditions = Vec::new();
@@ -264,8 +342,8 @@ fn plan(table: &Table, request: &Request) -> Result<Plan, String> {
 
 // The rows asked for, as the JSON the route answers: {"rows": [...], "after": "..." or null}.
 // `after` is what the caller sends back to get the next page; null on the last one.
-pub async fn rows(pool: &Pool, table: &Table, request: &Request) -> Result<Vec<u8>, Failure> {
-    let plan = plan(table, request).map_err(|message| Failure::new(StatusCode::BAD_REQUEST, message))?;
+pub async fn rows(pool: &Pool, tables: &Tables, table: &Table, request: &Request) -> Result<Vec<u8>, Failure> {
+    let plan = plan(table, tables, request).map_err(|message| Failure::new(StatusCode::BAD_REQUEST, message))?;
     let client = pool.get().await.map_err(|error| {
         eprintln!("electron: read: {error}");
         Failure::new(StatusCode::SERVICE_UNAVAILABLE, "postgres cannot be reached")
@@ -315,18 +393,27 @@ mod tests {
         Table { name: "item".to_string(), column: column.iter().map(|(name, datatype)| (name.to_string(), datatype.to_string())).collect(), key: Some("id".to_string()) }
     }
 
+    // the tables a relation may reach: `item` itself, and `note`, whose rows belong to an item
+    fn tables() -> Tables {
+        let note = [("id", "bigint"), ("item_id", "bigint"), ("text", "text"), ("score", "integer"), ("data", "jsonb")];
+        let mut tables = Tables::new();
+        tables.insert("item", table());
+        tables.insert("note", Table { name: "note".to_string(), column: note.iter().map(|(name, datatype)| (name.to_string(), datatype.to_string())).collect(), key: Some("id".to_string()) });
+        tables
+    }
+
     fn request(column: Option<&str>, filter: Option<&str>, order: Option<&str>, limit: Option<&str>, after: Option<&str>) -> Request {
         let text = |value: Option<&str>| value.map(str::to_string);
-        Request { column: text(column), filter: text(filter), order: text(order), limit: text(limit), after: text(after) }
+        Request { column: text(column), filter: text(filter), order: text(order), limit: text(limit), after: text(after), relation: None }
     }
 
     fn refused(request: Request) -> String {
-        plan(&table(), &request).expect_err("the read is refused")
+        plan(&table(), &tables(), &request).expect_err("the read is refused")
     }
 
     #[test]
     fn a_plain_read_takes_every_column_newest_first() {
-        let plan = plan(&table(), &Request::default()).unwrap();
+        let plan = plan(&table(), &tables(), &Request::default()).unwrap();
         assert_eq!(plan.sql, r#"SELECT (SELECT row_to_json(r) FROM (SELECT t."id", t."name", t."role", t."created_at", t."tags", t."data") r)::text, t."id"::text FROM "item" t ORDER BY t."id" DESC LIMIT ($1::text)::bigint"#);
         assert_eq!((plan.values, plan.limit, plan.keys), (vec![(READ_LIMIT_DEFAULT + 1).to_string()], READ_LIMIT_DEFAULT, 1));
     }
@@ -334,7 +421,7 @@ mod tests {
     #[test]
     fn every_operator_becomes_sql_with_its_values_apart() {
         let filter = r#"[["role", "=", 2], ["name", "ilike", "%ra%"], ["id", "in", [1, 2]], ["created_at", "between", ["2026-01-01", "2026-02-01"]], ["name", "is not null"], ["tags", "contains", ["a"]], ["data", "contains", {"x": 1}], {"or": [["role", "!=", 3], {"and": [["id", ">", 5], ["tags", "overlap", ["b", "c"]]]}]}]"#;
-        let plan = plan(&table(), &request(Some("id, name"), Some(filter), Some("role, created_at desc"), Some("10"), None)).unwrap();
+        let plan = plan(&table(), &tables(), &request(Some("id, name"), Some(filter), Some("role, created_at desc"), Some("10"), None)).unwrap();
         assert_eq!(
             plan.sql,
             concat!(
@@ -351,7 +438,7 @@ mod tests {
     #[test]
     fn the_next_page_starts_after_the_last_row() {
         let after = |last: &[Option<&str>]| URL_SAFE_NO_PAD.encode(serde_json::to_vec(last).unwrap());
-        let plan_of = |order: &str, last: &[Option<&str>]| plan(&table(), &request(Some("id"), None, Some(order), None, Some(&after(last)))).unwrap();
+        let plan_of = |order: &str, last: &[Option<&str>]| plan(&table(), &tables(), &request(Some("id"), None, Some(order), None, Some(&after(last)))).unwrap();
         // descending: the rows before the last one; the key breaks a tie
         let plan = plan_of("role desc", &[Some("2"), Some("9")]);
         assert!(plan.sql.contains(r#"WHERE ((t."role" < ($1::text)::smallint) OR (t."role" = ($2::text)::smallint AND t."id" < ($3::text)::bigint)) ORDER BY t."role" DESC, t."id" DESC"#), "{}", plan.sql);
@@ -391,5 +478,33 @@ mod tests {
         assert_eq!(refused(request(None, None, None, Some("0"), None)), format!("limit is a number from 1 to {READ_LIMIT_MAX}"));
         assert_eq!(Request::read(vec![("page".to_string(), "2".to_string())]).err(), Some("'page' is not accepted".to_string()));
         assert_eq!(Request::read(vec![("limit".to_string(), "2".to_string()), ("limit".to_string(), "3".to_string())]).err(), Some("'limit' is sent twice".to_string()));
+    }
+
+    #[test]
+    fn a_relation_adds_a_key_to_every_row() {
+        let with = |relation: &str| plan(&table(), &tables(), &Request { column: Some("id".to_string()), relation: Some(relation.to_string()), ..Request::default() });
+        let sql = with(r#"[{"table": "item", "from": "role", "to": "role", "take": "row", "column": "id,name"}, {"table": "note", "from": "id", "to": "item_id", "take": "rows", "limit": 3}, {"table": "note", "from": "id", "to": "item_id", "take": "count"}, {"table": "note", "from": "id", "to": "item_id", "take": "sum", "of": "score"}, {"table": "note", "from": "id", "to": "item_id", "take": "max", "of": "text"}]"#).unwrap().sql;
+        assert_eq!(
+            sql,
+            concat!(
+                r#"SELECT (SELECT row_to_json(r) FROM (SELECT t."id", "#,
+                r#"(SELECT row_to_json(x) FROM (SELECT o."id", o."name" FROM "item" o WHERE o."role" = t."role" LIMIT 1) x) AS "item", "#,
+                r#"(SELECT coalesce(json_agg(x), '[]'::json) FROM (SELECT o."id", o."item_id", o."text", o."score", o."data" FROM "note" o WHERE o."item_id" = t."id" ORDER BY o."item_id" DESC, o."id" DESC LIMIT 3) x) AS "note", "#,
+                r#"(SELECT count(*) FROM "note" o WHERE o."item_id" = t."id") AS "note_count", "#,
+                r#"(SELECT sum(o."score") FROM "note" o WHERE o."item_id" = t."id") AS "note_sum", "#,
+                r#"(SELECT max(o."text") FROM "note" o WHERE o."item_id" = t."id") AS "note_max") r)::text, t."id"::text FROM "item" t ORDER BY t."id" DESC LIMIT ($1::text)::bigint"#
+            )
+        );
+        let refused = |relation: &str| with(relation).expect_err("the relation is refused");
+        assert_eq!(refused(r#"[{"table": "secret", "from": "id", "to": "id", "take": "row"}]"#), "relation: table 'secret' cannot be read");
+        assert_eq!(refused(r#"[{"table": "note", "from": "id", "to": "password", "take": "count"}]"#), "relation: column 'password' of 'note' cannot be read");
+        assert_eq!(refused(r#"[{"table": "note", "from": "name", "to": "item_id", "take": "count"}]"#), "relation: 'name' and 'note.item_id' are not of the same datatype");
+        assert_eq!(refused(r#"[{"table": "note", "from": "id", "to": "item_id", "take": "sum"}]"#), r#"relation: 'sum' needs "of", the column it is taken of"#);
+        assert_eq!(refused(r#"[{"table": "note", "from": "id", "to": "item_id", "take": "avg", "of": "text"}]"#), "relation: 'avg' cannot be taken of 'text', a text column");
+        assert_eq!(refused(r#"[{"table": "note", "from": "id", "to": "item_id", "take": "rows", "limit": 0}]"#), format!("relation: limit is a number from 1 to {READ_RELATION_ROWS_MAX}"));
+        assert_eq!(refused(r#"[{"table": "note", "from": "id", "to": "item_id", "take": "all"}]"#), "relation: take 'all' is not one of row, rows, count, sum, avg, min, max");
+        assert_eq!(refused(r#"[{"table": "note", "from": "id", "to": "item_id", "take": "count"}, {"table": "note", "from": "id", "to": "item_id", "take": "count"}]"#), "relation: the row already has 'note_count'");
+        assert!(refused(r#"[{"table": "note", "from": "id", "to": "item_id", "take": "count", "where": "x"}]"#).starts_with("relation: 'where' is not accepted"));
+        assert_eq!(refused(&format!("[{}]", vec![r#"{"table": "note", "from": "id", "to": "item_id", "take": "count"}"#; READ_RELATION_MAX + 1].join(","))), format!("a read holds at most {READ_RELATION_MAX} relations"));
     }
 }

@@ -964,11 +964,25 @@ fn an_admin_reads_users_with_filters_order_and_pages() {
     }
     assert_eq!((seen.as_str(), after), ("acebd", None));
 
+    // relations: b and c are given a as their parent; each row then carries its parent, its
+    // children (the newest first) and how many there are, all read in the same statement
+    sql(&format!("UPDATE users SET parent_id = (SELECT id FROM users WHERE username = '{prefix}_a') WHERE username IN ('{prefix}_b', '{prefix}_c')"));
+    let relation = r#"[{"table": "users", "from": "parent_id", "to": "id", "take": "row", "column": "username"}, {"table": "users", "from": "id", "to": "parent_id", "take": "count"}]"#;
+    let (code, related) = read(&[("column", "username"), ("filter", &format!("[{mine}]")), ("order", "username"), ("relation", relation)]);
+    assert_eq!(code, 200, "{related}");
+    let rows = related["message"]["rows"].as_array().unwrap();
+    assert_eq!(rows[0], json!({"username": format!("{prefix}_a"), "users": null, "users_count": 2}));
+    assert_eq!(rows[1], json!({"username": format!("{prefix}_b"), "users": {"username": format!("{prefix}_a")}, "users_count": 0}));
+    let (_, children) = read(&[("column", "username"), ("filter", &format!(r#"[["username", "=", "{prefix}_a"]]"#)), ("relation", r#"[{"table": "users", "from": "id", "to": "parent_id", "take": "rows", "limit": 1, "column": "username"}]"#)]);
+    assert_eq!(children["message"]["rows"][0]["users"], json!([{"username": format!("{prefix}_c")}]));
+
     // what cannot be read or asked is refused, and says what
     let refused_read = |pairs: &[(&str, &str)]| refused(PORT, "GET", &with_query("/admin/user-read", pairs), Some(&admin), Value::Null);
     assert_eq!(refused_read(&[("column", "username,password")]), (400, "column 'password' cannot be read".to_string()));
     assert_eq!(refused_read(&[("filter", r#"[["password", "like", "%"]]"#)]), (400, "column 'password' cannot be read".to_string()));
     assert_eq!(refused_read(&[("page", "2")]), (400, "'page' is not accepted".to_string()));
+    assert_eq!(refused_read(&[("relation", r#"[{"table": "log_api", "from": "id", "to": "created_by_id", "take": "count"}]"#)]), (400, "relation: table 'log_api' cannot be read".to_string()));
+    assert_eq!(refused_read(&[("relation", r#"[{"table": "users", "from": "id", "to": "password", "take": "count"}]"#)]), (400, "relation: column 'password' of 'users' cannot be read".to_string()));
     assert_eq!(refused_read(&[("limit", "100000")]), (400, "limit is a number from 1 to 1000".to_string()));
     assert_eq!(refused_read(&[("filter", r#"[["role", "=", "admin"]]"#)]).0, 400);
     assert_eq!(refused(PORT, "GET", "/admin/user-read", None, Value::Null), (401, "token missing".to_string()));

@@ -52,13 +52,19 @@ Change a file and start again; that is the whole workflow.
 
 ## Reading rows
 
-A route that reads a table takes the same five keys in its query string: `column`, `filter`, `order`, `limit`, `after`.
+A route that reads a table takes the same keys in its query string: `column`, `filter`, `order`, `limit`, `after`.
 
 ```
 GET /admin/user-read?column=id,username,role&filter=[["role","in",[2,3]],["username","ilike","%ra%"]]&order=created_at desc&limit=50
 ```
 
 The answer is `{"rows": [...], "after": "..."}`; send `after` back to get the next page.
+
+A sixth key, `relation`, brings data from another table into each row: a post's author, its last comments, how many likes it has.
+
+```
+relation=[{"table":"users","from":"parent_id","to":"id","take":"row"},{"table":"users","from":"id","to":"parent_id","take":"count"}]
+```
 
 ## The log
 

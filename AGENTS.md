@@ -124,11 +124,20 @@ One engine for every route that reads rows of a table. A route says which table 
 | `order` | `column` or `column desc`, comma separated | The table's key, descending (newest first) |
 | `limit` | 1 to `READ_LIMIT_MAX` (1000) | `READ_LIMIT_DEFAULT` (100) |
 | `after` | The `after` of the page before | The first page |
+| `relation` | A JSON list of relations: what each row gets from another table | None |
 
 - A filter entry is `["column", "operator", value]`, with the value as JSON so nothing is guessed from text: `["role", "=", 2]`, `["username", "ilike", "%ra%"]`, `["id", "in", [1, 2, 3]]`, `["created_at", "between", ["2026-01-01", "2026-02-01"]]`, `["name", "is null"]`, `["permissions", "contains", [9]]`. A group is `{"or": [entries]}` or `{"and": [entries]}`, and may hold groups.
 - Operators: `=`, `!=`, `>`, `>=`, `<`, `<=`, `in`, `not in`, `between`, `like`, `ilike` (text columns), `is null`, `is not null`, `contains` and `overlap` (list columns; `contains` also JSON columns). At most `READ_FILTER_MAX` conditions and `READ_LIST_MAX` values in a list.
+- A relation is `{"table", "from", "to", "take"}`: the other table, the column of this one, the column of the other they are joined on (the same datatype), and what is taken. It adds one key to every row:
+| `take` | Also | Key added | Value |
+|---|---|---|---|
+| `row` | `column` | `<table>` | The one row found, or `null` (a post's author) |
+| `rows` | `limit` (`READ_RELATION_ROWS_DEFAULT` 10, at most `READ_RELATION_ROWS_MAX` 100), `column` | `<table>` | A list, the newest first (a post's last comments) |
+| `count` | | `<table>_count` | How many (a post's likes) |
+| `sum`, `avg`, `min`, `max` | `of`, the column | `<table>_sum`, ... | That value |
+- The other table must be one a route may read (`read::Tables`), and only its readable columns are reached. At most `READ_RELATION_MAX` (5) relations. They are read inside the same statement, as part of each row's JSON, so a page with relations is still one trip. Index the `to` column in `schema.json`: it is looked up once per row; for `rows`, an index on `to` then the key (`"on": "post_id, id"`) serves the newest-first directly.
 - The answer is `{"rows": [...], "after": "..." or null}`. `after` is sent back as it is to get the next page, and is `null` on the last one. There is no page number and no total: a page is found by the values of the last row of the page before, so page 500 costs what page 1 does. The order always ends with the table's key, so no row is skipped or repeated; an empty value sorts last ascending and first descending.
-- Speed, by design: Postgres writes each row as JSON (`row_to_json`) and the bytes go into the answer unread; every value is sent as text and cast to its column's type in SQL, said to be text up front (`query_typed`), so a read is one trip and no statement is kept; one row more than the limit is read to know whether a page follows. Measured on 100,000 users: 100 rows of 3 columns in 0.2 ms, one user by name in 0.16 ms, page 500 as fast as page 1.
+- Speed, by design: Postgres writes each row as JSON (`row_to_json`) and the bytes go into the answer unread; every value is sent as text and cast to its column's type in SQL, said to be text up front (`query_typed`), so a read is one trip and no statement is kept; one row more than the limit is read to know whether a page follows. Measured on 100,000 users: 100 rows of 3 columns in 0.2 ms, one user by name in 0.16 ms, page 500 as fast as page 1; 100 rows each with its parent row and a count of its children in about 1 ms, each with its 5 newest children in 5 ms.
 - Refused with 400 and what is wrong: a column that may not be read (also in a filter or an order), an unknown key in the query string, an operator that does not fit the column, a value Postgres cannot turn into the column's type (its words), an `after` of another list.
 
 ## API log (`src/log.rs`, table `log_api`)

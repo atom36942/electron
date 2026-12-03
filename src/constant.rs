@@ -94,6 +94,11 @@ pub const READ_LIMIT_MAX: usize = 1000;
 // the most conditions one filter may hold, and the most values one list in it
 pub const READ_FILTER_MAX: usize = 20;
 pub const READ_LIST_MAX: usize = 1000;
+// what one read may bring from other tables: this many relations, and for one that takes rows
+// this many of them for each row
+pub const READ_RELATION_MAX: usize = 5;
+pub const READ_RELATION_ROWS_DEFAULT: usize = 10;
+pub const READ_RELATION_ROWS_MAX: usize = 100;
 // what a route that reads `users` never answers
 pub const USERS_READ_BLOCKED_COLUMN: [&str; 1] = ["password"];
 
