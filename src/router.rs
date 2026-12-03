@@ -36,7 +36,7 @@ fn routes() -> Routes {
         .add(Method::GET, "/my/profile", my_profile, NONE)
         .add(Method::PUT, "/my/user-update", my_user_update, MY_USER_UPDATE)
         .add(Method::PUT, "/my/password-update", my_password_update, MY_PASSWORD_UPDATE)
-        .add(Method::PUT, "/my/deactivate", my_deactivate, MY_DEACTIVATE)
+        .add(Method::PUT, "/my/account-deactivate", my_account_deactivate, MY_ACCOUNT_DEACTIVATE)
         // admin: another user's row, named by `id` in the body; who may call is in api.json
         .add(Method::GET, "/admin/user-read", admin_user_read, READ)
         .add(Method::POST, "/admin/user-create", admin_user_create, ADMIN_USER_CREATE)
@@ -100,7 +100,7 @@ const READ: Input = Input { path: &[], query: &[text("column", false), text("fil
 const ADMIN_USER_CREATE: Input = body(&[USERNAME, text("password", true), ROLE]);
 // what a user may do: either or both, each as it should be from now on
 const ADMIN_ACCESS_UPDATE: Input = body(&[USER_ID, Field { name: "role", kind: Kind::Int, is_required: false }, Field { name: "permissions", kind: Kind::List, is_required: false }]);
-const MY_DEACTIVATE: Input = body(&[text("reason", true)]);
+const MY_ACCOUNT_DEACTIVATE: Input = body(&[text("reason", true)]);
 const ADMIN_DEACTIVATE: Input = body(&[USER_ID, text("reason", true)]);
 const ADMIN_ACTIVATE: Input = body(&[USER_ID]);
 const MY_PASSWORD_UPDATE: Input = body(&[text("password", true)]);
@@ -221,8 +221,8 @@ async fn my_password_update(State(app): State<App>, Extension(user): Extension<U
 }
 
 // The user's own account, switched off, with the reason; only an admin switches it on again.
-async fn my_deactivate(State(app): State<App>, Extension(user): Extension<User>, body: String) -> Answer {
-    let input = MY_DEACTIVATE.read(&body)?;
+async fn my_account_deactivate(State(app): State<App>, Extension(user): Extension<User>, body: String) -> Answer {
+    let input = MY_ACCOUNT_DEACTIVATE.read(&body)?;
     users::deactivate(&app, user.id, Changer::Owner, input.text("reason")).await?;
     Ok(ok("deactivated"))
 }

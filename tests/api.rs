@@ -936,10 +936,10 @@ fn an_admin_changes_another_users_profile_and_password() {
     assert_eq!(refused(PORT, "PUT", "/admin/activate", Some(&admin), json!({"id": 999999999})), (404, "user not found".to_string()));
     // the owner deactivates their own account, with a reason, and cannot do anything after
     let user = token(&login(&username, "password-2", 2));
-    assert_eq!(refused(PORT, "PUT", "/my/deactivate", Some(&user), json!({})), (400, "'reason' is required".to_string()));
-    assert_eq!(call(PORT, "PUT", "/my/deactivate", Some(&user), json!({"reason": "no longer needed"})), (200, json!({"status": 1, "message": "deactivated"})));
+    assert_eq!(refused(PORT, "PUT", "/my/account-deactivate", Some(&user), json!({})), (400, "'reason' is required".to_string()));
+    assert_eq!(call(PORT, "PUT", "/my/account-deactivate", Some(&user), json!({"reason": "no longer needed"})), (200, json!({"status": 1, "message": "deactivated"})));
     assert_eq!(sql(&format!("SELECT (deactivated_by_id = id)::text || ' ' || deactivated_reason FROM users WHERE id = {id}")), ["true no longer needed"]);
-    assert_eq!(refused(PORT, "PUT", "/my/deactivate", Some(&user), json!({"reason": "again"})), (403, "account deactivated".to_string()));
+    assert_eq!(refused(PORT, "PUT", "/my/account-deactivate", Some(&user), json!({"reason": "again"})), (403, "account deactivated".to_string()));
 
     sql(&format!("BEGIN; ALTER TABLE users DISABLE TRIGGER electron_delete_disabled; DELETE FROM users WHERE id = {id}; ALTER TABLE users ENABLE TRIGGER electron_delete_disabled; COMMIT"));
 }
