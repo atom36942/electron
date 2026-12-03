@@ -318,7 +318,7 @@ fn status_text(sql: &str, count: u64) -> String {
 pub async fn cancel(connection: &Connection, body: &Value) -> Result<Vec<u8>, String> {
     let token = lock(&connection.running).get(text(body, "query_id")).cloned();
     let is_canceled = match token {
-        Some(token) => token.cancel_query(tokio_postgres::NoTls).await.is_ok(),
+        Some(token) => token.cancel_query(crate::postgres::tls()).await.is_ok(),
         None => false,
     };
     Ok(json!({"canceled": is_canceled}).to_string().into_bytes())

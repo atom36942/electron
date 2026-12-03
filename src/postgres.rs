@@ -3,9 +3,22 @@
 use std::time::Duration;
 
 use deadpool_postgres::{Manager, ManagerConfig, Pool, RecyclingMethod, Runtime};
-use tokio_postgres::NoTls;
+use tokio_postgres_rustls::MakeRustlsConnect;
 
 use crate::constant::{POSTGRES_CONNECT_TIMEOUT_SEC, POSTGRES_POOL_WAIT_TIMEOUT_SEC, POSTGRES_READ_ONLY_OPTION};
+
+// How a connection is encrypted. The URL decides whether it is: `sslmode=require` (it must be),
+// `sslmode=disable` (never), or nothing written (when the server offers it). An encrypted
+// connection always checks the server's certificate and name against the public authorities.
+pub fn tls() -> MakeRustlsConnect {
+    let roots = rustls::RootCertStore::from_iter(webpki_roots::TLS_SERVER_ROOTS.iter().cloned());
+    let config = rustls::ClientConfig::builder_with_provider(std::sync::Arc::new(rustls::crypto::ring::default_provider()))
+        .with_safe_default_protocol_versions()
+        .expect("the built-in TLS versions are valid")
+        .with_root_certificates(roots)
+        .with_no_client_auth();
+    MakeRustlsConnect::new(config)
+}
 
 // In read-only mode every connection is opened read-only, so Postgres itself refuses any write.
 pub fn pool_create(postgres_url: &str, is_read_only: bool, size_max: usize) -> Result<Pool, String> {
@@ -18,7 +31,7 @@ pub fn pool_create(postgres_url: &str, is_read_only: bool, size_max: usize) -> R
         };
         config.options(&options);
     }
-    let manager = Manager::from_config(config, NoTls, ManagerConfig { recycling_method: RecyclingMethod::Fast });
+    let manager = Manager::from_config(config, tls(), ManagerConfig { recycling_method: RecyclingMethod::Fast });
     Pool::builder(manager)
         .max_size(size_max)
         .wait_timeout(Some(Duration::from_secs(POSTGRES_POOL_WAIT_TIMEOUT_SEC)))

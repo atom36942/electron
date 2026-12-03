@@ -21,7 +21,7 @@ use deadpool_postgres::{GenericClient, Pool};
 use serde_json::{json, Map, Value};
 use tokio::sync::RwLock;
 use tokio_postgres::types::ToSql;
-use tokio_postgres::{CancelToken, NoTls, Row, Statement};
+use tokio_postgres::{CancelToken, Row, Statement};
 
 use crate::constant::{PGWEB_HOST, PGWEB_POOL_SIZE_MAX, PGWEB_PROXY_HEADER, PGWEB_SCHEMA};
 use crate::postgres;
@@ -420,7 +420,7 @@ async fn timed<T>(cancel: CancelToken, seconds: u64, work: impl std::future::Fut
     match tokio::time::timeout(Duration::from_secs(seconds), work).await {
         Ok(result) => result,
         Err(_) => {
-            let _ = cancel.cancel_query(NoTls).await;
+            let _ = cancel.cancel_query(crate::postgres::tls()).await;
             Err(format!("the query was stopped after {seconds} seconds"))
         }
     }

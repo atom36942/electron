@@ -11,6 +11,7 @@ use axum::extract::{ConnectInfo, MatchedPath, Request, State};
 use axum::http::{header, HeaderMap, Method, StatusCode};
 use axum::middleware::Next;
 use axum::response::{IntoResponse, Response};
+use futures_util::FutureExt;
 use serde::{Deserialize, Serialize};
 
 use crate::constant::{RATE_LIMIT_CLEANUP_SEC, ROOT_USER_ID};
@@ -94,7 +95,16 @@ pub async fn check(State(app): State<App>, ConnectInfo(address): ConnectInfo<Soc
     }
 
     // 4. the route
-    next.run(request).await
+    caught(next.run(request)).await
+}
+
+// A route that crashes answers 500 in the usual shape instead of closing the connection. The
+// crash itself is printed by Rust, with its file and line.
+async fn caught(route: impl std::future::Future<Output = Response>) -> Response {
+    match std::panic::AssertUnwindSafe(route).catch_unwind().await {
+        Ok(response) => response,
+        Err(_) => Failure::new(StatusCode::INTERNAL_SERVER_ERROR, "something went wrong").into_response(),
+    }
 }
 
 // The root user passes the role and the permission check.
@@ -218,5 +228,13 @@ mod tests {
         assert!(serde_json::from_str::<Entry>(r#"{"id": 1, "is_active": true, "is_token": true, "role": null, "is_permission": false, "user_check_mode": "memory", "rate_limit": null}"#).unwrap_err().to_string().contains("unknown variant `memory`"));
         assert!(serde_json::from_str::<Entry>(r#"{"id": 1, "is_active": true, "is_token": false, "role": null, "is_permission": false, "user_check_mode": null, "rate_limit": null, "cache": null}"#).unwrap_err().to_string().contains("unknown field `cache`"));
         assert!(serde_json::from_str::<Entry>(r#"{"id": 1, "is_active": true, "is_token": false, "role": null, "is_permission": false, "user_check_mode": null, "rate_limit": {"limit": 5}}"#).unwrap_err().to_string().contains("missing field `window_sec`"));
+    }
+
+    #[tokio::test]
+    async fn a_route_that_crashes_answers_500() {
+        let answered = caught(async { StatusCode::OK.into_response() }).await;
+        assert_eq!(answered.status(), StatusCode::OK);
+        let crashed = caught(async { panic!("a crash inside a route") }).await;
+        assert_eq!(crashed.status(), StatusCode::INTERNAL_SERVER_ERROR);
     }
 }
