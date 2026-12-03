@@ -38,7 +38,12 @@
       "check": [
         {"name": "users_username_length", "sql": "length(username) between 3 and 100"},
         {"name": "users_username_lowercase", "sql": "username = lower(username)"},
-        {"name": "users_role_min", "sql": "role >= 1"}
+        {"name": "users_role_min", "sql": "role >= 1"},
+        {"name": "users_name_length", "sql": "length(name) <= 200"},
+        {"name": "users_email_length", "sql": "length(email) <= 200"},
+        {"name": "users_email_format", "sql": "email ~ '^[^[:space:]@]+@[^[:space:]@]+\\.[^[:space:]@]+$'"},
+        {"name": "users_mobile_format", "sql": "mobile ~ '^\\+?[0-9][0-9 -]{5,19}$'"},
+        {"name": "users_deactivated_reason_length", "sql": "length(deactivated_reason) <= 500"}
       ],
       "is_update_disabled": false,
       "is_delete_disabled": true

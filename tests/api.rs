@@ -883,6 +883,17 @@ fn an_admin_changes_another_users_profile_and_password() {
     assert_eq!(refused(PORT, "PUT", "/admin/deactivate", Some(&admin), json!({"id": id, "reason": " "})), (400, "'reason' cannot be empty or only spaces".to_string()));
     assert_eq!(refused(PORT, "POST", "/login", None, json!({"username": "ad\u{0}min", "password": "password-1", "role": 1})), (400, "the body has a character that cannot be stored (\\u0000)".to_string()));
     assert_eq!(call(PORT, "PUT", "/admin/user-update", Some(&admin), json!({"id": id, "name": null})).0, 200);
+    // what schema.json says about a value holds on every route: format and length name their check
+    for (route, token, body, check) in [
+        ("/my/user-update", &user, json!({"email": "not an email"}), "users_email_format"),
+        ("/my/user-update", &user, json!({"mobile": "abc"}), "users_mobile_format"),
+        ("/my/user-update", &user, json!({"name": "x".repeat(201)}), "users_name_length"),
+        ("/admin/user-update", &admin, json!({"id": id, "email": format!("{}@example.com", "x".repeat(200))}), "users_email_length"),
+        ("/admin/deactivate", &admin, json!({"id": id, "reason": "x".repeat(501)}), "users_deactivated_reason_length"),
+    ] {
+        assert_eq!(refused(PORT, "PUT", route, Some(token), body), (400, format!("check failed: {check}")));
+    }
+    assert_eq!(call(PORT, "PUT", "/my/user-update", Some(&user), json!({"email": "ravi@example.com", "mobile": "+91 98765-43210", "name": "Ravi"})).0, 200);
     // role 1 is the root user's: no route gives it to anyone
     assert_eq!(refused(PORT, "PUT", "/admin/access-update", Some(&admin), json!({"id": id, "role": 1})), (403, "role 1 is the root user's and cannot be given".to_string()));
     // the root user keeps its login name, role and state
