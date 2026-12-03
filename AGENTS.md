@@ -186,4 +186,4 @@ A database tool beside Electron, separate from Electron's own database: it conne
 - Never print `.env` values (key names only). Commit and push only when asked.
 
 ## Not yet
-No foreign keys (`parent_id`, `created_by_id` are plain numbers). Left out of `schema.json` until its feature is built: labels for codes (Atom's `int_mapping`), generated columns (with search), more datatypes. An encrypted connection has not been run against a real hosted database yet.
+No foreign keys (`parent_id`, `created_by_id` are plain numbers). Left out of `schema.json` until its feature is built: labels for codes (Atom's `int_mapping`), generated columns (with search), more datatypes. An encrypted connection has not been run against a real hosted database yet. Open decision: whether the root user's row (its login name, role, state and password) stays unchangeable by every route, a rule tied to id 1; to be discussed.
