@@ -57,9 +57,7 @@
       "primary_key": ["id"],
       "unique": [],
       "index": [
-        {"method": "btree", "on": "created_at"},
-        {"method": "btree", "on": "created_by_id, created_at"},
-        {"method": "btree", "on": "status_code"}
+        {"method": "brin", "on": "created_at"}
       ],
       "check": [
         {"name": "log_api_method_code", "sql": "method between 1 and 5"}

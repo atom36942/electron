@@ -61,12 +61,14 @@ pub const REFRESH_TOKEN_EXPIRE_SEC: u64 = 30 * 24 * 3600;
 // a refresh token made up to this long before a password change still works: the two clocks differ
 pub const TOKEN_CLOCK_TOLERANCE_SEC: u64 = 5;
 
-// log: the lines of `log_api`, held in memory and written together
+// log: the lines of `log_api`, held in memory and written together. Set for speed: a few big
+// writes instead of many small ones, at the price of losing up to LOG_FLUSH_SEC of lines when the
+// server is killed outright.
 // written when this many wait, or every LOG_FLUSH_SEC, whichever comes first
-pub const LOG_FLUSH_ROWS: usize = 1000;
-pub const LOG_FLUSH_SEC: u64 = 2;
+pub const LOG_FLUSH_ROWS: usize = 5000;
+pub const LOG_FLUSH_SEC: u64 = 5;
 // the most lines held while the database cannot be reached; beyond it the oldest are dropped
-pub const LOG_BUFFER_ROWS_MAX: usize = 20_000;
+pub const LOG_BUFFER_ROWS_MAX: usize = 50_000;
 pub const LOG_ERROR_LENGTH_MAX: usize = 500;
 // rows older than this are deleted, once at start and then every LOG_RETENTION_CHECK_SEC
 pub const LOG_RETENTION_DAY: i32 = 30;

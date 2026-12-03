@@ -52,7 +52,7 @@ Change a file and start again; that is the whole workflow.
 
 ## The log
 
-A route with `"is_log": true` in `api.json` writes one row per request to the table `log_api`: who called, which route, the answer's code, how long it took and the error if any. Never a body, so no password reaches it. Rows are kept 30 days.
+A route with `"is_log": true` in `api.json` writes one row per request to the table `log_api`: who called, which route, the answer's code, how long it took and the error if any. Never a body, so no password reaches it. Rows are written in batches every few seconds, and kept 30 days.
 
 ## A database in the cloud
 
