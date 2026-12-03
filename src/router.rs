@@ -1,33 +1,66 @@
-// Every route of Electron, in one place. A route function is thin: it reads the request, calls
-// one function of the subject's file (`postgres.rs`, `pgweb.rs`, ...) and returns its answer.
-// The logic is never here. Each route's key ("GET /health") must have an entry in `api.json`.
+// Every route of Electron, in one place: its method, path, function and what it takes. A route
+// function is thin: it reads the request, calls one function of the subject's file (`postgres.rs`,
+// `pgweb.rs`, ...) and returns its answer. The logic is never here. Each route's key
+// ("GET /health") must have an entry in `api.json`.
 
 use std::net::SocketAddr;
 
-use axum::extract::{ConnectInfo, Path, State};
+use axum::extract::{ConnectInfo, Extension, Path, State};
 use axum::handler::Handler;
-use axum::http::{header, HeaderMap, Method, StatusCode};
-use axum::response::{Html, IntoResponse};
+use axum::http::{HeaderMap, Method, StatusCode};
 use axum::routing::{on, MethodFilter};
 use axum::Router;
 
-use crate::response::{method_not_allowed, ok, route_not_found, Answer, Failure};
-use crate::{middleware, pgweb, postgres, App};
+use crate::input::{Body, Field, Input, Kind, NONE};
+use crate::middleware::{bearer, User};
+use crate::openapi::Route;
+use crate::response::{method_not_allowed, ok, ok_raw, route_not_found, Answer, Failure};
+use crate::{middleware, pgweb, postgres, users, App};
 
 fn routes() -> Routes {
     Routes::new()
         // index
-        .add(Method::GET, "/", index)
-        .add(Method::GET, "/health", health)
+        .add(Method::GET, "/", index, NONE)
+        .add(Method::GET, "/health", health, NONE)
+        .add(Method::GET, "/openapi.json", openapi_document, NONE)
+        .add(Method::POST, "/signup", signup, SIGNUP)
+        .add(Method::POST, "/login", login, LOGIN)
         // page
-        .add(Method::GET, "/page/{name}", page)
+        .add(Method::GET, "/page/{name}", page, PAGE)
         // pgweb
-        .add(Method::POST, "/pgweb", pgweb_action)
+        .add(Method::POST, "/pgweb", pgweb_action, PGWEB)
+        // my: the logged-in user, proven by one of their tokens
+        .add(Method::POST, "/my/token-refresh", my_token_refresh, MY_TOKEN_REFRESH)
+        .add(Method::GET, "/my/profile", my_profile, NONE)
+        .add(Method::PUT, "/my/profile-update", my_profile_update, MY_PROFILE_UPDATE)
+        .add(Method::PUT, "/my/password-update", my_password_update, MY_PASSWORD_UPDATE)
+}
+
+// What the routes take; a route that takes nothing has `NONE`.
+const fn text(name: &'static str, is_required: bool, description: &'static str) -> Field {
+    Field { name, kind: Kind::Text, is_required, description }
+}
+const fn body(field: &'static [Field]) -> Input {
+    Input { path: &[], body: Some(Body { field, is_open: false }), is_bearer: false }
+}
+const USERNAME: Field = text("username", true, "The login name, unique per role");
+const ROLE: Field = Field { name: "role", kind: Kind::Int, is_required: true, description: "The user's role" };
+const SIGNUP: Input = body(&[USERNAME, text("password", true, "8 to 200 characters"), ROLE]);
+const LOGIN: Input = body(&[USERNAME, text("password", true, ""), ROLE]);
+const PAGE: Input = Input { path: &[text("name", true, "The page: pgweb or api")], body: None, is_bearer: false };
+const PGWEB: Input = Input { path: &[], body: Some(Body { field: &[text("action", true, "What PgWeb does; the other keys depend on it")], is_open: true }), is_bearer: false };
+const MY_TOKEN_REFRESH: Input = Input { path: &[], body: None, is_bearer: true };
+const MY_PROFILE_UPDATE: Input = body(&[text("name", false, ""), text("email", false, ""), text("mobile", false, "")]);
+const MY_PASSWORD_UPDATE: Input = body(&[text("password_current", true, "The password now"), text("password", true, "The new one, 8 to 200 characters")]);
+
+// Every route with what it takes, in the order listed.
+pub fn list() -> Vec<Route> {
+    routes().list
 }
 
 // The key of every route, as `api.json` names it.
 pub fn keys() -> Vec<String> {
-    routes().keys
+    list().into_iter().map(|route| route.key).collect()
 }
 
 // Every route runs behind the one middleware; a path or method no route has never reaches it.
@@ -43,16 +76,16 @@ pub fn create(app: App) -> Router {
 // One list gives both the routes the server answers and the keys `api.json` must have.
 struct Routes {
     router: Router<App>,
-    keys: Vec<String>,
+    list: Vec<Route>,
 }
 
 impl Routes {
     fn new() -> Routes {
-        Routes { router: Router::new(), keys: Vec::new() }
+        Routes { router: Router::new(), list: Vec::new() }
     }
 
-    fn add<H: Handler<T, App>, T: 'static>(mut self, method: Method, path: &'static str, handler: H) -> Routes {
-        self.keys.push(format!("{method} {path}"));
+    fn add<H: Handler<T, App>, T: 'static>(mut self, method: Method, path: &'static str, handler: H, input: Input) -> Routes {
+        self.list.push(Route { key: format!("{method} {path}"), input });
         let filter = MethodFilter::try_from(method).expect("a standard HTTP method");
         self.router = self.router.route(path, on(filter, handler));
         self
@@ -75,15 +108,31 @@ async fn health(State(app): State<App>) -> Answer {
     Ok(ok("ok"))
 }
 
+// The API list, in the OpenAPI format: what the API page and other tools read.
+async fn openapi_document(State(app): State<App>, headers: HeaderMap) -> Answer {
+    Ok(app.openapi.answer(&headers))
+}
+
+// A new user, logged in at once.
+async fn signup(State(app): State<App>, body: String) -> Answer {
+    let input = SIGNUP.read(&body)?;
+    Ok(ok(users::signup(&app, input.text("username"), input.text("password"), input.int("role")).await?))
+}
+
+// A token pair for a username, password and role.
+async fn login(State(app): State<App>, body: String) -> Answer {
+    let input = LOGIN.read(&body)?;
+    Ok(ok(users::login(&app, input.text("username"), input.text("password"), input.int("role")).await?))
+}
+
 // page
 
-// A page packed inside the program, read again by the browser on every load.
-async fn page(Path(name): Path<String>) -> Answer {
-    let html = match name.as_str() {
-        pgweb::PAGE_NAME => pgweb::PAGE,
-        _ => return Err(Failure::new(StatusCode::NOT_FOUND, "page not found")),
-    };
-    Ok(([(header::CACHE_CONTROL, "no-cache")], Html(html)).into_response())
+// A page packed inside the program.
+async fn page(State(app): State<App>, Path(name): Path<String>, headers: HeaderMap) -> Answer {
+    match app.page.iter().find(|(page, _)| *page == name) {
+        Some((_, page)) => Ok(page.answer(&headers)),
+        None => Err(Failure::new(StatusCode::NOT_FOUND, "page not found")),
+    }
 }
 
 // pgweb
@@ -91,4 +140,43 @@ async fn page(Path(name): Path<String>) -> Answer {
 // One PgWeb action, named in the body.
 async fn pgweb_action(State(app): State<App>, ConnectInfo(address): ConnectInfo<SocketAddr>, headers: HeaderMap, body: String) -> Answer {
     pgweb::action(&app.pgweb, address, &headers, &body).await
+}
+
+// my
+
+// A new token pair for the refresh token in the Authorization header.
+async fn my_token_refresh(State(app): State<App>, headers: HeaderMap) -> Answer {
+    Ok(ok(users::token_refresh(&app, bearer(&headers)?).await?))
+}
+
+// The user's own row.
+async fn my_profile(State(app): State<App>, Extension(user): Extension<User>) -> Answer {
+    Ok(ok_raw(users::profile(&app, user.id).await?))
+}
+
+// The user's own name, email and mobile; answers the row as it is now.
+async fn my_profile_update(State(app): State<App>, Extension(user): Extension<User>, body: String) -> Answer {
+    let input = MY_PROFILE_UPDATE.read(&body)?;
+    Ok(ok_raw(users::profile_update(&app, user.id, input.text_given("name"), input.text_given("email"), input.text_given("mobile")).await?))
+}
+
+// The user's own password; answers a new token pair.
+async fn my_password_update(State(app): State<App>, Extension(user): Extension<User>, body: String) -> Answer {
+    let input = MY_PASSWORD_UPDATE.read(&body)?;
+    Ok(ok(users::password_update(&app, user.id, input.text("password_current"), input.text("password")).await?))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    // What a route's path names between { } is what the route says it takes there.
+    #[test]
+    fn every_path_name_is_declared() {
+        for route in list() {
+            let named: Vec<&str> = route.key.split('/').filter_map(|part| part.strip_prefix('{')?.strip_suffix('}')).collect();
+            let declared: Vec<&str> = route.input.path.iter().map(|field| field.name).collect();
+            assert_eq!(named, declared, "{}", route.key);
+        }
+    }
 }

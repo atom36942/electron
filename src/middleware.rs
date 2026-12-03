@@ -1,5 +1,6 @@
 // The one middleware: every request to a route is checked against the route's entry in
 // `api.json` before the route runs. Nothing else decides whether a request may proceed.
+// A route that passed a token check finds the caller in the request (`Extension<User>`).
 
 use std::collections::{BTreeMap, HashMap};
 use std::net::{IpAddr, SocketAddr};
@@ -7,14 +8,15 @@ use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
 use axum::extract::{ConnectInfo, MatchedPath, Request, State};
-use axum::http::{header, Method, StatusCode};
+use axum::http::{header, HeaderMap, Method, StatusCode};
 use axum::middleware::Next;
 use axum::response::{IntoResponse, Response};
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 
-use crate::constant::RATE_LIMIT_CLEANUP_SEC;
+use crate::constant::{RATE_LIMIT_CLEANUP_SEC, ROOT_USER_ID};
 use crate::load::written;
 use crate::response::{method_not_allowed, route_not_found, Failure};
+use crate::token;
 use crate::App;
 
 // `api.json`: one entry per route, keyed "METHOD /path". Every key is mandatory on every entry.
@@ -25,8 +27,38 @@ pub type Api = BTreeMap<String, Entry>;
 pub struct Entry {
     pub id: u32,
     pub is_active: bool,
+    pub is_token: bool,
+    #[serde(deserialize_with = "written")]
+    pub role: Option<Vec<i16>>,
+    pub is_permission: bool,
+    #[serde(deserialize_with = "written")]
+    pub user_check_mode: Option<UserCheckMode>,
     #[serde(deserialize_with = "written")]
     pub rate_limit: Option<RateLimit>,
+}
+
+// Where a token route takes the caller's role and permissions from, and whether a deactivated
+// user is stopped at once.
+#[derive(Debug, Clone, Copy, PartialEq, Deserialize, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum UserCheckMode {
+    // from the token: no read; a change reaches the user at their next token (login or refresh)
+    Token,
+    // from the `users` row, read on every request: a change applies at once
+    Postgres,
+}
+
+// The caller of a token route.
+#[derive(Debug, Clone)]
+pub struct User {
+    pub id: i64,
+    pub role: i16,
+    pub permissions: Vec<i32>,
+}
+
+// The token of a request: "Authorization: Bearer <token>".
+pub fn bearer(headers: &HeaderMap) -> Result<&str, Failure> {
+    headers.get(header::AUTHORIZATION).and_then(|value| value.to_str().ok()).and_then(|value| value.strip_prefix("Bearer ")).filter(|token| !token.is_empty()).ok_or_else(|| Failure::new(StatusCode::UNAUTHORIZED, "token missing"))
 }
 
 #[derive(Debug, Clone, Copy, Deserialize)]
@@ -36,7 +68,7 @@ pub struct RateLimit {
     pub window_sec: u64,
 }
 
-pub async fn check(State(app): State<App>, ConnectInfo(address): ConnectInfo<SocketAddr>, request: Request, next: Next) -> Response {
+pub async fn check(State(app): State<App>, ConnectInfo(address): ConnectInfo<SocketAddr>, mut request: Request, next: Next) -> Response {
     // 1. the entry: a HEAD request is answered by its GET route
     let Some(path) = request.extensions().get::<MatchedPath>() else { return route_not_found().into_response() };
     let method = if request.method() == Method::HEAD { &Method::GET } else { request.method() };
@@ -53,8 +85,44 @@ pub async fn check(State(app): State<App>, ConnectInfo(address): ConnectInfo<Soc
         }
     }
 
-    // 3. the route
+    // 3. the token, then who the caller is, their role and their permission
+    if entry.is_token {
+        match user_check(&app, entry, request.headers()).await {
+            Ok(user) => drop(request.extensions_mut().insert(user)),
+            Err(failure) => return failure.into_response(),
+        }
+    }
+
+    // 4. the route
     next.run(request).await
+}
+
+// The root user passes the role and the permission check.
+async fn user_check(app: &App, entry: &Entry, headers: &HeaderMap) -> Result<User, Failure> {
+    let claims = token::decode(&app.config.config_token_secret_key, bearer(headers)?, token::Kind::Access, token::now_sec()).map_err(|message| Failure::new(StatusCode::UNAUTHORIZED, message))?;
+    let mut user = User { id: claims.id, role: claims.role, permissions: claims.permissions };
+    if entry.user_check_mode == Some(UserCheckMode::Postgres) {
+        let failed = |error: String| {
+            eprintln!("electron: user check: {error}");
+            Failure::new(StatusCode::SERVICE_UNAVAILABLE, "postgres cannot be reached")
+        };
+        let client = app.pool.get().await.map_err(|error| failed(error.to_string()))?;
+        let statement = client.prepare_cached("SELECT role, permissions, deactivated_at IS NOT NULL FROM users WHERE id = $1").await.map_err(|error| failed(error.to_string()))?;
+        let row = client.query_opt(&statement, &[&user.id]).await.map_err(|error| failed(error.to_string()))?.ok_or_else(|| Failure::new(StatusCode::UNAUTHORIZED, "token invalid"))?;
+        if row.get::<_, bool>(2) {
+            return Err(Failure::new(StatusCode::FORBIDDEN, "account deactivated"));
+        }
+        (user.role, user.permissions) = (row.get(0), row.get(1));
+    }
+    if user.id != ROOT_USER_ID {
+        if entry.role.as_ref().is_some_and(|roles| !roles.contains(&user.role)) {
+            return Err(Failure::new(StatusCode::FORBIDDEN, "role not allowed"));
+        }
+        if entry.is_permission && !i32::try_from(entry.id).is_ok_and(|id| user.permissions.contains(&id)) {
+            return Err(Failure::new(StatusCode::FORBIDDEN, "permission missing"));
+        }
+    }
+    Ok(user)
 }
 
 // How many calls each caller has made to each route in its current window, in memory.
@@ -144,9 +212,11 @@ mod tests {
 
     #[test]
     fn every_key_of_an_entry_must_be_written() {
-        assert!(serde_json::from_str::<Entry>(r#"{"id": 1, "is_active": true, "rate_limit": null}"#).is_ok());
-        assert!(serde_json::from_str::<Entry>(r#"{"id": 1, "is_active": true}"#).unwrap_err().to_string().contains("missing field `rate_limit`"));
-        assert!(serde_json::from_str::<Entry>(r#"{"id": 1, "is_active": true, "rate_limit": null, "cache": null}"#).unwrap_err().to_string().contains("unknown field `cache`"));
-        assert!(serde_json::from_str::<Entry>(r#"{"id": 1, "is_active": true, "rate_limit": {"limit": 5}}"#).unwrap_err().to_string().contains("missing field `window_sec`"));
+        assert!(serde_json::from_str::<Entry>(r#"{"id": 1, "is_active": true, "is_token": false, "role": null, "is_permission": false, "user_check_mode": null, "rate_limit": null}"#).is_ok());
+        assert!(serde_json::from_str::<Entry>(r#"{"id": 1, "is_active": true, "is_token": false, "role": null, "is_permission": false, "user_check_mode": null}"#).unwrap_err().to_string().contains("missing field `rate_limit`"));
+        assert!(serde_json::from_str::<Entry>(r#"{"id": 1, "is_active": true, "is_token": false, "is_permission": false, "user_check_mode": null, "rate_limit": null}"#).unwrap_err().to_string().contains("missing field `role`"));
+        assert!(serde_json::from_str::<Entry>(r#"{"id": 1, "is_active": true, "is_token": true, "role": null, "is_permission": false, "user_check_mode": "memory", "rate_limit": null}"#).unwrap_err().to_string().contains("unknown variant `memory`"));
+        assert!(serde_json::from_str::<Entry>(r#"{"id": 1, "is_active": true, "is_token": false, "role": null, "is_permission": false, "user_check_mode": null, "rate_limit": null, "cache": null}"#).unwrap_err().to_string().contains("unknown field `cache`"));
+        assert!(serde_json::from_str::<Entry>(r#"{"id": 1, "is_active": true, "is_token": false, "role": null, "is_permission": false, "user_check_mode": null, "rate_limit": {"limit": 5}}"#).unwrap_err().to_string().contains("missing field `window_sec`"));
     }
 }

@@ -1,19 +1,18 @@
-// Loads the settings declared in `config.rs`: reads and checks them, and the files they point to.
+// Loads the settings declared in `config.rs`, and the two files beside them: `schema.json` and `api.json`.
 
 use std::collections::BTreeMap;
 
 use crate::config::Config;
-use crate::constant::{API_METHOD, ENV_FILE, ENV_KEY_PREFIX, ROOT_USER_PASSWORD_LENGTH_MIN, TOKEN_SECRET_KEY_LENGTH_MIN};
-use crate::middleware::{Api, Entry};
+use crate::constant::{API_FILE, API_METHOD, ENV_FILE, ENV_KEY_PREFIX, ROOT_USER_PASSWORD_LENGTH_MIN, ROOT_USER_ROLE, SCHEMA_FILE, SIGNUP_ROLE_NONE, TOKEN_SECRET_KEY_LENGTH_MIN};
+use crate::middleware::{Api, Entry, UserCheckMode};
 use crate::schema::{self, Schema};
 
 const KEY_POSTGRES_URL: &str = "config_postgres_url";
 const KEY_TOKEN_SECRET_KEY: &str = "config_token_secret_key";
 const KEY_ROOT_USER_PASSWORD: &str = "config_root_user_password";
 const KEY_IS_READ_ONLY: &str = "config_is_read_only";
-const KEY_POSTGRES_SCHEMA_PATH: &str = "config_postgres_schema_path";
-const KEY_API_PATH: &str = "config_api_path";
-const KEYS: [&str; 6] = [KEY_POSTGRES_URL, KEY_TOKEN_SECRET_KEY, KEY_ROOT_USER_PASSWORD, KEY_IS_READ_ONLY, KEY_POSTGRES_SCHEMA_PATH, KEY_API_PATH];
+const KEY_SIGNUP_ROLE: &str = "config_signup_role";
+const KEYS: [&str; 5] = [KEY_POSTGRES_URL, KEY_TOKEN_SECRET_KEY, KEY_ROOT_USER_PASSWORD, KEY_IS_READ_ONLY, KEY_SIGNUP_ROLE];
 
 // One source, never both: the `.env` file in the folder Electron is started from; only when that
 // file does not exist, the process environment (how a host such as Azure passes settings).
@@ -22,12 +21,14 @@ pub enum Source {
     Environment,
 }
 
-// What startup gets: the settings, and what they point to.
+// What startup gets: the settings, and the two files beside them.
 pub struct Loaded {
     pub config: Config,
     pub source: Source,
     pub postgres_schema: Schema,
     pub api: Api,
+    // the roles of `config_signup_role`; empty: no signup
+    pub signup_role: Vec<i16>,
 }
 
 // `route_keys`: the key of every route the server has ("GET /health"), to compare with `api.json`.
@@ -37,10 +38,10 @@ pub fn read(route_keys: &[String]) -> Result<Loaded, Vec<String>> {
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => (environment_pairs(), Source::Environment),
         Err(error) => return Err(vec![format!("{ENV_FILE} cannot be read: {error}")]),
     };
-    let config = check(pairs)?;
-    let postgres_schema = schema_read(&config.config_postgres_schema_path)?;
-    let api = api_read(&config.config_api_path, route_keys)?;
-    Ok(Loaded { config, source, postgres_schema, api })
+    let (config, signup_role) = check(pairs)?;
+    let postgres_schema = schema_read(SCHEMA_FILE)?;
+    let api = api_read(API_FILE, route_keys)?;
+    Ok(Loaded { config, source, postgres_schema, api, signup_role })
 }
 
 // Blank lines and lines starting with `#` are skipped. The value is everything after the first
@@ -77,7 +78,7 @@ fn environment_pairs() -> Vec<(String, String)> {
 }
 
 // The keys themselves.
-fn check(pairs: Vec<(String, String)>) -> Result<Config, Vec<String>> {
+fn check(pairs: Vec<(String, String)>) -> Result<(Config, Vec<i16>), Vec<String>> {
     let mut errors = Vec::new();
     for (position, (key, _)) in pairs.iter().enumerate() {
         if !KEYS.contains(&key.as_str()) {
@@ -116,17 +117,30 @@ fn check(pairs: Vec<(String, String)>) -> Result<Config, Vec<String>> {
         }
     };
     let is_read_only = flag(KEY_IS_READ_ONLY);
+    // the roles anyone may sign up as; never the root user's role
+    let signup_role_text = value(KEY_SIGNUP_ROLE);
+    let mut signup_role: Vec<i16> = Vec::new();
+    if !signup_role_text.is_empty() && signup_role_text != SIGNUP_ROLE_NONE {
+        for part in signup_role_text.split(',') {
+            match part.trim().parse::<i16>() {
+                Ok(role) if role > ROOT_USER_ROLE && !signup_role.contains(&role) => signup_role.push(role),
+                _ => {
+                    errors.push(format!("'{KEY_SIGNUP_ROLE}' must be {SIGNUP_ROLE_NONE}, or roles of {} or more separated by commas (2 or 2,3), each once; got '{signup_role_text}'", ROOT_USER_ROLE + 1));
+                    break;
+                }
+            }
+        }
+    }
     if !errors.is_empty() {
         return Err(errors);
     }
-    Ok(Config {
+    Ok((Config {
         config_postgres_url: postgres_url,
         config_token_secret_key: token_secret_key,
         config_root_user_password: root_user_password,
         config_is_read_only: is_read_only,
-        config_postgres_schema_path: value(KEY_POSTGRES_SCHEMA_PATH),
-        config_api_path: value(KEY_API_PATH),
-    })
+        config_signup_role: signup_role_text,
+    }, signup_role))
 }
 
 // A JSON key that may be null must still be written: without this, a missing key would read as null.
@@ -135,12 +149,12 @@ pub fn written<'de, D: serde::Deserializer<'de>, T: serde::Deserialize<'de>>(des
 }
 
 fn schema_read(path: &str) -> Result<Schema, Vec<String>> {
-    let text = std::fs::read_to_string(path).map_err(|error| vec![format!("'{KEY_POSTGRES_SCHEMA_PATH}': file '{path}' cannot be read: {error}")])?;
+    let text = std::fs::read_to_string(path).map_err(|error| vec![format!("'{path}' cannot be read: {error}")])?;
     schema::read(&text).map_err(|errors| errors.into_iter().map(|error| format!("'{path}': {error}")).collect())
 }
 
 fn api_read(path: &str, route_keys: &[String]) -> Result<Api, Vec<String>> {
-    let text = std::fs::read_to_string(path).map_err(|error| vec![format!("'{KEY_API_PATH}': file '{path}' cannot be read: {error}")])?;
+    let text = std::fs::read_to_string(path).map_err(|error| vec![format!("'{path}' cannot be read: {error}")])?;
     let entries: BTreeMap<String, serde_json::Value> = serde_json::from_str(&text).map_err(|error| vec![format!("'{path}' is not a valid api file: {error}")])?;
     let mut api = Api::new();
     let mut errors = Vec::new();
@@ -168,6 +182,19 @@ fn api_check(api: &Api, route_keys: &[String]) -> Vec<String> {
         if let Some((earlier, _)) = api.iter().take_while(|(other, _)| *other != key).find(|(_, other)| other.id == entry.id) {
             errors.push(format!("'{key}': id {} is already used by '{earlier}'", entry.id));
         }
+        // the token keys must agree with each other
+        if entry.role.as_ref().is_some_and(Vec::is_empty) {
+            errors.push(format!("'{key}': role must be null or a list of at least one role"));
+        }
+        if !entry.is_token && (entry.role.is_some() || entry.is_permission || entry.user_check_mode.is_some()) {
+            errors.push(format!("'{key}': is_token is false, so role and user_check_mode must be null and is_permission false"));
+        }
+        if entry.is_token && entry.user_check_mode.is_none() {
+            errors.push(format!("'{key}': is_token is true, so user_check_mode must be token or postgres"));
+        }
+        if entry.is_permission && entry.user_check_mode == Some(UserCheckMode::Token) {
+            errors.push(format!("'{key}': is_permission is true, so user_check_mode must be postgres (a permission taken away must stop at once)"));
+        }
         if entry.rate_limit.is_some_and(|rate_limit| rate_limit.limit == 0 || rate_limit.window_sec == 0) {
             errors.push(format!("'{key}': rate_limit needs limit and window_sec of 1 or more"));
         }
@@ -190,10 +217,14 @@ fn api_check(api: &Api, route_keys: &[String]) -> Vec<String> {
 mod tests {
     use super::*;
 
-    const GOOD: &str = "# electron\nconfig_postgres_url=postgres://localhost/electron_agent?sslmode=disable\n\nconfig_token_secret_key=0123456789abcdef0123456789abcdef\nconfig_root_user_password=password-1\nconfig_is_read_only=false\nconfig_postgres_schema_path=schema.json\nconfig_api_path=api.json\n";
+    const GOOD: &str = "# electron\nconfig_postgres_url=postgres://localhost/electron_agent?sslmode=disable\n\nconfig_token_secret_key=0123456789abcdef0123456789abcdef\nconfig_root_user_password=password-1\nconfig_is_read_only=false\nconfig_signup_role=2,3\n";
 
     fn keys(text: &str) -> Result<Config, Vec<String>> {
-        check(file_pairs(text)?)
+        check(file_pairs(text)?).map(|(config, _)| config)
+    }
+
+    fn signup_role(value: &str) -> Result<Vec<i16>, Vec<String>> {
+        check(file_pairs(&GOOD.replace("config_signup_role=2,3", &format!("config_signup_role={value}")))?).map(|(_, signup_role)| signup_role)
     }
 
     fn errors(text: &str) -> Vec<String> {
@@ -210,14 +241,23 @@ mod tests {
     }
 
     #[test]
-    fn six_keys_are_read() {
+    fn five_keys_are_read() {
         let config = keys(GOOD).ok().expect("the settings are accepted");
         assert_eq!(config.config_postgres_url, "postgres://localhost/electron_agent?sslmode=disable");
         assert_eq!(config.config_token_secret_key, "0123456789abcdef0123456789abcdef");
         assert_eq!(config.config_root_user_password, "password-1");
         assert!(!config.config_is_read_only);
-        assert_eq!(config.config_postgres_schema_path, "schema.json");
-        assert_eq!(config.config_api_path, "api.json");
+        assert_eq!(config.config_signup_role, "2,3");
+    }
+
+    #[test]
+    fn signup_roles_are_read_and_never_the_root_role() {
+        assert_eq!(signup_role("2,3"), Ok(vec![2, 3]));
+        assert_eq!(signup_role("5"), Ok(vec![5]));
+        assert_eq!(signup_role("none"), Ok(vec![]));
+        for wrong in ["1", "2,1", "2,2", "two", "2,"] {
+            assert!(signup_role(wrong).unwrap_err()[0].starts_with("'config_signup_role' must be none, or roles of 2 or more"), "{wrong}");
+        }
     }
 
     #[test]
@@ -254,7 +294,7 @@ mod tests {
 
     #[test]
     fn line_without_equals_stops() {
-        assert_eq!(errors(&format!("{GOOD}hello\n")), [".env line 9: expected key=value"]);
+        assert_eq!(errors(&format!("{GOOD}hello\n")), [".env line 8: expected key=value"]);
     }
 
     #[test]
@@ -279,16 +319,16 @@ mod tests {
 
     #[test]
     fn api_that_matches_the_routes_passes() {
-        let text = r#"{"GET /": {"id": 1, "is_active": true, "rate_limit": null}, "POST /a/{name}": {"id": 2, "is_active": false, "rate_limit": {"limit": 5, "window_sec": 60}}}"#;
+        let text = r#"{"GET /": {"id": 1, "is_active": true, "is_token": false, "role": null, "is_permission": false, "user_check_mode": null, "rate_limit": null}, "POST /a/{name}": {"id": 2, "is_active": false, "is_token": false, "role": null, "is_permission": false, "user_check_mode": null, "rate_limit": {"limit": 5, "window_sec": 60}}}"#;
         assert!(api(text, &["GET /", "POST /a/{name}"]).is_empty());
     }
 
     #[test]
     fn api_problems_are_all_reported() {
         let text = r#"{
-            "GET /a": {"id": 1, "is_active": true, "rate_limit": null},
-            "GET /b": {"id": 1, "is_active": true, "rate_limit": {"limit": 0, "window_sec": 60}},
-            "FETCH /c": {"id": 0, "is_active": true, "rate_limit": null}
+            "GET /a": {"id": 1, "is_active": true, "is_token": false, "role": null, "is_permission": false, "user_check_mode": null, "rate_limit": null},
+            "GET /b": {"id": 1, "is_active": true, "is_token": false, "role": null, "is_permission": false, "user_check_mode": null, "rate_limit": {"limit": 0, "window_sec": 60}},
+            "FETCH /c": {"id": 0, "is_active": true, "is_token": false, "role": null, "is_permission": false, "user_check_mode": null, "rate_limit": null}
         }"#;
         assert_eq!(api(text, &["GET /a", "GET /b", "GET /d"]), [
             "'FETCH /c': a key is a method (GET, POST, PUT, PATCH, DELETE), a space and a path starting with /",
@@ -297,6 +337,24 @@ mod tests {
             "'GET /b': rate_limit needs limit and window_sec of 1 or more",
             "route 'GET /d' has no entry",
             "entry 'FETCH /c' has no route",
+        ]);
+    }
+
+    #[test]
+    fn api_token_keys_must_agree() {
+        let entry = |id: u32, keys: &str| format!(r#""GET /{id}": {{"id": {id}, "is_active": true, {keys}, "rate_limit": null}}"#);
+        let text = format!("{{{}}}", [
+            entry(1, r#""is_token": true, "role": [2], "is_permission": true, "user_check_mode": "postgres""#),
+            entry(2, r#""is_token": true, "role": null, "is_permission": false, "user_check_mode": "token""#),
+            entry(3, r#""is_token": false, "role": [2], "is_permission": false, "user_check_mode": null"#),
+            entry(4, r#""is_token": true, "role": [], "is_permission": false, "user_check_mode": null"#),
+            entry(5, r#""is_token": true, "role": null, "is_permission": true, "user_check_mode": "token""#),
+        ].join(", "));
+        assert_eq!(api(&text, &["GET /1", "GET /2", "GET /3", "GET /4", "GET /5"]), [
+            "'GET /3': is_token is false, so role and user_check_mode must be null and is_permission false",
+            "'GET /4': role must be null or a list of at least one role",
+            "'GET /4': is_token is true, so user_check_mode must be token or postgres",
+            "'GET /5': is_permission is true, so user_check_mode must be postgres (a permission taken away must stop at once)",
         ]);
     }
 

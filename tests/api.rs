@@ -59,6 +59,16 @@ fn send(port: u16, method: &str, path: &str, headers: &[(&str, &str)], body: &st
     (code, joined)
 }
 
+// The head of an answer (its status line and headers), for a test of the headers.
+fn head_of(port: u16, path: &str, headers: &[(&str, &str)]) -> String {
+    let mut stream = TcpStream::connect(("127.0.0.1", port)).expect("the server accepts a connection");
+    let extra: String = headers.iter().map(|(name, value)| format!("{name}: {value}\r\n")).collect();
+    write!(stream, "GET {path} HTTP/1.1\r\nHost: localhost\r\n{extra}Connection: close\r\n\r\n").unwrap();
+    let mut response = Vec::new();
+    stream.read_to_end(&mut response).unwrap();
+    String::from_utf8_lossy(&response).split("\r\n\r\n").next().unwrap_or_default().to_string()
+}
+
 // One PgWeb action, sent as its page sends it; returns the status code and the answer as JSON.
 fn pgweb(port: u16, body: Value) -> (u16, Value) {
     let (code, text) = send(port, "POST", "/pgweb", &[("Content-Type", "application/json")], &body.to_string());
@@ -138,8 +148,7 @@ impl Deployment {
             .env("config_token_secret_key", TOKEN_SECRET_KEY)
             .env("config_root_user_password", ROOT_USER_PASSWORD)
             .env("config_is_read_only", self.is_read_only.to_string())
-            .env("config_postgres_schema_path", "schema.json")
-            .env("config_api_path", "api.json");
+            .env("config_signup_role", "2");
         command
     }
 
@@ -201,7 +210,7 @@ fn schema_file_problems_stop_startup() {
     let deployment = Deployment::new("schema_file");
     let (code, message) = deployment.stops(&postgres_url());
     assert_eq!(code, Some(1));
-    assert!(message.contains("'config_postgres_schema_path': file 'schema.json' cannot be read"), "got: {message}");
+    assert!(message.contains("'schema.json' cannot be read"), "got: {message}");
 
     // a missing key names its table and column
     deployment.schema(&schema_plain("electron_test_none").replace(r#","old_name":null"#, ""));
@@ -352,6 +361,25 @@ fn pgweb_page_and_first_actions() {
     assert_eq!(page, include_str!("../src/pgweb/pgweb.html"));
     assert_eq!(request(PORT, "GET", "/page/nothing"), (404, r#"{"status":0,"message":"page not found"}"#.to_string()));
 
+    // The API page and the list it reads: every route of api.json, with its id and what it takes.
+    assert_eq!(request(PORT, "GET", "/page/api"), (200, include_str!("../src/api.html").to_string()));
+    let (code, text) = request(PORT, "GET", "/openapi.json");
+    assert_eq!(code, 200);
+    let document: Value = serde_json::from_str(&text).expect("the API list is JSON");
+    let api: Value = serde_json::from_str(include_str!("../api.json")).unwrap();
+    for (key, entry) in api.as_object().unwrap() {
+        let (method, path) = key.split_once(' ').unwrap();
+        assert_eq!(document["paths"][path][method.to_lowercase()]["x-id"], entry["id"], "{key}");
+    }
+    assert_eq!(document["paths"]["/page/{name}"]["get"]["parameters"][0]["name"], "name");
+    assert_eq!(document["paths"]["/pgweb"]["post"]["requestBody"]["content"]["application/json"]["schema"]["required"], json!(["action"]));
+    // A browser that already holds a page or the list is told so, and gets no body again.
+    for path in ["/page/api", "/page/pgweb", "/openapi.json"] {
+        let head = head_of(PORT, path, &[]);
+        let mark = head.lines().find_map(|line| line.strip_prefix("etag: ")).expect("a mark").to_string();
+        assert!(head_of(PORT, path, &[("If-None-Match", &mark)]).starts_with("HTTP/1.1 304"), "{path}");
+    }
+
     // Only its own page on this machine may call it.
     assert_eq!(send(PORT, "POST", "/pgweb", &[], r#"{"action":"schema"}"#), (415, r#"{"status":0,"message":"pgweb requires Content-Type: application/json"}"#.to_string()));
     assert_eq!(send(PORT, "POST", "/pgweb", &[("Content-Type", "application/json"), ("X-Forwarded-For", "1.2.3.4")], r#"{"action":"schema"}"#).0, 403);
@@ -398,7 +426,7 @@ fn pgweb_page_and_first_actions() {
 fn pgweb_is_switched_off_in_api_json() {
     const PORT: u16 = 8055;
     let deployment = Deployment::new("pgweb_disabled");
-    deployment.api(&api_with("POST /pgweb", r#"{"id": 4, "is_active": false, "rate_limit": null}"#));
+    deployment.api(&api_with("POST /pgweb", r#"{"id": 4, "is_active": false, "is_token": false, "role": null, "is_permission": false, "user_check_mode": null, "rate_limit": null}"#));
     deployment.schema(&schema_plain("electron_test_pgweb_off"));
     let _server = deployment.serve(PORT);
     assert_eq!(pgweb(PORT, json!({"action": "schema"})), (404, json!({"status": 0, "message": "route not found"})));
@@ -420,7 +448,7 @@ fn api_file_problems_stop_startup() {
     // A route without an entry, and an entry without a route.
     let mut api: serde_json::Map<String, Value> = serde_json::from_str(include_str!("../api.json")).unwrap();
     api.remove("GET /health");
-    api.insert("GET /nothing".to_string(), json!({"id": 90, "is_active": true, "rate_limit": null}));
+    api.insert("GET /nothing".to_string(), json!({"id": 90, "is_active": true, "is_token": false, "role": null, "is_permission": false, "user_check_mode": null, "rate_limit": null}));
     deployment.api(&Value::Object(api).to_string());
     let (code, message) = deployment.stops(&postgres_url());
     assert_eq!(code, Some(1));
@@ -431,17 +459,17 @@ fn api_file_problems_stop_startup() {
     deployment.api(&api_with("GET /health", r#"{"id": 2, "is_active": true}"#));
     let (code, message) = deployment.stops(&postgres_url());
     assert_eq!(code, Some(1));
-    assert!(message.contains("'api.json': 'GET /health': missing field `rate_limit`"), "got: {message}");
-    deployment.api(&api_with("GET /health", r#"{"id": 2, "is_active": true, "rate_limit": null, "cache": null}"#));
+    assert!(message.contains("'api.json': 'GET /health': missing field `is_token`"), "got: {message}");
+    deployment.api(&api_with("GET /health", r#"{"id": 2, "is_active": true, "is_token": false, "role": null, "is_permission": false, "user_check_mode": null, "rate_limit": null, "cache": null}"#));
     assert!(deployment.stops(&postgres_url()).1.contains("'api.json': 'GET /health': unknown field `cache`"));
 
     // An id used twice.
-    deployment.api(&api_with("GET /health", r#"{"id": 1, "is_active": true, "rate_limit": null}"#));
+    deployment.api(&api_with("GET /health", r#"{"id": 1, "is_active": true, "is_token": false, "role": null, "is_permission": false, "user_check_mode": null, "rate_limit": null}"#));
     assert!(deployment.stops(&postgres_url()).1.contains("'GET /health': id 1 is already used by 'GET /'"));
 
     // No file.
     std::fs::remove_file(deployment.folder.join("api.json")).unwrap();
-    assert!(deployment.stops(&postgres_url()).1.contains("'config_api_path': file 'api.json' cannot be read"));
+    assert!(deployment.stops(&postgres_url()).1.contains("'api.json' cannot be read"));
     assert_eq!(sql("SELECT to_regclass('electron_test_api_file')::text IS NULL"), ["t"]);
 }
 
@@ -450,9 +478,9 @@ fn api_entry_is_enforced_on_each_request() {
     const PORT: u16 = 8056;
     let deployment = Deployment::new("api_enforced");
     deployment.schema(&schema_plain("electron_test_api_enforced"));
-    let api: Value = serde_json::from_str(&api_with("GET /", r#"{"id": 1, "is_active": false, "rate_limit": null}"#)).unwrap();
+    let api: Value = serde_json::from_str(&api_with("GET /", r#"{"id": 1, "is_active": false, "is_token": false, "role": null, "is_permission": false, "user_check_mode": null, "rate_limit": null}"#)).unwrap();
     let mut api = api.as_object().unwrap().clone();
-    api.insert("GET /health".to_string(), json!({"id": 2, "is_active": true, "rate_limit": {"limit": 2, "window_sec": 60}}));
+    api.insert("GET /health".to_string(), json!({"id": 2, "is_active": true, "is_token": false, "role": null, "is_permission": false, "user_check_mode": null, "rate_limit": {"limit": 2, "window_sec": 60}}));
     deployment.api(&Value::Object(api).to_string());
     let _server = deployment.serve(PORT);
 
@@ -616,4 +644,95 @@ fn pgweb_grid_console_and_catalog() {
     assert!(server["roles"].is_array() && server["connections"].is_array());
 
     sql("DROP TABLE IF EXISTS electron_test_grid, electron_test_grid_none");
+}
+
+// One JSON request; returns the status code and the answer.
+fn call(port: u16, method: &str, path: &str, token: Option<&str>, body: Value) -> (u16, Value) {
+    let bearer = token.map(|token| format!("Bearer {token}"));
+    let mut headers = vec![("Content-Type", "application/json")];
+    if let Some(bearer) = &bearer {
+        headers.push(("Authorization", bearer));
+    }
+    let body = if body.is_null() { String::new() } else { body.to_string() };
+    let (code, text) = send(port, method, path, &headers, &body);
+    (code, serde_json::from_str(&text).expect("a JSON answer"))
+}
+
+fn refused(port: u16, method: &str, path: &str, token: Option<&str>, body: Value) -> (u16, String) {
+    let (code, answer) = call(port, method, path, token, body);
+    assert_eq!(answer["status"], 0, "{answer}");
+    (code, answer["message"].as_str().unwrap_or_default().to_string())
+}
+
+// Signup, login, the token on the /my routes, refresh, and what stops each. It uses the repo's
+// own schema.json and api.json, and the project's .env (config_signup_role=2).
+#[test]
+fn a_user_signs_up_logs_in_and_owns_their_row() {
+    const PORT: u16 = 8058;
+    let child = Command::new(env!("CARGO_BIN_EXE_electron")).env("PORT", PORT.to_string()).stdout(Stdio::null()).stderr(Stdio::null()).spawn().expect("the server binary starts");
+    let _server = Server(child);
+    wait_until_listening(PORT);
+    let username = format!("electron_test_{}", std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos());
+    let user = |password: &str, role: i64| json!({"username": username, "password": password, "role": role});
+
+    // signup: only a role config_signup_role allows, a password long enough, a username the schema accepts, once
+    let (code, pair) = call(PORT, "POST", "/signup", None, user("password-1", 2));
+    assert_eq!(code, 200, "{pair}");
+    let (access, refresh) = (pair["message"]["access_token"].as_str().unwrap().to_string(), pair["message"]["refresh_token"].as_str().unwrap().to_string());
+    assert!(pair["message"]["refresh_token_expires_at"].as_u64() > pair["message"]["access_token_expires_at"].as_u64());
+    assert_eq!(refused(PORT, "POST", "/signup", None, user("password-1", 3)), (403, "signup is not allowed for role 3".to_string()));
+    assert_eq!(refused(PORT, "POST", "/signup", None, user("password-1", 2)), (409, "username already exists".to_string()));
+    assert_eq!(refused(PORT, "POST", "/signup", None, json!({"username": "electron_test_short", "password": "short", "role": 2})), (400, "password must be 8 to 200 characters".to_string()));
+    assert_eq!(refused(PORT, "POST", "/signup", None, json!({"username": "Electron_Test", "password": "password-1", "role": 2})), (400, "check failed: users_username_lowercase".to_string()));
+    assert_eq!(sql(&format!("SELECT (password LIKE '$argon2id$%')::text || ' ' || (last_active_at IS NOT NULL)::text FROM users WHERE username = '{username}'")), ["true true"]);
+
+    // login: the body as declared; one answer for a wrong password and an unknown user
+    assert_eq!(refused(PORT, "POST", "/login", None, json!({"username": username, "password": 5, "extra": 1})), (400, "'extra' is not accepted; 'password' must be text; 'role' is required".to_string()));
+    let wrong = (401, "wrong username or password".to_string());
+    assert_eq!(refused(PORT, "POST", "/login", None, user("password-2", 2)), wrong);
+    assert_eq!(refused(PORT, "POST", "/login", None, json!({"username": "electron_test_nobody", "password": "password-1", "role": 2})), wrong);
+    assert_eq!(refused(PORT, "POST", "/login", None, user("password-1", 3)), wrong);
+    assert_eq!(call(PORT, "POST", "/login", None, user("password-1", 2)).0, 200);
+
+    // a /my route needs the access token, and nothing else passes for one
+    assert_eq!(refused(PORT, "GET", "/my/profile", None, Value::Null), (401, "token missing".to_string()));
+    assert_eq!(refused(PORT, "GET", "/my/profile", Some(&refresh), Value::Null), (401, "token invalid".to_string()));
+    assert_eq!(refused(PORT, "GET", "/my/profile", Some("not-a-token"), Value::Null), (401, "token invalid".to_string()));
+    let (code, profile) = call(PORT, "GET", "/my/profile", Some(&access), Value::Null);
+    assert_eq!((code, &profile["message"]["username"], &profile["message"]["role"]), (200, &json!(username), &json!(2)));
+    assert!(profile["message"].get("password").is_none(), "{profile}");
+
+    // the user changes only their own name, email and mobile
+    let (code, profile) = call(PORT, "PUT", "/my/profile-update", Some(&access), json!({"name": "Test User", "email": "test@example.com"}));
+    assert_eq!((code, &profile["message"]["name"], &profile["message"]["email"], &profile["message"]["mobile"]), (200, &json!("Test User"), &json!("test@example.com"), &Value::Null));
+    assert_eq!(call(PORT, "PUT", "/my/profile-update", Some(&access), json!({"email": null})).1["message"]["email"], Value::Null);
+    assert_eq!(refused(PORT, "PUT", "/my/profile-update", Some(&access), json!({})), (400, "send at least one of name, email, mobile".to_string()));
+    assert_eq!(refused(PORT, "PUT", "/my/profile-update", Some(&access), json!({"role": 1})), (400, "'role' is not accepted".to_string()));
+
+    // refresh: the refresh token, never the access token, for a new pair
+    assert_eq!(refused(PORT, "POST", "/my/token-refresh", Some(&access), Value::Null), (401, "token invalid".to_string()));
+    let (code, renewed) = call(PORT, "POST", "/my/token-refresh", Some(&refresh), Value::Null);
+    assert_eq!(code, 200, "{renewed}");
+    assert_eq!(call(PORT, "GET", "/my/profile", renewed["message"]["access_token"].as_str(), Value::Null).0, 200);
+
+    // the password: the current one is needed; afterwards the old one no longer logs in
+    assert_eq!(refused(PORT, "PUT", "/my/password-update", Some(&access), json!({"password_current": "password-9", "password": "password-2"})), (401, "current password is wrong".to_string()));
+    let (code, pair) = call(PORT, "PUT", "/my/password-update", Some(&access), json!({"password_current": "password-1", "password": "password-2"}));
+    assert_eq!(code, 200, "{pair}");
+    assert_eq!(refused(PORT, "POST", "/login", None, user("password-1", 2)), wrong);
+    assert_eq!(call(PORT, "POST", "/login", None, user("password-2", 2)).0, 200);
+    // a refresh token made before a password change is refused (the change is moved ahead of the clock tolerance)
+    sql(&format!("UPDATE users SET password_changed_at = now() + interval '1 minute' WHERE username = '{username}'"));
+    assert_eq!(refused(PORT, "POST", "/my/token-refresh", Some(&refresh), Value::Null), (401, "password changed: log in again".to_string()));
+
+    // a deactivated user: no login, no refresh, and stopped at once where the route reads the row
+    sql(&format!("UPDATE users SET deactivated_at = now(), password_changed_at = NULL WHERE username = '{username}'"));
+    let deactivated = (403, "account deactivated".to_string());
+    assert_eq!(refused(PORT, "POST", "/login", None, user("password-2", 2)), deactivated);
+    assert_eq!(refused(PORT, "POST", "/my/token-refresh", Some(&refresh), Value::Null), deactivated);
+    assert_eq!(refused(PORT, "PUT", "/my/profile-update", Some(&access), json!({"name": "x"})), deactivated);
+    assert_eq!(call(PORT, "GET", "/my/profile", Some(&access), Value::Null).0, 200);
+
+    // the test's user is removed by hand: the schema's guard refuses deleting a user
+    sql(&format!("BEGIN; ALTER TABLE users DISABLE TRIGGER electron_delete_disabled; DELETE FROM users WHERE username = '{username}'; ALTER TABLE users ENABLE TRIGGER electron_delete_disabled; COMMIT"));
 }

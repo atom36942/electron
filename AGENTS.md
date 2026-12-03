@@ -19,18 +19,17 @@ A minimal Postgres-first server in Rust: Postgres and one server, nothing else. 
 ## Settings
 The single source of truth is `src/config.rs`: the `Config` struct holds exactly the settings needed to start the project, each field named as its `.env` key, and nothing else. Anything derived from them (the loaded schema, its shape) is internal and lives in the code that uses it. `src/load.rs` reads and checks them; a test fails when a key is not a field of `Config`. The code reads a setting only as `config.<key>` (`config.config_is_read_only`).
 
-This project has 6 settings, all mandatory, all in `.env`:
+This project has 5 settings, all mandatory, all in `.env`:
 | Key | Value |
 |---|---|
 | `config_postgres_url` | The one Postgres database |
 | `config_token_secret_key` | Signs the login tokens; 32+ characters |
 | `config_root_user_password` | Password of the root user; 8+ characters |
 | `config_is_read_only` | `false`: the main database. `true`: a read replica |
-| `config_postgres_schema_path` | Path of the JSON file that lists the tables (`schema.json`) |
-| `config_api_path` | Path of the JSON file with one entry per route (`api.json`) |
+| `config_signup_role` | The roles anyone may sign up as: `2`, or `2,3`; `none`: no signup. Never role 1 |
 
 - `.env`: one `key=value` per line, no quotes. A missing, empty, repeated or unknown key stops startup. There is no `.env.example`; this table and `src/config.rs` are the list.
-- A value that fits on one line is written in `.env`; a value with structure is a JSON file at the top level and `.env` holds its path (`config_<what>_path`).
+- A value that fits on one line is written in `.env`. A value with structure is a JSON file beside it, with a fixed name: `schema.json` (the tables) and `api.json` (one entry per route), read from the folder Electron is started from (`SCHEMA_FILE`, `API_FILE`). How a project extends them is decided once Electron is complete.
 - A key is added only when a deployer must consciously choose it, and in `src/config.rs`, `src/load.rs` and this table together. Everything else is a standard in `src/constant.rs`, which nothing outside overrides except `PORT` (the host sets it).
 - Source: `.env` in the folder Electron is started from; only when that file does not exist, the process environment (how a host passes settings). Never both.
 - `config_is_read_only=true` is one fact every writing part asks: the schema is only checked, never applied, and every connection is opened read-only, so Postgres refuses any write. `false` on a read-only database stops startup.
@@ -67,30 +66,59 @@ One entry per route, keyed `"METHOD /path"` exactly as `router.rs` lists it. Eve
 |---|---|---|
 | `id` | A unique number, 1 or more | The route's id |
 | `is_active` | `true` / `false` | `false`: the route answers 404 |
+| `is_token` | `true` / `false` | `true`: the request needs an access token (`Authorization: Bearer ...`), else 401 |
+| `role` | `null` or a list (`[2, 3]`) | The roles that may call it, else 403 `role not allowed` |
+| `is_permission` | `true` / `false` | `true`: the route's `id` must be in the user's `permissions`, else 403 `permission missing` |
+| `user_check_mode` | `null`, `"token"`, `"postgres"` | Where role and permissions come from. `token`: the token, no read; a change or a deactivation reaches the user at their next token. `postgres`: the `users` row, read on every request; applies at once (403 `account deactivated`) |
 | `rate_limit` | `null` or `{"limit", "window_sec"}` | Calls one address may make per window; over it 429 with `Retry-After` |
 
 - The closed loop, checked at startup (`src/load.rs`): every route has an entry and every entry has a route; ids are unique. A test fails when the repo's `api.json` and the routes differ.
-- One middleware (`middleware::check`) runs before every route, in this order: 1 the entry (`HEAD` uses the `GET` entry), 2 the rate limit, 3 the route. Nothing else decides whether a request may proceed. A path or method no route has never reaches it.
+- One middleware (`middleware::check`) runs before every route, in this order: 1 the entry (`HEAD` uses the `GET` entry), 2 the rate limit, 3 the token, the user, the role, the permission, 4 the route. A route behind a token finds the caller as `Extension<User>` (`id`, `role`, `permissions`). The root user (id 1) passes the role and permission checks. Nothing else decides whether a request may proceed. A path or method no route has never reaches it.
 - State is in memory, one process: rate limit windows start at a caller's first call; ended ones are removed on a timer.
-- A key is added to `Entry` and to every entry of `api.json` in the step that builds its feature. Decided and still to come: `is_token`, `role` (`null` or a list), `is_permission`, `user_check_mode` (`null`, `token`, `memory`, `postgres`) with login; `cache` (`ttl_sec`, `is_per_user`) with the cache; `is_log` with the log.
+- The token keys must agree, checked at startup: `is_token: false` needs `role` and `user_check_mode` `null` and `is_permission: false`; `is_token: true` needs a `user_check_mode`; `is_permission: true` needs `postgres`; `role` is never `[]`.
+- A key is added to `Entry` and to every entry of `api.json` in the step that builds its feature. Decided and still to come: `cache` (`ttl_sec`, `is_per_user`, kept in memory only) with the cache; `is_log` with the log. `user_check_mode` stays at two values: there is no memory copy of the users.
 
 ## Startup (`src/main.rs`, only startup, in this order)
-1. Read and check the settings and the files they point to (`src/load.rs`, `src/schema.rs`), and that `api.json` matches the routes.
+1. Read and check the settings, `schema.json` and `api.json` (`src/load.rs`, `src/schema.rs`), and that `api.json` matches the routes.
 2. Open the Postgres pool and run one query (`src/postgres.rs`); stop if it does not answer.
 3. Apply the schema (`src/migrate.rs`); read-only: only check it against the database.
 4. Set the root user (`src/users.rs`), when `is_root_user_set` and not read-only.
 5. Serve.
 
 ## Routes (`src/router.rs`)
-Every route is listed there once (`.add(Method::GET, "/health", health)`), with its function below the list, in sections in this order: index, page, pgweb. The same list gives the server its routes and `api.json` its keys. A route function is thin: it reads the request, calls one function of the subject's file and returns its answer. The logic lives in the subject's file (`postgres.rs`, `pgweb.rs`), which knows nothing about routes.
+Every route is listed there once with what it takes (`.add(Method::GET, "/page/{name}", page, PAGE)`; `NONE` when it takes nothing), with its function below the list, in sections in this order: index, page, pgweb, my. What a route takes (`src/input.rs`, `Input`: path names, JSON body fields) is written once, there: the route reads its body through it (`LOGIN.read(&body)?`: a key not declared, a required key missing or a value of the wrong kind is 400, all named), and the API list is made from it. A test fails when a path's `{name}` is not declared. The same list gives the server its routes and `api.json` its keys. A route function is thin: it reads the request, calls one function of the subject's file and returns its answer. The logic lives in the subject's file (`postgres.rs`, `pgweb.rs`), which knows nothing about routes.
 | Route | Answer |
 |---|---|
 | `GET /` | The server is running; touches nothing else. |
 | `GET /health` | Postgres answers: 200, else 503. |
-| `GET /page/{name}` | A page packed inside the program: `pgweb`. |
+| `GET /openapi.json` | The API list (see API page). |
+| `POST /signup` | A new user (see Users). |
+| `POST /login` | A token pair. |
+| `GET /page/{name}` | A page packed inside the program: `pgweb`, `api`. |
 | `POST /pgweb` | One PgWeb action, named in the body (see PgWeb). |
+| `POST /my/token-refresh` | A new token pair for the refresh token. |
+| `GET /my/profile` | The user's own row. |
+| `PUT /my/profile-update` | The user's own `name`, `email`, `mobile`. |
+| `PUT /my/password-update` | The user's own password. |
 
 Every answer has one shape (`src/response.rs`): `{"status": 1, "message": ...}` when it worked, `{"status": 0, "message": ...}` when it did not, with the HTTP code saying why. An unknown path is 404 `route not found`; a wrong method is 405 `method not allowed`. A route returns `Answer`: `Ok(ok(...))` or `Err(Failure(code, message))`.
+
+## Users (`src/users.rs`, `src/token.rs`)
+Username and password only. The names are fixed: `/signup` and `/login` before login; after it everything is under `/my` (the logged-in user, proven by one of their tokens), `/public`, `/private`.
+- A user is one `username` per `role`, so signup and login both send `username`, `password`, `role`. A password is 8 to 200 characters, stored as an Argon2 hash made off the request threads.
+- `/signup` creates a user only of a role in `config_signup_role` (403 otherwise; `none`: never) and answers like login. A rule of `schema.json` that refuses the row answers 400 `check failed: <its name>`; a taken username 409.
+- `/login` answers 401 `wrong username or password` for an unknown user and a wrong password alike, after the same work; a deactivated user 403 `account deactivated`.
+- Tokens (JWT, HS256, signed with `config_token_secret_key`, nothing stored): a pair `{access_token, refresh_token, access_token_expires_at, refresh_token_expires_at}`, valid `ACCESS_TOKEN_EXPIRE_SEC` (7 days) and `REFRESH_TOKEN_EXPIRE_SEC` (30 days). Both carry `id`, `type`, `role`, `permissions`, `iat`, `exp`.
+- `/my/token-refresh` takes the refresh token in `Authorization` (its entry has `is_token: false`: the route checks that token itself), reads the user again, and refuses a deactivated user and a token made before the last password change (`password_changed_at`). Login, signup and refresh write `last_active_at`.
+- `/my/profile` answers every column but `password`. `/my/profile-update`: a key left out is unchanged, `null` clears it. `/my/password-update` needs the current password and answers a new pair; the root user is refused (its password is `config_root_user_password`).
+
+## API page (`src/openapi.rs`, `src/api.html`)
+The list of every route and a runner for them, at `/page/api`.
+- `GET /openapi.json` is the list, in the OpenAPI format so other tools can read it too: each route with its inputs (from `router.rs`) and its `api.json` entry as `x-` keys (`x-id`, `x-active`, `x-auth-required`, `x-roles-allowed`, `x-permission`, `x-user-check-mode`, `x-rate-limit`). It is made once at startup. A key added to `api.json` is added there and to the page's `routeAccess`.
+- `src/api.html` is Atom's `static/api.html` adapted, and from now on Electron's own file: Electron's route names, no WebSocket runner, the version from the list. Kept: the catalog and its search, the runner (path, query, header, JSON, form, raw body), the response viewer (JSON tree and table), cURL view and paste, split layout, theme and density.
+- Login is the page's own flow, as in Atom: Log in opens the runner of `POST /login`, a run that answers a token pair (`/login`, `/signup`) logs the page in, and the account menu has My profile, Sync, Settings and Logout. The token is renewed with `/my/token-refresh` before it ends. The Log in button shows only when the list has `POST /login`.
+- My profile shows the user from `GET /my/profile` (Account: id, created, role, permissions with each route's name; Login: username, password; Profile: `name`, `email`, `mobile`, the columns `PROFILE` lists). Edit profile saves through `/my/profile-update`; Update password asks the current password and saves through `/my/password-update`, keeping the new token pair. A column added to `users` for the profile is added to `PROFILE` and to `users::profile_update`.
+- A page and the list are kept answers (`response::Kept`): made once, sent with a mark (`ETag`), and a browser that already holds one gets `304` and no body.
 
 ## PgWeb (`src/pgweb.rs`, `src/pgweb/`)
 A database tool beside Electron, separate from Electron's own database: it connects to any Postgres URL typed in its page. It is the one part with its own folder.
@@ -118,4 +146,4 @@ A database tool beside Electron, separate from Electron's own database: it conne
 - Never print `.env` values (key names only). Commit and push only when asked.
 
 ## Not yet
-TLS to Postgres (the pool is `NoTls`, for Electron's database and for PgWeb's); the rate limit counts by the connecting address, so behind a proxy every caller shares one count; a panic inside a route closes the connection without an answer; no foreign keys (`parent_id`, `created_by_id` are plain numbers). Left out of `schema.json` until its feature is built: labels for codes (Atom's `int_mapping`), generated columns (with search), log buffer and retention (with the API log), more datatypes.
+TLS to Postgres (the pool is `NoTls`, for Electron's database and for PgWeb's); the rate limit counts by the connecting address, so behind a proxy every caller shares one count, and it is not yet counted per user on token routes; a panic inside a route closes the connection without an answer; no foreign keys (`parent_id`, `created_by_id` are plain numbers). Left out of `schema.json` until its feature is built: labels for codes (Atom's `int_mapping`), generated columns (with search), log buffer and retention (with the API log), more datatypes.

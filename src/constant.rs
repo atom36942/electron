@@ -9,6 +9,9 @@ pub const RESPONSE_STATUS_FAILURE: u8 = 0;
 // env
 pub const ENV_FILE: &str = ".env";
 pub const ENV_KEY_PREFIX: &str = "config_";
+// The two files beside `.env`, in the folder Electron is started from.
+pub const SCHEMA_FILE: &str = "schema.json";
+pub const API_FILE: &str = "api.json";
 pub const TOKEN_SECRET_KEY_LENGTH_MIN: usize = 32;
 pub const ROOT_USER_PASSWORD_LENGTH_MIN: usize = 8;
 
@@ -33,6 +36,15 @@ pub const POSTGRES_COLUMN_FORBIDDEN: [&str; 2] = ["deleted_at", "deleted_by_id"]
 pub const ROOT_USER_ID: i64 = 1;
 pub const ROOT_USER_USERNAME: &str = "admin";
 pub const ROOT_USER_ROLE: i16 = 1;
+pub const PASSWORD_LENGTH_MIN: usize = 8;
+pub const PASSWORD_LENGTH_MAX: usize = 200;
+pub const SIGNUP_ROLE_NONE: &str = "none";
+
+// token
+pub const ACCESS_TOKEN_EXPIRE_SEC: u64 = 7 * 24 * 3600;
+pub const REFRESH_TOKEN_EXPIRE_SEC: u64 = 30 * 24 * 3600;
+// a refresh token made up to this long before a password change still works: the two clocks differ
+pub const TOKEN_CLOCK_TOLERANCE_SEC: u64 = 5;
 
 // api
 pub const API_METHOD: [&str; 5] = ["GET", "POST", "PUT", "PATCH", "DELETE"];

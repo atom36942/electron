@@ -1,0 +1,86 @@
+// The API list: every route with its `api.json` entry and its inputs, in the OpenAPI format, and
+// the page that shows it and runs a route. Made once at startup; nothing here reads a request.
+
+use serde_json::{json, Map, Value};
+
+use crate::input::{Input, Kind};
+use crate::middleware::Api;
+
+pub const PAGE_NAME: &str = "api";
+pub const PAGE: &str = include_str!("api.html");
+
+// A route as `router.rs` lists it: its key ("GET /health") and what it takes.
+pub struct Route {
+    pub key: String,
+    pub input: Input,
+}
+
+fn kind(kind: Kind) -> &'static str {
+    match kind {
+        Kind::Text => "string",
+        Kind::Int => "integer",
+    }
+}
+
+// Each entry's own keys are given as `x-` keys, which is how OpenAPI carries what it has no word for.
+pub fn document(routes: &[Route], api: &Api) -> Vec<u8> {
+    let mut paths: Map<String, Value> = Map::new();
+    for route in routes {
+        let (method, path) = route.key.split_once(' ').expect("a route key is a method, a space and a path");
+        let entry = &api[&route.key];
+        let mut operation = json!({
+            "x-id": entry.id,
+            "x-active": entry.is_active,
+            "x-auth-required": entry.is_token,
+            "x-roles-allowed": entry.role.as_ref().map(|roles| json!({"roles": roles})),
+            "x-permission": entry.is_permission.then_some(entry.id),
+            "x-user-check-mode": entry.user_check_mode,
+            "x-rate-limit": entry.rate_limit.map(|rate_limit| json!({"limit": rate_limit.limit, "window_sec": rate_limit.window_sec})),
+            // a route that reads a token: the page gives it an Authorization row
+            "security": if entry.is_token || route.input.is_bearer { json!([{"bearer": []}]) } else { json!([]) },
+            "parameters": route.input.path.iter().map(|field| json!({"name": field.name, "in": "path", "required": true, "description": field.description, "schema": {"type": kind(field.kind)}})).collect::<Vec<_>>(),
+            "responses": {"200": {"description": "ok"}},
+        });
+        if let Some(body) = &route.input.body {
+            let properties: Map<String, Value> = body.field.iter().map(|field| (field.name.to_string(), json!({"type": kind(field.kind), "description": field.description}))).collect();
+            let required: Vec<&str> = body.field.iter().filter(|field| field.is_required).map(|field| field.name).collect();
+            operation["requestBody"] = json!({"required": true, "content": {"application/json": {"schema": {"type": "object", "properties": properties, "required": required, "additionalProperties": body.is_open}}}});
+        }
+        paths.entry(path).or_insert_with(|| json!({}))[method.to_lowercase()] = operation;
+    }
+    let document = json!({"openapi": "3.1.0", "info": {"title": "Electron", "version": env!("CARGO_PKG_VERSION")}, "paths": paths});
+    serde_json::to_vec(&document).expect("a JSON value is written as JSON")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::input::{Body, Field, NONE};
+
+    #[test]
+    fn a_route_is_listed_with_its_entry_and_its_inputs() {
+        const TAKES: Input = Input {
+            path: &[Field { name: "name", kind: Kind::Text, is_required: true, description: "which one" }],
+            body: Some(Body { field: &[Field { name: "action", kind: Kind::Text, is_required: true, description: "what to do" }, Field { name: "note", kind: Kind::Text, is_required: false, description: "" }], is_open: true }),
+            is_bearer: false,
+        };
+        let routes = [Route { key: "GET /a".to_string(), input: NONE }, Route { key: "POST /a/{name}".to_string(), input: TAKES }];
+        let api: Api = serde_json::from_str(r#"{"GET /a": {"id": 1, "is_active": true, "is_token": false, "role": null, "is_permission": false, "user_check_mode": null, "rate_limit": null}, "POST /a/{name}": {"id": 2, "is_active": false, "is_token": true, "role": [1, 2], "is_permission": true, "user_check_mode": "postgres", "rate_limit": {"limit": 5, "window_sec": 60}}}"#).unwrap();
+        let document: Value = serde_json::from_slice(&document(&routes, &api)).unwrap();
+        assert_eq!(document["info"]["title"], "Electron");
+        assert_eq!(document["paths"]["/a"]["get"]["x-id"], 1);
+        assert_eq!(document["paths"]["/a"]["get"]["x-rate-limit"], Value::Null);
+        assert!(document["paths"]["/a"]["get"].get("requestBody").is_none());
+        let operation = &document["paths"]["/a/{name}"]["post"];
+        assert_eq!(operation["x-active"], false);
+        assert_eq!((&operation["x-auth-required"], &operation["x-roles-allowed"], &operation["x-permission"], &operation["x-user-check-mode"]), (&json!(true), &json!({"roles": [1, 2]}), &json!(2), &json!("postgres")));
+        assert_eq!(operation["security"], json!([{"bearer": []}]));
+        assert_eq!(document["paths"]["/a"]["get"]["security"], json!([]));
+        assert_eq!(operation["x-rate-limit"], json!({"limit": 5, "window_sec": 60}));
+        assert_eq!(operation["parameters"], json!([{"name": "name", "in": "path", "required": true, "description": "which one", "schema": {"type": "string"}}]));
+        let schema = &operation["requestBody"]["content"]["application/json"]["schema"];
+        assert_eq!(schema["required"], json!(["action"]));
+        assert_eq!(schema["properties"]["note"]["type"], "string");
+        assert_eq!(schema["additionalProperties"], true);
+    }
+}

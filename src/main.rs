@@ -1,13 +1,16 @@
 mod config;
 mod constant;
+mod input;
 mod load;
 mod middleware;
 mod migrate;
+mod openapi;
 mod pgweb;
 mod postgres;
 mod response;
 mod router;
 mod schema;
+mod token;
 mod users;
 
 use std::net::SocketAddr;
@@ -21,6 +24,9 @@ pub struct AppState {
     pub pool: Pool,
     pub pgweb: pgweb::Pgweb,
     pub api: middleware::Api,
+    pub signup_role: Vec<i16>,
+    pub openapi: response::Kept,
+    pub page: [(&'static str, response::Kept); 2],
     pub rate_limit_counters: middleware::RateLimitCounters,
 }
 
@@ -29,7 +35,7 @@ pub type App = Arc<AppState>;
 #[tokio::main]
 async fn main() {
     // 1. the settings
-    let load::Loaded { config, source, postgres_schema, api } = match load::read(&router::keys()) {
+    let load::Loaded { config, source, postgres_schema, api, signup_role } = match load::read(&router::keys()) {
         Ok(loaded) => loaded,
         Err(errors) => stop(&errors),
     };
@@ -38,8 +44,9 @@ async fn main() {
         load::Source::Environment => println!("electron: settings read from the environment (no {} file)", constant::ENV_FILE),
     }
     println!("electron: config_is_read_only={}", config.config_is_read_only);
-    println!("electron: config_postgres_schema_path={} (tables: {})", config.config_postgres_schema_path, postgres_schema.table.len());
-    println!("electron: config_api_path={} (routes: {})", config.config_api_path, api.len());
+    println!("electron: {} read (tables: {})", constant::SCHEMA_FILE, postgres_schema.table.len());
+    println!("electron: {} read (routes: {})", constant::API_FILE, api.len());
+    println!("electron: config_signup_role={}", config.config_signup_role);
 
     // 2. postgres
     let pool = match postgres::pool_create(&config.config_postgres_url, config.config_is_read_only, constant::POSTGRES_POOL_SIZE_MAX) {
@@ -74,7 +81,10 @@ async fn main() {
 
     // 5. serve
     let port = port_read();
-    let app: App = Arc::new(AppState { config, pool, pgweb: pgweb::Pgweb::new(), api, rate_limit_counters: middleware::RateLimitCounters::new() });
+    const HTML: &str = "text/html; charset=utf-8";
+    let openapi = response::Kept::new(openapi::document(&router::list(), &api), "application/json");
+    let page = [(pgweb::PAGE_NAME, response::Kept::new(pgweb::PAGE, HTML)), (openapi::PAGE_NAME, response::Kept::new(openapi::PAGE, HTML))];
+    let app: App = Arc::new(AppState { config, pool, pgweb: pgweb::Pgweb::new(), api, signup_role, openapi, page, rate_limit_counters: middleware::RateLimitCounters::new() });
     middleware::rate_limit_cleanup_start(app.clone());
     let router = router::create(app);
     let listener = match tokio::net::TcpListener::bind(("0.0.0.0", port)).await {
