@@ -41,10 +41,10 @@ fn routes() -> Routes {
         .add(Method::GET, "/admin/user-read", admin_user_read, READ)
         .add(Method::POST, "/admin/user-create", admin_user_create, ADMIN_USER_CREATE)
         .add(Method::PUT, "/admin/user-update", admin_user_update, admin_user_update_input())
-        .add(Method::PUT, "/admin/password-update", admin_password_update, ADMIN_PASSWORD_UPDATE)
-        .add(Method::PUT, "/admin/access-update", admin_access_update, ADMIN_ACCESS_UPDATE)
-        .add(Method::PUT, "/admin/account-deactivate", admin_account_deactivate, ADMIN_ACCOUNT_DEACTIVATE)
-        .add(Method::PUT, "/admin/account-activate", admin_account_activate, ADMIN_ACCOUNT_ACTIVATE)
+        .add(Method::PUT, "/admin/user-password-update", admin_user_password_update, ADMIN_USER_PASSWORD_UPDATE)
+        .add(Method::PUT, "/admin/user-access-update", admin_user_access_update, ADMIN_USER_ACCESS_UPDATE)
+        .add(Method::PUT, "/admin/user-deactivate", admin_user_deactivate, ADMIN_USER_DEACTIVATE)
+        .add(Method::PUT, "/admin/user-activate", admin_user_activate, ADMIN_USER_ACTIVATE)
 }
 
 // What the routes take; a route that takes nothing has `NONE`.
@@ -94,15 +94,15 @@ fn admin_user_fields(schema: &crate::schema::Schema) -> Vec<Field> {
 fn admin_user_update_input() -> Input {
     body(ADMIN_USER_FIELD.get().copied().unwrap_or(&[USER_ID]))
 }
-const ADMIN_PASSWORD_UPDATE: Input = body(&[USER_ID, text("password", true)]);
+const ADMIN_USER_PASSWORD_UPDATE: Input = body(&[USER_ID, text("password", true)]);
 // what a route that reads rows takes in its query string (`read.rs`)
 const READ: Input = Input { path: &[], query: &[text("column", false), text("filter", false), text("order", false), Field { name: "limit", kind: Kind::Int, is_required: false }, text("after", false), text("relation", false)], body: None, is_bearer: false };
 const ADMIN_USER_CREATE: Input = body(&[USERNAME, text("password", true), ROLE]);
 // what a user may do: either or both, each as it should be from now on
-const ADMIN_ACCESS_UPDATE: Input = body(&[USER_ID, Field { name: "role", kind: Kind::Int, is_required: false }, Field { name: "permissions", kind: Kind::List, is_required: false }]);
+const ADMIN_USER_ACCESS_UPDATE: Input = body(&[USER_ID, Field { name: "role", kind: Kind::Int, is_required: false }, Field { name: "permissions", kind: Kind::List, is_required: false }]);
 const MY_ACCOUNT_DEACTIVATE: Input = body(&[text("reason", true)]);
-const ADMIN_ACCOUNT_DEACTIVATE: Input = body(&[USER_ID, text("reason", true)]);
-const ADMIN_ACCOUNT_ACTIVATE: Input = body(&[USER_ID]);
+const ADMIN_USER_DEACTIVATE: Input = body(&[USER_ID, text("reason", true)]);
+const ADMIN_USER_ACTIVATE: Input = body(&[USER_ID]);
 const MY_PASSWORD_UPDATE: Input = body(&[text("password", true)]);
 
 // Every route with what it takes, in the order listed.
@@ -241,8 +241,8 @@ async fn admin_user_update(State(app): State<App>, Extension(user): Extension<Us
 }
 
 // Another user's password. They log in again: their refresh tokens made before stop working.
-async fn admin_password_update(State(app): State<App>, Extension(user): Extension<User>, body: String) -> Answer {
-    let input = ADMIN_PASSWORD_UPDATE.read(&body)?;
+async fn admin_user_password_update(State(app): State<App>, Extension(user): Extension<User>, body: String) -> Answer {
+    let input = ADMIN_USER_PASSWORD_UPDATE.read(&body)?;
     users::password_update(&app, input.int("id"), Changer::Admin(user.id), input.text("password")).await?;
     Ok(ok("password updated"))
 }
@@ -262,8 +262,8 @@ async fn admin_user_create(State(app): State<App>, Extension(user): Extension<Us
 
 // What another user may do: their role, their permissions (the ids of the routes they may call
 // where a route asks for one). Answers their row as it is now.
-async fn admin_access_update(State(app): State<App>, Extension(user): Extension<User>, body: String) -> Answer {
-    let input = ADMIN_ACCESS_UPDATE.read(&body)?;
+async fn admin_user_access_update(State(app): State<App>, Extension(user): Extension<User>, body: String) -> Answer {
+    let input = ADMIN_USER_ACCESS_UPDATE.read(&body)?;
     let id = input.int("id");
     let given = input.object("id");
     if let Some(permissions) = given.get("permissions") {
@@ -293,15 +293,15 @@ fn permissions_check(permissions: &serde_json::Value, known: &[i32]) -> Result<(
 }
 
 // Another user's account, switched off, with the reason.
-async fn admin_account_deactivate(State(app): State<App>, Extension(user): Extension<User>, body: String) -> Answer {
-    let input = ADMIN_ACCOUNT_DEACTIVATE.read(&body)?;
+async fn admin_user_deactivate(State(app): State<App>, Extension(user): Extension<User>, body: String) -> Answer {
+    let input = ADMIN_USER_DEACTIVATE.read(&body)?;
     users::deactivate(&app, input.int("id"), Changer::Admin(user.id), input.text("reason")).await?;
     Ok(ok("deactivated"))
 }
 
 // A deactivated account, switched on again.
-async fn admin_account_activate(State(app): State<App>, Extension(user): Extension<User>, body: String) -> Answer {
-    let input = ADMIN_ACCOUNT_ACTIVATE.read(&body)?;
+async fn admin_user_activate(State(app): State<App>, Extension(user): Extension<User>, body: String) -> Answer {
+    let input = ADMIN_USER_ACTIVATE.read(&body)?;
     users::activate(&app, input.int("id"), user.id).await?;
     Ok(ok("activated"))
 }
