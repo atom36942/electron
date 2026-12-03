@@ -34,11 +34,11 @@ fn routes() -> Routes {
         .add(Method::POST, "/pgweb", pgweb_action, PGWEB)
         // my: the logged-in user; every route here needs the access token
         .add(Method::GET, "/my/profile", my_profile, NONE)
-        .add(Method::PUT, "/my/profile-update", my_profile_update, MY_PROFILE_UPDATE)
+        .add(Method::PUT, "/my/user-update", my_user_update, MY_USER_UPDATE)
         .add(Method::PUT, "/my/password-update", my_password_update, MY_PASSWORD_UPDATE)
         // admin: another user's row, named by `id` in the body; who may call is in api.json
-        .add(Method::PUT, "/admin/user-profile-update", admin_user_profile_update, admin_user_profile_update_input())
-        .add(Method::PUT, "/admin/user-password-update", admin_user_password_update, ADMIN_USER_PASSWORD_UPDATE)
+        .add(Method::PUT, "/admin/user-update", admin_user_update, admin_user_update_input())
+        .add(Method::PUT, "/admin/password-update", admin_password_update, ADMIN_PASSWORD_UPDATE)
 }
 
 // What the routes take; a route that takes nothing has `NONE`.
@@ -56,7 +56,7 @@ const TOKEN_REFRESH: Input = Input { path: &[], body: None, is_bearer: true };
 const PAGE: Input = Input { path: &[text("name", true)], body: None, is_bearer: false };
 const PGWEB: Input = Input { path: &[], body: Some(Body { field: &[text("action", true)], is_open: true }), is_bearer: false };
 // one text field, not required, for each column of `USERS_PROFILE_COLUMN`
-const MY_PROFILE_FIELD: [Field; USERS_PROFILE_COLUMN.len()] = {
+const MY_USER_FIELD: [Field; USERS_PROFILE_COLUMN.len()] = {
     let mut fields = [text("", false); USERS_PROFILE_COLUMN.len()];
     let mut position = 0;
     while position < fields.len() {
@@ -65,7 +65,7 @@ const MY_PROFILE_FIELD: [Field; USERS_PROFILE_COLUMN.len()] = {
     }
     fields
 };
-const MY_PROFILE_UPDATE: Input = body(&MY_PROFILE_FIELD);
+const MY_USER_UPDATE: Input = body(&MY_USER_FIELD);
 const USER_ID: Field = Field { name: "id", kind: Kind::Int, is_required: true };
 // The user's id, then every column of `users` in `schema.json` that is not blocked, each of its
 // own kind: known only once the schema is read, so set at startup and not written here.
@@ -85,10 +85,10 @@ fn admin_user_fields(schema: &crate::schema::Schema) -> Vec<Field> {
     fields
 }
 
-fn admin_user_profile_update_input() -> Input {
+fn admin_user_update_input() -> Input {
     body(ADMIN_USER_FIELD.get().copied().unwrap_or(&[USER_ID]))
 }
-const ADMIN_USER_PASSWORD_UPDATE: Input = body(&[USER_ID, text("password", true)]);
+const ADMIN_PASSWORD_UPDATE: Input = body(&[USER_ID, text("password", true)]);
 const MY_PASSWORD_UPDATE: Input = body(&[text("password", true)]);
 
 // Every route with what it takes, in the order listed.
@@ -195,8 +195,8 @@ async fn my_profile(State(app): State<App>, Extension(user): Extension<User>) ->
 }
 
 // The user's own profile columns; answers the row as it is now.
-async fn my_profile_update(State(app): State<App>, Extension(user): Extension<User>, body: String) -> Answer {
-    let input = MY_PROFILE_UPDATE.read(&body)?;
+async fn my_user_update(State(app): State<App>, Extension(user): Extension<User>, body: String) -> Answer {
+    let input = MY_USER_UPDATE.read(&body)?;
     Ok(ok_raw(users::update(&app, user.id, Changer::Owner, &input.object("")).await?))
 }
 
@@ -209,15 +209,15 @@ async fn my_password_update(State(app): State<App>, Extension(user): Extension<U
 // admin
 
 // Another user's columns, every one that is not blocked; answers their row as it is now.
-async fn admin_user_profile_update(State(app): State<App>, Extension(user): Extension<User>, body: String) -> Answer {
-    let input = admin_user_profile_update_input().read(&body)?;
+async fn admin_user_update(State(app): State<App>, Extension(user): Extension<User>, body: String) -> Answer {
+    let input = admin_user_update_input().read(&body)?;
     let id = input.int("id");
     Ok(ok_raw(users::update(&app, id, Changer::Admin(user.id), &input.object("id")).await?))
 }
 
 // Another user's password. They log in again: their refresh tokens made before stop working.
-async fn admin_user_password_update(State(app): State<App>, Extension(user): Extension<User>, body: String) -> Answer {
-    let input = ADMIN_USER_PASSWORD_UPDATE.read(&body)?;
+async fn admin_password_update(State(app): State<App>, Extension(user): Extension<User>, body: String) -> Answer {
+    let input = ADMIN_PASSWORD_UPDATE.read(&body)?;
     users::password_update(&app, input.int("id"), Changer::Admin(user.id), input.text("password")).await?;
     Ok(ok("password updated"))
 }

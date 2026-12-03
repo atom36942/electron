@@ -227,7 +227,7 @@ async fn not_written(client: &deadpool_postgres::Object, id: i64, changer: Chang
     }
 }
 
-// `PUT /my/profile-update` and `PUT /admin/user-profile-update`: the columns the body gave, each
+// `PUT /my/user-update` and `PUT /admin/user-update`: the columns the body gave, each
 // with its new value, or null to clear it. Which columns a body may hold is the route's
 // declaration: the owner an allow list (`USERS_PROFILE_COLUMN`), an admin every column of `users`
 // but a block list (`USERS_ADMIN_BLOCKED_COLUMN`). Postgres turns each JSON value into its
@@ -264,7 +264,7 @@ pub async fn update(app: &AppState, id: i64, changer: Changer, given: &serde_jso
     }
 }
 
-// `PUT /my/password-update` and `PUT /admin/user-password-update`: a new password for the user.
+// `PUT /my/password-update` and `PUT /admin/password-update`: a new password for the user.
 // Every refresh token made before stops working; the owner gets a new pair from this.
 pub async fn password_update(app: &AppState, id: i64, changer: Changer, password: &str) -> Result<Pair, Failure> {
     if id == ROOT_USER_ID {

@@ -723,11 +723,11 @@ fn a_user_signs_up_logs_in_and_owns_their_row() {
     assert_eq!(sql(&format!("SELECT (last_active_at IS NOT NULL)::text FROM users WHERE username = '{username}'")), ["true"]);
 
     // the user changes only their own name, email and mobile
-    let (code, profile) = call(PORT, "PUT", "/my/profile-update", Some(&access), json!({"name": "Test User", "email": "test@example.com"}));
+    let (code, profile) = call(PORT, "PUT", "/my/user-update", Some(&access), json!({"name": "Test User", "email": "test@example.com"}));
     assert_eq!((code, &profile["message"]["name"], &profile["message"]["email"], &profile["message"]["mobile"]), (200, &json!("Test User"), &json!("test@example.com"), &Value::Null));
-    assert_eq!(call(PORT, "PUT", "/my/profile-update", Some(&access), json!({"email": null})).1["message"]["email"], Value::Null);
-    assert_eq!(refused(PORT, "PUT", "/my/profile-update", Some(&access), json!({})), (400, "send at least one column to change".to_string()));
-    assert_eq!(refused(PORT, "PUT", "/my/profile-update", Some(&access), json!({"role": 1})), (400, "'role' is not accepted".to_string()));
+    assert_eq!(call(PORT, "PUT", "/my/user-update", Some(&access), json!({"email": null})).1["message"]["email"], Value::Null);
+    assert_eq!(refused(PORT, "PUT", "/my/user-update", Some(&access), json!({})), (400, "send at least one column to change".to_string()));
+    assert_eq!(refused(PORT, "PUT", "/my/user-update", Some(&access), json!({"role": 1})), (400, "'role' is not accepted".to_string()));
 
     // refresh: the refresh token, never the access token, for a new pair
     assert_eq!(refused(PORT, "POST", "/token-refresh", Some(&access), Value::Null), (401, "token invalid".to_string()));
@@ -751,7 +751,7 @@ fn a_user_signs_up_logs_in_and_owns_their_row() {
     let deactivated = (403, "account deactivated".to_string());
     assert_eq!(refused(PORT, "POST", "/login", None, user("password-2", 2)), deactivated);
     assert_eq!(refused(PORT, "POST", "/token-refresh", Some(&refresh), Value::Null), deactivated);
-    assert_eq!(refused(PORT, "PUT", "/my/profile-update", Some(&access), json!({"name": "x"})), deactivated);
+    assert_eq!(refused(PORT, "PUT", "/my/user-update", Some(&access), json!({"name": "x"})), deactivated);
     assert_eq!(refused(PORT, "PUT", "/my/password-update", Some(&access), json!({"password": "password-3"})), deactivated);
     assert_eq!(call(PORT, "GET", "/my/profile", Some(&access), Value::Null).0, 200);
 
@@ -822,41 +822,41 @@ fn an_admin_changes_another_users_profile_and_password() {
     let admin = token(&login("admin", &root_password(), 1));
 
     // only role 1: the user's own token is refused, and so is no token
-    assert_eq!(refused(PORT, "PUT", "/admin/user-profile-update", Some(&user), json!({"id": id, "name": "x"})), (403, "role not allowed".to_string()));
-    assert_eq!(refused(PORT, "PUT", "/admin/user-profile-update", None, json!({"id": id, "name": "x"})), (401, "token missing".to_string()));
+    assert_eq!(refused(PORT, "PUT", "/admin/user-update", Some(&user), json!({"id": id, "name": "x"})), (403, "role not allowed".to_string()));
+    assert_eq!(refused(PORT, "PUT", "/admin/user-update", None, json!({"id": id, "name": "x"})), (401, "token missing".to_string()));
 
     // the profile: the same columns as /my, written for the user named by id, by the admin
-    let (code, profile) = call(PORT, "PUT", "/admin/user-profile-update", Some(&admin), json!({"id": id, "name": "Set By Admin", "mobile": "9876543210"}));
+    let (code, profile) = call(PORT, "PUT", "/admin/user-update", Some(&admin), json!({"id": id, "name": "Set By Admin", "mobile": "9876543210"}));
     assert_eq!((code, &profile["message"]["id"], &profile["message"]["name"], &profile["message"]["updated_by_id"]), (200, &json!(id), &json!("Set By Admin"), &json!(1)));
     // every column that is not blocked, each turned into its type by Postgres: a number, a list, a time
-    let (code, row) = call(PORT, "PUT", "/admin/user-profile-update", Some(&admin), json!({"id": id, "role": 3, "permissions": [9, 10], "parent_id": 1, "deactivated_at": "2026-01-02T03:04:05Z"}));
+    let (code, row) = call(PORT, "PUT", "/admin/user-update", Some(&admin), json!({"id": id, "role": 3, "permissions": [9, 10], "parent_id": 1, "deactivated_at": "2026-01-02T03:04:05Z"}));
     assert_eq!((code, &row["message"]["role"], &row["message"]["permissions"], &row["message"]["parent_id"]), (200, &json!(3), &json!([9, 10]), &json!(1)), "{row}");
     // who deactivated the user is the admin, set by the server; cleared again, it is nobody
     assert_eq!((row["message"]["deactivated_at"].is_string(), &row["message"]["deactivated_by_id"]), (true, &json!(1)));
-    let (_, row) = call(PORT, "PUT", "/admin/user-profile-update", Some(&admin), json!({"id": id, "deactivated_at": null, "role": 2}));
+    let (_, row) = call(PORT, "PUT", "/admin/user-update", Some(&admin), json!({"id": id, "deactivated_at": null, "role": 2}));
     assert_eq!((&row["message"]["deactivated_at"], &row["message"]["deactivated_by_id"], &row["message"]["role"]), (&Value::Null, &Value::Null, &json!(2)));
     // a blocked column, a column that does not exist, a value of the wrong kind, a value the table refuses
-    assert_eq!(refused(PORT, "PUT", "/admin/user-profile-update", Some(&admin), json!({"id": id, "created_at": "2026-01-01", "password": "x", "nothing": 1})), (400, "'created_at' is not accepted; 'password' is not accepted; 'nothing' is not accepted".to_string()));
-    assert_eq!(refused(PORT, "PUT", "/admin/user-profile-update", Some(&admin), json!({"id": id, "role": "three"})), (400, "'role' must be a whole number".to_string()));
-    assert_eq!(refused(PORT, "PUT", "/admin/user-profile-update", Some(&admin), json!({"id": id, "role": null})), (400, "'role' cannot be null".to_string()));
-    assert_eq!(refused(PORT, "PUT", "/admin/user-profile-update", Some(&admin), json!({"id": id, "role": 0})), (400, "check failed: users_role_min".to_string()));
-    assert_eq!(refused(PORT, "PUT", "/admin/user-profile-update", Some(&admin), json!({"id": id, "deactivated_at": "not a time"})).0, 400);
+    assert_eq!(refused(PORT, "PUT", "/admin/user-update", Some(&admin), json!({"id": id, "created_at": "2026-01-01", "password": "x", "nothing": 1})), (400, "'created_at' is not accepted; 'password' is not accepted; 'nothing' is not accepted".to_string()));
+    assert_eq!(refused(PORT, "PUT", "/admin/user-update", Some(&admin), json!({"id": id, "role": "three"})), (400, "'role' must be a whole number".to_string()));
+    assert_eq!(refused(PORT, "PUT", "/admin/user-update", Some(&admin), json!({"id": id, "role": null})), (400, "'role' cannot be null".to_string()));
+    assert_eq!(refused(PORT, "PUT", "/admin/user-update", Some(&admin), json!({"id": id, "role": 0})), (400, "check failed: users_role_min".to_string()));
+    assert_eq!(refused(PORT, "PUT", "/admin/user-update", Some(&admin), json!({"id": id, "deactivated_at": "not a time"})).0, 400);
     // the root user keeps its login name, role and state
-    assert_eq!(refused(PORT, "PUT", "/admin/user-profile-update", Some(&admin), json!({"id": 1, "role": 2})), (403, "the root user's 'role' cannot be changed".to_string()));
-    assert_eq!(refused(PORT, "PUT", "/admin/user-profile-update", Some(&admin), json!({"id": 1, "deactivated_at": "2026-01-02T03:04:05Z"})), (403, "the root user's 'deactivated_at' cannot be changed".to_string()));
-    assert_eq!(refused(PORT, "PUT", "/admin/user-profile-update", Some(&admin), json!({"name": "x"})), (400, "'id' is required".to_string()));
-    assert_eq!(refused(PORT, "PUT", "/admin/user-profile-update", Some(&admin), json!({"id": 999999999, "name": "x"})), (404, "user not found".to_string()));
+    assert_eq!(refused(PORT, "PUT", "/admin/user-update", Some(&admin), json!({"id": 1, "role": 2})), (403, "the root user's 'role' cannot be changed".to_string()));
+    assert_eq!(refused(PORT, "PUT", "/admin/user-update", Some(&admin), json!({"id": 1, "deactivated_at": "2026-01-02T03:04:05Z"})), (403, "the root user's 'deactivated_at' cannot be changed".to_string()));
+    assert_eq!(refused(PORT, "PUT", "/admin/user-update", Some(&admin), json!({"name": "x"})), (400, "'id' is required".to_string()));
+    assert_eq!(refused(PORT, "PUT", "/admin/user-update", Some(&admin), json!({"id": 999999999, "name": "x"})), (404, "user not found".to_string()));
 
     // the password: the user logs in with the new one; the root user's is never set here
-    assert_eq!(call(PORT, "PUT", "/admin/user-password-update", Some(&admin), json!({"id": id, "password": "password-2"})), (200, json!({"status": 1, "message": "password updated"})));
+    assert_eq!(call(PORT, "PUT", "/admin/password-update", Some(&admin), json!({"id": id, "password": "password-2"})), (200, json!({"status": 1, "message": "password updated"})));
     assert_eq!(login(&username, "password-1", 2).0, 401);
     assert_eq!(login(&username, "password-2", 2).0, 200);
-    assert_eq!(refused(PORT, "PUT", "/admin/user-password-update", Some(&admin), json!({"id": 1, "password": "password-9"})), (403, "the root user's password is config_root_user_password".to_string()));
+    assert_eq!(refused(PORT, "PUT", "/admin/password-update", Some(&admin), json!({"id": 1, "password": "password-9"})), (403, "the root user's password is config_root_user_password".to_string()));
 
     // an admin still reaches a deactivated user, who cannot change their own row
     sql(&format!("UPDATE users SET deactivated_at = now() WHERE id = {id}"));
-    assert_eq!(refused(PORT, "PUT", "/my/profile-update", Some(&user), json!({"name": "x"})), (403, "account deactivated".to_string()));
-    assert_eq!(call(PORT, "PUT", "/admin/user-profile-update", Some(&admin), json!({"id": id, "name": "Still Reachable"})).0, 200);
+    assert_eq!(refused(PORT, "PUT", "/my/user-update", Some(&user), json!({"name": "x"})), (403, "account deactivated".to_string()));
+    assert_eq!(call(PORT, "PUT", "/admin/user-update", Some(&admin), json!({"id": id, "name": "Still Reachable"})).0, 200);
 
     sql(&format!("BEGIN; ALTER TABLE users DISABLE TRIGGER electron_delete_disabled; DELETE FROM users WHERE id = {id}; ALTER TABLE users ENABLE TRIGGER electron_delete_disabled; COMMIT"));
 }
