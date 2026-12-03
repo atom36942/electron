@@ -8,7 +8,7 @@ use axum::http::StatusCode;
 use deadpool_postgres::Pool;
 use tokio_postgres::error::SqlState;
 
-use crate::constant::{PASSWORD_HASH_CONCURRENT_MAX, PASSWORD_HASH_ITERATIONS, PASSWORD_HASH_MEMORY_KB, PASSWORD_HASH_PARALLELISM, PASSWORD_LENGTH_MAX, PASSWORD_LENGTH_MIN, ROOT_USER_ID, ROOT_USER_ROLE, ROOT_USER_USERNAME, TOKEN_CLOCK_TOLERANCE_SEC};
+use crate::constant::{USERS_PROFILE_COLUMN, PASSWORD_HASH_CONCURRENT_MAX, PASSWORD_HASH_ITERATIONS, PASSWORD_HASH_MEMORY_KB, PASSWORD_HASH_PARALLELISM, PASSWORD_LENGTH_MAX, PASSWORD_LENGTH_MIN, ROOT_USER_ID, ROOT_USER_ROLE, ROOT_USER_USERNAME, TOKEN_CLOCK_TOLERANCE_SEC};
 use crate::response::Failure;
 use crate::token::{self, Pair};
 use crate::AppState;
@@ -94,6 +94,9 @@ fn refused(error: tokio_postgres::Error) -> Failure {
     match error.as_db_error() {
         Some(database) if database.code() == &SqlState::UNIQUE_VIOLATION => Failure::new(StatusCode::CONFLICT, "username already exists"),
         Some(database) if database.code() == &SqlState::CHECK_VIOLATION => Failure::new(StatusCode::BAD_REQUEST, format!("check failed: {}", database.constraint().unwrap_or("unknown"))),
+        Some(database) if database.code() == &SqlState::NOT_NULL_VIOLATION => Failure::new(StatusCode::BAD_REQUEST, format!("'{}' cannot be null", database.column().unwrap_or("a column"))),
+        // a value Postgres cannot turn into the column's type: its own words say which and why
+        Some(database) if database.code().code().starts_with("22") => Failure::new(StatusCode::BAD_REQUEST, database.message().to_string()),
         _ => internal(error),
     }
 }
@@ -208,7 +211,7 @@ impl Changer {
     // what the UPDATE asks of the row besides its id
     fn only(self) -> &'static str {
         match self {
-            Changer::Owner => " AND deactivated_at IS NULL",
+            Changer::Owner => " AND u.deactivated_at IS NULL",
             Changer::Admin(_) => "",
         }
     }
@@ -224,20 +227,38 @@ async fn not_written(client: &deadpool_postgres::Object, id: i64, changer: Chang
     }
 }
 
-// `PUT /my/profile-update` and `PUT /admin/user-profile-update`: the columns of
-// `USERS_PROFILE_COLUMN` the body gave, each with its new text or `None` to clear it. The names
-// come from the constant, never from the request. Answers the row as it is now.
-pub async fn profile_update(app: &AppState, id: i64, changer: Changer, given: &[(&'static str, Option<&str>)]) -> Result<Vec<u8>, Failure> {
+// `PUT /my/profile-update` and `PUT /admin/user-profile-update`: the columns the body gave, each
+// with its new value, or null to clear it. Which columns a body may hold is the route's
+// declaration: the owner an allow list (`USERS_PROFILE_COLUMN`), an admin every column of `users`
+// but a block list (`USERS_ADMIN_BLOCKED_COLUMN`). Postgres turns each JSON value into its
+// column's type, so a column added to `schema.json` needs no code. Answers the row as it is now.
+pub async fn update(app: &AppState, id: i64, changer: Changer, given: &serde_json::Map<String, serde_json::Value>) -> Result<Vec<u8>, Failure> {
     if given.is_empty() {
-        return Err(Failure::new(StatusCode::BAD_REQUEST, format!("send at least one of {}", crate::constant::USERS_PROFILE_COLUMN.join(", "))));
+        return Err(Failure::new(StatusCode::BAD_REQUEST, "send at least one column to change"));
     }
-    let by = changer.by(id);
-    let sets: Vec<String> = given.iter().enumerate().map(|(position, (column, _))| format!("\"{column}\" = ${}", position + 3)).collect();
-    let mut values: Vec<&(dyn tokio_postgres::types::ToSql + Sync)> = vec![&id, &by];
-    values.extend(given.iter().map(|(_, value)| value as &(dyn tokio_postgres::types::ToSql + Sync)));
+    if let Changer::Admin(admin) = changer {
+        // the root user keeps its login name, role and state whoever asks
+        if let Some(column) = given.keys().find(|column| id == ROOT_USER_ID && !USERS_PROFILE_COLUMN.contains(&column.as_str())) {
+            return Err(Failure::new(StatusCode::FORBIDDEN, format!("the root user's '{column}' cannot be changed")));
+        }
+        if given.get("role").and_then(serde_json::Value::as_i64) == Some(i64::from(ROOT_USER_ROLE)) && admin != ROOT_USER_ID {
+            return Err(Failure::new(StatusCode::FORBIDDEN, format!("only the root user gives role {ROOT_USER_ROLE}")));
+        }
+    }
+    let mut sets: Vec<String> = given.keys().map(|column| format!("\"{column}\" = r.\"{column}\"")).collect();
+    // who deactivated a user is never sent: it is the admin who did, and nobody once it is undone
+    if given.contains_key("deactivated_at") {
+        sets.push("deactivated_by_id = CASE WHEN r.deactivated_at IS NULL THEN NULL ELSE $2::bigint END".to_string());
+    }
+    let statement = format!("UPDATE users u SET {}, updated_by_id = $2::bigint FROM jsonb_populate_record(NULL::users, $3::text::jsonb) r WHERE u.id = $1{} RETURNING {PROFILE}", sets.join(", "), changer.only());
+    let values = serde_json::Value::Object(given.clone()).to_string();
     let client = client(&app.pool).await?;
-    let statement = format!("UPDATE users u SET {}, updated_by_id = $2 WHERE id = $1{} RETURNING {PROFILE}", sets.join(", "), changer.only());
-    match client.query_opt(&kept(&client, &statement).await?, &values).await.map_err(refused)? {
+    // the owner's few columns give few statements, each kept; an admin's many do not
+    let row = match changer {
+        Changer::Owner => client.query_opt(&kept(&client, &statement).await?, &[&id, &changer.by(id), &values]).await,
+        Changer::Admin(_) => client.query_opt(&statement, &[&id, &changer.by(id), &values]).await,
+    };
+    match row.map_err(refused)? {
         Some(row) => profile_row(Some(row)),
         None => Err(not_written(&client, id, changer).await),
     }
@@ -251,7 +272,7 @@ pub async fn password_update(app: &AppState, id: i64, changer: Changer, password
     }
     password_check(password)?;
     let client = client(&app.pool).await?;
-    let statement = format!("UPDATE users SET password = $3, password_changed_at = now(), updated_by_id = $2 WHERE id = $1{} RETURNING role, permissions", changer.only());
+    let statement = format!("UPDATE users u SET password = $3, password_changed_at = now(), updated_by_id = $2 WHERE u.id = $1{} RETURNING role, permissions", changer.only());
     match client.query_opt(&kept(&client, &statement).await?, &[&id, &changer.by(id), &hash(password).await?]).await.map_err(refused)? {
         Some(row) => Ok(pair_for(app, id, row.get(0), &row.get::<_, Vec<i32>>(1))),
         None => Err(not_written(&client, id, changer).await),
@@ -272,13 +293,15 @@ mod tests {
         assert!(!password_is("password-1", "password-1"));
     }
 
-    // Every column a user may change is a text column of `users` in the repo's schema.json.
+    // The owner's allow list and the admin's block list name columns the repo's schema.json has.
     #[test]
-    fn every_profile_column_is_a_text_column_of_users() {
+    fn the_two_column_lists_name_columns_of_users() {
         let schema: serde_json::Value = serde_json::from_str(include_str!("../schema.json")).unwrap();
         let columns = schema["table"]["users"]["column"].as_array().unwrap();
-        for name in crate::constant::USERS_PROFILE_COLUMN {
-            assert!(columns.iter().any(|column| column["name"] == name && column["datatype"] == "text"), "{name}");
+        for name in USERS_PROFILE_COLUMN.iter().chain(&crate::constant::USERS_ADMIN_BLOCKED_COLUMN) {
+            assert!(columns.iter().any(|column| column["name"] == *name), "{name}");
         }
+        // what the owner may change, an admin may too
+        assert!(USERS_PROFILE_COLUMN.iter().all(|name| !crate::constant::USERS_ADMIN_BLOCKED_COLUMN.contains(name)));
     }
 }

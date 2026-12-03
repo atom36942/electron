@@ -139,8 +139,16 @@ A route's first path part says whose data it touches. Routes are written for a u
 | `/admin` | Always, with `role` and/or `is_permission` in `api.json`, and `user_check_mode: postgres` so a role or permission taken away stops at once | Another user's row, named by `id` in the body |
 | `/public`, `/private` | To come | Shared data, never a user's account |
 
-- A user's row changes in two places only: its owner through `/my`, an admin through `/admin`. Both run the same code (`users::profile_update`, `users::password_update`, told apart by `Changer`): the same allow list (`USERS_PROFILE_COLUMN`) and the same password rules. The owner is stopped once deactivated; an admin reaches any user, and `updated_by_id` is the admin.
-- `/admin/user-profile-update` and `/admin/user-password-update` ship for role 1 only (`"role": [1]`). An unknown `id` answers 404 `user not found`. The root user's password is never set by a route.
+- A user's row changes in two places only: its owner through `/my`, an admin through `/admin`. Both run the same code (`users::update`, `users::password_update`, told apart by `Changer`); what differs is which columns the body may hold, and both lists are constants:
+| Route | List | A column added to `users` in `schema.json` |
+|---|---|---|
+| `/my/profile-update` | Allow list, `USERS_PROFILE_COLUMN` | Not the owner's to change until it is added to the list |
+| `/admin/user-profile-update` | Block list, `USERS_ADMIN_BLOCKED_COLUMN`: every column but these | An admin's to change at once, with no code |
+- The admin's fields are read from `schema.json` at startup (`router::users_columns_set`), each of its column's kind, so the API page shows them. Postgres turns each JSON value into the column's type (`jsonb_populate_record`): a number, a list, a time written as text. A value it refuses answers 400 with its words; a rule of the table 400 `check failed: <its name>`; a null where the column allows none 400.
+- Blocked for an admin too, because Electron sets them or they have their own route: `id`, `created_at`, `created_by_id`, `updated_at`, `updated_by_id`, `deactivated_by_id`, `password`, `password_changed_at`, `last_active_at`. `updated_at` is set by the database; `updated_by_id` is the admin; `deactivated_by_id` follows `deactivated_at` (the admin when it is set, null when it is cleared).
+- The owner is stopped once deactivated; an admin reaches any user. An unknown `id` answers 404 `user not found`.
+- The root user (id 1) keeps its login name, role and state: through `/admin` only its profile columns change, and its password is never set by a route. Role 1 is given only by the root user.
+- `/admin/user-profile-update` and `/admin/user-password-update` ship for role 1 only (`"role": [1]`).
 
 ## API page (`src/openapi.rs`, `src/api.html`)
 The list of every route and a runner for them, at `/page/api`.

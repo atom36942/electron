@@ -30,6 +30,47 @@ pub struct Field {
 pub enum Kind {
     Text,
     Int,
+    Number,
+    Bool,
+    List,
+    // any JSON value
+    Json,
+}
+
+impl Kind {
+    // The kind of value a column of this datatype takes; a date or a time is sent as text.
+    pub fn of(datatype: &str) -> Kind {
+        match datatype {
+            "smallint" | "integer" | "bigint" => Kind::Int,
+            "numeric" | "double precision" => Kind::Number,
+            "boolean" => Kind::Bool,
+            "jsonb" => Kind::Json,
+            array if array.ends_with("[]") => Kind::List,
+            _ => Kind::Text,
+        }
+    }
+
+    fn accepts(self, value: &Value) -> bool {
+        match self {
+            Kind::Text => value.is_string(),
+            Kind::Int => value.is_i64(),
+            Kind::Number => value.is_number(),
+            Kind::Bool => value.is_boolean(),
+            Kind::List => value.is_array(),
+            Kind::Json => true,
+        }
+    }
+
+    fn words(self) -> &'static str {
+        match self {
+            Kind::Text => "text",
+            Kind::Int => "a whole number",
+            Kind::Number => "a number",
+            Kind::Bool => "true or false",
+            Kind::List => "a list",
+            Kind::Json => "JSON",
+        }
+    }
 }
 
 pub const NONE: Input = Input { path: &[], body: None, is_bearer: false };
@@ -55,9 +96,8 @@ impl Input {
             match given.get(field.name) {
                 None | Some(Value::Null) if field.is_required => problems.push(format!("'{}' is required", field.name)),
                 None | Some(Value::Null) => {}
-                Some(Value::String(_)) if field.kind == Kind::Text => {}
-                Some(Value::Number(number)) if field.kind == Kind::Int && number.is_i64() => {}
-                Some(_) => problems.push(format!("'{}' must be {}", field.name, if field.kind == Kind::Text { "text" } else { "a whole number" })),
+                Some(value) if field.kind.accepts(value) => {}
+                Some(_) => problems.push(format!("'{}' must be {}", field.name, field.kind.words())),
             }
         }
         if problems.is_empty() { Ok(Values(given)) } else { Err(refuse(problems.join("; "))) }
@@ -74,9 +114,11 @@ impl Values {
         self.0.get(name).and_then(Value::as_i64).unwrap_or_default()
     }
 
-    // A text that is not required: `None` when the key was left out, `Some(None)` when it is null.
-    pub fn text_given(&self, name: &str) -> Option<Option<&str>> {
-        self.0.get(name).map(Value::as_str)
+    // What the body gave, key by key as it was sent (a key left out is not there; one sent as
+    // null is), without the key that only says which row.
+    pub fn object(mut self, without: &str) -> Map<String, Value> {
+        self.0.remove(without);
+        self.0
     }
 }
 
@@ -97,9 +139,10 @@ mod tests {
     #[test]
     fn a_body_is_read_as_declared() {
         let values = TAKES.read(r#"{"username": "ravi", "role": 2, "name": null}"#).ok().expect("the body is accepted");
-        assert_eq!((values.text("username"), values.int("role"), values.text_given("name")), ("ravi", 2, Some(None)));
+        assert_eq!((values.text("username"), values.int("role")), ("ravi", 2));
+        assert_eq!(Value::Object(values.object("role")), serde_json::json!({"username": "ravi", "name": null}));
         let values = TAKES.read(r#"{"username": "ravi", "role": 2}"#).ok().expect("the body is accepted");
-        assert_eq!(values.text_given("name"), None);
+        assert_eq!(Value::Object(values.object("username")), serde_json::json!({"role": 2}));
     }
 
     #[test]
@@ -108,5 +151,14 @@ mod tests {
         assert_eq!(refused("not json"), "the body must be a JSON object");
         assert_eq!(refused(r#"{"username": 5, "role": "2", "name": 1, "extra": true}"#), "'extra' is not accepted; 'username' must be text; 'role' must be a whole number; 'name' must be text");
         assert_eq!(refused(r#"{"username": null, "role": 2.5}"#), "'username' is required; 'role' must be a whole number");
+    }
+
+    #[test]
+    fn each_kind_takes_its_own_values() {
+        const FIELDS: [Field; 5] = [Field { name: "a", kind: Kind::Number, is_required: false }, Field { name: "b", kind: Kind::Bool, is_required: false }, Field { name: "c", kind: Kind::List, is_required: false }, Field { name: "d", kind: Kind::Json, is_required: false }, Field { name: "e", kind: Kind::Int, is_required: false }];
+        let takes = Input { path: &[], body: Some(Body { field: &FIELDS, is_open: false }), is_bearer: false };
+        assert!(takes.read(r#"{"a": 1.5, "b": true, "c": [1, 2], "d": {"x": 1}, "e": 3}"#).is_ok());
+        assert_eq!(takes.read(r#"{"a": "1.5", "b": 1, "c": "x", "d": "anything", "e": 1.5}"#).err().unwrap().1, "'a' must be a number; 'b' must be true or false; 'c' must be a list; 'e' must be a whole number");
+        assert!([("smallint", Kind::Int), ("numeric", Kind::Number), ("boolean", Kind::Bool), ("jsonb", Kind::Json), ("integer[]", Kind::List), ("timestamptz", Kind::Text), ("text", Kind::Text)].iter().all(|(datatype, kind)| Kind::of(datatype) == *kind));
     }
 }

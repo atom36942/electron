@@ -16,11 +16,17 @@ pub struct Route {
     pub input: Input,
 }
 
-fn kind(kind: Kind) -> &'static str {
-    match kind {
+// The schema of a field: its JSON type, or nothing said for one that takes any value.
+fn kind(kind: Kind) -> Value {
+    let name = match kind {
         Kind::Text => "string",
         Kind::Int => "integer",
-    }
+        Kind::Number => "number",
+        Kind::Bool => "boolean",
+        Kind::List => "array",
+        Kind::Json => return json!({}),
+    };
+    json!({"type": name})
 }
 
 // Each entry's own keys are given as `x-` keys, which is how OpenAPI carries what it has no word for.
@@ -40,11 +46,11 @@ pub fn document(routes: &[Route], api: &Api) -> Vec<u8> {
             "x-rate-limit": entry.rate_limit.map(|rate_limit| json!({"limit": rate_limit.limit, "window_sec": rate_limit.window_sec})),
             // a route that reads a token: the page gives it an Authorization row
             "security": if entry.is_token || route.input.is_bearer { json!([{"bearer": []}]) } else { json!([]) },
-            "parameters": route.input.path.iter().map(|field| json!({"name": field.name, "in": "path", "required": true, "schema": {"type": kind(field.kind)}})).collect::<Vec<_>>(),
+            "parameters": route.input.path.iter().map(|field| json!({"name": field.name, "in": "path", "required": true, "schema": kind(field.kind)})).collect::<Vec<_>>(),
             "responses": {"200": {"description": "ok"}},
         });
         if let Some(body) = &route.input.body {
-            let properties: Map<String, Value> = body.field.iter().map(|field| (field.name.to_string(), json!({"type": kind(field.kind)}))).collect();
+            let properties: Map<String, Value> = body.field.iter().map(|field| (field.name.to_string(), kind(field.kind))).collect();
             let required: Vec<&str> = body.field.iter().filter(|field| field.is_required).map(|field| field.name).collect();
             operation["requestBody"] = json!({"required": true, "content": {"application/json": {"schema": {"type": "object", "properties": properties, "required": required, "additionalProperties": body.is_open}}}});
         }

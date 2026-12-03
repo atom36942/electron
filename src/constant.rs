@@ -56,6 +56,11 @@ pub const PASSWORD_HASH_CONCURRENT_MAX: usize = 4;
 // The `users` columns a user changes themself through /my/profile-update, all text. An allow
 // list: a column not here is refused. Add the column to `schema.json` and its name here.
 pub const USERS_PROFILE_COLUMN: [&str; 3] = ["name", "email", "mobile"];
+// An admin changes every column of `users` through /admin/user-profile-update except these: a
+// block list, so a column added to `schema.json` is an admin's to change with no code. What is
+// here is set by Electron itself (who changed the row and when, who deactivated it, the last
+// activity) or has its own route (the password).
+pub const USERS_ADMIN_BLOCKED_COLUMN: [&str; 9] = ["id", "created_at", "created_by_id", "updated_at", "updated_by_id", "deactivated_by_id", "password", "password_changed_at", "last_active_at"];
 
 // token
 // short on purpose: a token route in `token` mode reads nothing, so a deactivated user, or a role

@@ -41,6 +41,7 @@ async fn main() {
         Ok(loaded) => loaded,
         Err(errors) => stop(&errors),
     };
+    router::users_columns_set(&postgres_schema);
     match source {
         load::Source::File => println!("electron: settings read from {}", constant::ENV_FILE),
         load::Source::Environment => println!("electron: settings read from the environment (no {} file)", constant::ENV_FILE),

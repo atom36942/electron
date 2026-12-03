@@ -11,7 +11,7 @@ use axum::http::{HeaderMap, Method, StatusCode};
 use axum::routing::{on, MethodFilter};
 use axum::Router;
 
-use crate::constant::{REQUEST_BODY_BYTES_MAX, USERS_PROFILE_COLUMN};
+use crate::constant::{REQUEST_BODY_BYTES_MAX, USERS_ADMIN_BLOCKED_COLUMN, USERS_PROFILE_COLUMN};
 use crate::input::{Body, Field, Input, Kind, NONE};
 use crate::middleware::{bearer, User};
 use crate::openapi::Route;
@@ -37,7 +37,7 @@ fn routes() -> Routes {
         .add(Method::PUT, "/my/profile-update", my_profile_update, MY_PROFILE_UPDATE)
         .add(Method::PUT, "/my/password-update", my_password_update, MY_PASSWORD_UPDATE)
         // admin: another user's row, named by `id` in the body; who may call is in api.json
-        .add(Method::PUT, "/admin/user-profile-update", admin_user_profile_update, ADMIN_USER_PROFILE_UPDATE)
+        .add(Method::PUT, "/admin/user-profile-update", admin_user_profile_update, admin_user_profile_update_input())
         .add(Method::PUT, "/admin/user-password-update", admin_user_password_update, ADMIN_USER_PASSWORD_UPDATE)
 }
 
@@ -67,17 +67,27 @@ const MY_PROFILE_FIELD: [Field; USERS_PROFILE_COLUMN.len()] = {
 };
 const MY_PROFILE_UPDATE: Input = body(&MY_PROFILE_FIELD);
 const USER_ID: Field = Field { name: "id", kind: Kind::Int, is_required: true };
-// the user's id, then the same profile fields
-const ADMIN_USER_PROFILE_FIELD: [Field; USERS_PROFILE_COLUMN.len() + 1] = {
-    let mut fields = [USER_ID; USERS_PROFILE_COLUMN.len() + 1];
-    let mut position = 0;
-    while position < MY_PROFILE_FIELD.len() {
-        fields[position + 1] = MY_PROFILE_FIELD[position];
-        position += 1;
+// The user's id, then every column of `users` in `schema.json` that is not blocked, each of its
+// own kind: known only once the schema is read, so set at startup and not written here.
+static ADMIN_USER_FIELD: std::sync::OnceLock<&'static [Field]> = std::sync::OnceLock::new();
+
+pub fn users_columns_set(schema: &crate::schema::Schema) {
+    let _ = ADMIN_USER_FIELD.set(Box::leak(admin_user_fields(schema).into_boxed_slice()));
+}
+
+fn admin_user_fields(schema: &crate::schema::Schema) -> Vec<Field> {
+    let columns = schema.table.get(crate::schema::TABLE_USERS).map_or(&[][..], |table| &table.column);
+    let mut fields = vec![USER_ID];
+    for column in columns.iter().filter(|column| !USERS_ADMIN_BLOCKED_COLUMN.contains(&column.name.as_str())) {
+        // kept for as long as the server runs, like the routes themselves
+        fields.push(Field { name: Box::leak(column.name.clone().into_boxed_str()), kind: Kind::of(&column.datatype), is_required: false });
     }
     fields
-};
-const ADMIN_USER_PROFILE_UPDATE: Input = body(&ADMIN_USER_PROFILE_FIELD);
+}
+
+fn admin_user_profile_update_input() -> Input {
+    body(ADMIN_USER_FIELD.get().copied().unwrap_or(&[USER_ID]))
+}
 const ADMIN_USER_PASSWORD_UPDATE: Input = body(&[USER_ID, text("password", true)]);
 const MY_PASSWORD_UPDATE: Input = body(&[text("password", true)]);
 
@@ -187,7 +197,7 @@ async fn my_profile(State(app): State<App>, Extension(user): Extension<User>) ->
 // The user's own profile columns; answers the row as it is now.
 async fn my_profile_update(State(app): State<App>, Extension(user): Extension<User>, body: String) -> Answer {
     let input = MY_PROFILE_UPDATE.read(&body)?;
-    Ok(ok_raw(users::profile_update(&app, user.id, Changer::Owner, &profile_given(&input)).await?))
+    Ok(ok_raw(users::update(&app, user.id, Changer::Owner, &input.object("")).await?))
 }
 
 // The user's own password; answers a new token pair.
@@ -196,17 +206,13 @@ async fn my_password_update(State(app): State<App>, Extension(user): Extension<U
     Ok(ok(users::password_update(&app, user.id, Changer::Owner, input.text("password")).await?))
 }
 
-// The profile columns a body gave, each with its new text or `None` to clear it.
-fn profile_given(input: &crate::input::Values) -> Vec<(&'static str, Option<&str>)> {
-    USERS_PROFILE_COLUMN.iter().filter_map(|column| input.text_given(column).map(|value| (*column, value))).collect()
-}
-
 // admin
 
-// Another user's profile columns; answers their row as it is now.
+// Another user's columns, every one that is not blocked; answers their row as it is now.
 async fn admin_user_profile_update(State(app): State<App>, Extension(user): Extension<User>, body: String) -> Answer {
-    let input = ADMIN_USER_PROFILE_UPDATE.read(&body)?;
-    Ok(ok_raw(users::profile_update(&app, input.int("id"), Changer::Admin(user.id), &profile_given(&input)).await?))
+    let input = admin_user_profile_update_input().read(&body)?;
+    let id = input.int("id");
+    Ok(ok_raw(users::update(&app, id, Changer::Admin(user.id), &input.object("id")).await?))
 }
 
 // Another user's password. They log in again: their refresh tokens made before stop working.
@@ -227,6 +233,22 @@ mod tests {
             let named: Vec<&str> = route.key.split('/').filter_map(|part| part.strip_prefix('{')?.strip_suffix('}')).collect();
             let declared: Vec<&str> = route.input.path.iter().map(|field| field.name).collect();
             assert_eq!(named, declared, "{}", route.key);
+        }
+    }
+
+    // An admin's fields follow schema.json: a column added to `users` is there with no code, and
+    // a blocked one never is.
+    #[test]
+    fn an_admin_changes_every_users_column_that_is_not_blocked() {
+        let text = include_str!("../schema.json").replace(r#"{"name": "parent_id", "datatype": "bigint","#, r#"{"name": "city", "datatype": "text", "is_not_null": false, "default": null, "identity": null, "old_name": null}, {"name": "tags", "datatype": "text[]", "is_not_null": false, "default": null, "identity": null, "old_name": null}, {"name": "parent_id", "datatype": "bigint","#);
+        let schema = crate::schema::read(&text).expect("the schema with two more columns is accepted");
+        let fields = admin_user_fields(&schema);
+        let kind = |name: &str| fields.iter().find(|field| field.name == name).map(|field| field.kind);
+        assert!(kind("id") == Some(Kind::Int) && fields[0].is_required);
+        assert!(kind("city") == Some(Kind::Text) && kind("tags") == Some(Kind::List));
+        assert!(kind("role") == Some(Kind::Int) && kind("permissions") == Some(Kind::List) && kind("deactivated_at") == Some(Kind::Text));
+        for blocked in USERS_ADMIN_BLOCKED_COLUMN.iter().filter(|name| **name != "id") {
+            assert!(kind(blocked).is_none(), "{blocked}");
         }
     }
 }
