@@ -828,21 +828,40 @@ fn an_admin_changes_another_users_profile_and_password() {
     // the profile: the same columns as /my, written for the user named by id, by the admin
     let (code, profile) = call(PORT, "PUT", "/admin/user-update", Some(&admin), json!({"id": id, "name": "Set By Admin", "mobile": "9876543210"}));
     assert_eq!((code, &profile["message"]["id"], &profile["message"]["name"], &profile["message"]["updated_by_id"]), (200, &json!(id), &json!("Set By Admin"), &json!(1)));
-    // every column that is not blocked, each turned into its type by Postgres: a number, a list, a time
-    let (code, row) = call(PORT, "PUT", "/admin/user-update", Some(&admin), json!({"id": id, "role": 3, "permissions": [9, 10], "parent_id": 1}));
-    assert_eq!((code, &row["message"]["role"], &row["message"]["permissions"], &row["message"]["parent_id"]), (200, &json!(3), &json!([9, 10]), &json!(1)), "{row}");
-    let (_, row) = call(PORT, "PUT", "/admin/user-update", Some(&admin), json!({"id": id, "role": 2, "parent_id": null}));
-    assert_eq!((&row["message"]["role"], &row["message"]["parent_id"]), (&json!(2), &Value::Null));
+    // every other column that is not blocked, each turned into its type by Postgres
+    let (code, row) = call(PORT, "PUT", "/admin/user-update", Some(&admin), json!({"id": id, "parent_id": 1, "username": format!("{username}_renamed")}));
+    assert_eq!((code, &row["message"]["parent_id"], &row["message"]["username"]), (200, &json!(1), &json!(format!("{username}_renamed"))), "{row}");
+    call(PORT, "PUT", "/admin/user-update", Some(&admin), json!({"id": id, "parent_id": null, "username": username}));
+    // what a user may do is its own action: the role, the permissions, or both
+    let (code, row) = call(PORT, "PUT", "/admin/access-update", Some(&admin), json!({"id": id, "role": 3, "permissions": [9, 10]}));
+    assert_eq!((code, &row["message"]["role"], &row["message"]["permissions"]), (200, &json!(3), &json!([9, 10])), "{row}");
+    let (_, row) = call(PORT, "PUT", "/admin/access-update", Some(&admin), json!({"id": id, "role": 2}));
+    assert_eq!((&row["message"]["role"], &row["message"]["permissions"]), (&json!(2), &json!([9, 10])));
+    assert_eq!(refused(PORT, "PUT", "/admin/user-update", Some(&admin), json!({"id": id, "role": 3})), (400, "'role' is not accepted".to_string()));
+    assert_eq!(refused(PORT, "PUT", "/admin/access-update", Some(&admin), json!({"id": id})), (400, "send at least one column to change".to_string()));
+    assert_eq!(refused(PORT, "PUT", "/admin/access-update", Some(&admin), json!({"id": id, "name": "x"})), (400, "'name' is not accepted".to_string()));
+    // an admin creates a user of any role but the root user's: a login name, a password, a role
+    let made = format!("{username}_made");
+    let (code, row) = call(PORT, "POST", "/admin/user-create", Some(&admin), json!({"username": made, "password": "password-1", "role": 3}));
+    assert_eq!((code, &row["message"]["username"], &row["message"]["role"], &row["message"]["created_by_id"]), (200, &json!(made), &json!(3), &json!(1)), "{row}");
+    assert!(row["message"].get("password").is_none());
+    assert_eq!(login(&made, "password-1", 3).0, 200);
+    assert_eq!(refused(PORT, "POST", "/admin/user-create", Some(&admin), json!({"username": made, "password": "password-1", "role": 3})), (409, "username already exists".to_string()));
+    assert_eq!(refused(PORT, "POST", "/admin/user-create", Some(&admin), json!({"username": format!("{made}_2"), "password": "password-1", "role": 1})), (403, "role 1 is the root user's and cannot be given".to_string()));
+    assert_eq!(refused(PORT, "POST", "/admin/user-create", Some(&admin), json!({"username": format!("{made}_2"), "password": "password-1", "role": 3, "name": "x"})), (400, "'name' is not accepted".to_string()));
+    assert_eq!(refused(PORT, "POST", "/admin/user-create", Some(&user), json!({"username": format!("{made}_2"), "password": "password-1", "role": 3})), (403, "role not allowed".to_string()));
+    sql(&format!("BEGIN; ALTER TABLE users DISABLE TRIGGER electron_delete_disabled; DELETE FROM users WHERE username = '{made}'; ALTER TABLE users ENABLE TRIGGER electron_delete_disabled; COMMIT"));
+
     // a blocked column, a column that does not exist, a value of the wrong kind, a value the table refuses
     assert_eq!(refused(PORT, "PUT", "/admin/user-update", Some(&admin), json!({"id": id, "created_at": "2026-01-01", "password": "x", "nothing": 1})), (400, "'created_at' is not accepted; 'password' is not accepted; 'nothing' is not accepted".to_string()));
-    assert_eq!(refused(PORT, "PUT", "/admin/user-update", Some(&admin), json!({"id": id, "role": "three"})), (400, "'role' must be a whole number".to_string()));
-    assert_eq!(refused(PORT, "PUT", "/admin/user-update", Some(&admin), json!({"id": id, "role": null})), (400, "'role' cannot be null".to_string()));
-    assert_eq!(refused(PORT, "PUT", "/admin/user-update", Some(&admin), json!({"id": id, "role": 0})), (400, "check failed: users_role_min".to_string()));
-    assert_eq!(refused(PORT, "PUT", "/admin/user-update", Some(&admin), json!({"id": id, "permissions": ["x"]})).0, 400);
+    assert_eq!(refused(PORT, "PUT", "/admin/access-update", Some(&admin), json!({"id": id, "role": "three"})), (400, "'role' must be a whole number".to_string()));
+    assert_eq!(refused(PORT, "PUT", "/admin/access-update", Some(&admin), json!({"id": id, "role": null})), (400, "'role' cannot be null".to_string()));
+    assert_eq!(refused(PORT, "PUT", "/admin/access-update", Some(&admin), json!({"id": id, "role": 0})), (400, "check failed: users_role_min".to_string()));
+    assert_eq!(refused(PORT, "PUT", "/admin/access-update", Some(&admin), json!({"id": id, "permissions": ["x"]})).0, 400);
     // role 1 is the root user's: no route gives it to anyone
-    assert_eq!(refused(PORT, "PUT", "/admin/user-update", Some(&admin), json!({"id": id, "role": 1})), (403, "role 1 is the root user's and cannot be given".to_string()));
+    assert_eq!(refused(PORT, "PUT", "/admin/access-update", Some(&admin), json!({"id": id, "role": 1})), (403, "role 1 is the root user's and cannot be given".to_string()));
     // the root user keeps its login name, role and state
-    assert_eq!(refused(PORT, "PUT", "/admin/user-update", Some(&admin), json!({"id": 1, "role": 2})), (403, "the root user's 'role' cannot be changed".to_string()));
+    assert_eq!(refused(PORT, "PUT", "/admin/access-update", Some(&admin), json!({"id": 1, "role": 2})), (403, "the root user's 'role' cannot be changed".to_string()));
     assert_eq!(refused(PORT, "PUT", "/admin/user-update", Some(&admin), json!({"id": 1, "username": "other"})), (403, "the root user's 'username' cannot be changed".to_string()));
     assert_eq!(refused(PORT, "PUT", "/admin/user-update", Some(&admin), json!({"name": "x"})), (400, "'id' is required".to_string()));
     assert_eq!(refused(PORT, "PUT", "/admin/user-update", Some(&admin), json!({"id": 999999999, "name": "x"})), (404, "user not found".to_string()));

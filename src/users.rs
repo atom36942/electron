@@ -139,6 +139,18 @@ pub async fn signup(app: &AppState, username: &str, password: &str, role: i64) -
     Ok(pair_for(app, row.get(0), role, &row.get::<_, Vec<i32>>(1)))
 }
 
+// `POST /admin/user-create`: a user of any role but the root user's, made by an admin. Only what
+// a login needs is given here; the rest of the row is changed by its own routes.
+pub async fn create(app: &AppState, admin: i64, username: &str, password: &str, role: i64) -> Result<Vec<u8>, Failure> {
+    let Some(role) = i16::try_from(role).ok().filter(|role| *role != ROOT_USER_ROLE) else {
+        return Err(Failure::new(StatusCode::FORBIDDEN, format!("role {ROOT_USER_ROLE} is the root user's and cannot be given")));
+    };
+    password_check(password)?;
+    let client = client(&app.pool).await?;
+    let statement = format!("INSERT INTO users AS u (username, password, role, password_changed_at, created_by_id) VALUES ($1, $2, $3, now(), $4) RETURNING {PROFILE}");
+    profile_row(Some(client.query_one(&kept(&client, &statement).await?, &[&username, &hash(password).await?, &role, &admin]).await.map_err(refused)?))
+}
+
 // `POST /login`. One answer for an unknown user and a wrong password, after the same work, so
 // neither the words nor the time say which usernames exist.
 pub async fn login(app: &AppState, username: &str, password: &str, role: i64) -> Result<Pair, Failure> {

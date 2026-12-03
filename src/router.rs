@@ -38,8 +38,10 @@ fn routes() -> Routes {
         .add(Method::PUT, "/my/password-update", my_password_update, MY_PASSWORD_UPDATE)
         .add(Method::PUT, "/my/deactivate", my_deactivate, MY_DEACTIVATE)
         // admin: another user's row, named by `id` in the body; who may call is in api.json
+        .add(Method::POST, "/admin/user-create", admin_user_create, ADMIN_USER_CREATE)
         .add(Method::PUT, "/admin/user-update", admin_user_update, admin_user_update_input())
         .add(Method::PUT, "/admin/password-update", admin_password_update, ADMIN_PASSWORD_UPDATE)
+        .add(Method::PUT, "/admin/access-update", admin_access_update, ADMIN_ACCESS_UPDATE)
         .add(Method::PUT, "/admin/deactivate", admin_deactivate, ADMIN_DEACTIVATE)
         .add(Method::PUT, "/admin/activate", admin_activate, ADMIN_ACTIVATE)
 }
@@ -92,6 +94,9 @@ fn admin_user_update_input() -> Input {
     body(ADMIN_USER_FIELD.get().copied().unwrap_or(&[USER_ID]))
 }
 const ADMIN_PASSWORD_UPDATE: Input = body(&[USER_ID, text("password", true)]);
+const ADMIN_USER_CREATE: Input = body(&[USERNAME, text("password", true), ROLE]);
+// what a user may do: either or both, each as it should be from now on
+const ADMIN_ACCESS_UPDATE: Input = body(&[USER_ID, Field { name: "role", kind: Kind::Int, is_required: false }, Field { name: "permissions", kind: Kind::List, is_required: false }]);
 const MY_DEACTIVATE: Input = body(&[text("reason", true)]);
 const ADMIN_DEACTIVATE: Input = body(&[USER_ID, text("reason", true)]);
 const ADMIN_ACTIVATE: Input = body(&[USER_ID]);
@@ -235,6 +240,20 @@ async fn admin_password_update(State(app): State<App>, Extension(user): Extensio
     Ok(ok("password updated"))
 }
 
+// A new user: a login name, a password and a role. Answers their row.
+async fn admin_user_create(State(app): State<App>, Extension(user): Extension<User>, body: String) -> Answer {
+    let input = ADMIN_USER_CREATE.read(&body)?;
+    Ok(ok_raw(users::create(&app, user.id, input.text("username"), input.text("password"), input.int("role")).await?))
+}
+
+// What another user may do: their role, their permissions (the ids of the routes they may call
+// where a route asks for one). Answers their row as it is now.
+async fn admin_access_update(State(app): State<App>, Extension(user): Extension<User>, body: String) -> Answer {
+    let input = ADMIN_ACCESS_UPDATE.read(&body)?;
+    let id = input.int("id");
+    Ok(ok_raw(users::update(&app, id, Changer::Admin(user.id), &input.object("id")).await?))
+}
+
 // Another user's account, switched off, with the reason.
 async fn admin_deactivate(State(app): State<App>, Extension(user): Extension<User>, body: String) -> Answer {
     let input = ADMIN_DEACTIVATE.read(&body)?;
@@ -273,7 +292,7 @@ mod tests {
         let kind = |name: &str| fields.iter().find(|field| field.name == name).map(|field| field.kind);
         assert!(kind("id") == Some(Kind::Int) && fields[0].is_required);
         assert!(kind("city") == Some(Kind::Text) && kind("tags") == Some(Kind::List));
-        assert!(kind("role") == Some(Kind::Int) && kind("permissions") == Some(Kind::List) && kind("username") == Some(Kind::Text));
+        assert!(kind("parent_id") == Some(Kind::Int) && kind("username") == Some(Kind::Text));
         for blocked in USERS_ADMIN_BLOCKED_COLUMN.iter().filter(|name| **name != "id") {
             assert!(kind(blocked).is_none(), "{blocked}");
         }

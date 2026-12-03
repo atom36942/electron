@@ -105,8 +105,10 @@ Every route is listed there once with what it takes (`.add(Method::GET, "/page/{
 | `PUT /my/user-update` | The user's own `name`, `email`, `mobile`. |
 | `PUT /my/password-update` | The user's own password. |
 | `PUT /my/deactivate` | The user's own account, switched off, with a reason. |
-| `PUT /admin/user-update` | Another user's `name`, `email`, `mobile`. |
+| `POST /admin/user-create` | A new user: `username`, `password`, `role`. |
+| `PUT /admin/user-update` | Another user's columns, every one not blocked. |
 | `PUT /admin/password-update` | Another user's password. |
+| `PUT /admin/access-update` | Another user's `role` and `permissions`. |
 | `PUT /admin/deactivate` | Another user's account, switched off, with a reason. |
 | `PUT /admin/activate` | A deactivated account, switched on again. |
 
@@ -148,7 +150,9 @@ A route's first path part says whose data it touches. Routes are written for a u
 | `/my/user-update` | Allow list, `USERS_PROFILE_COLUMN` | Not the owner's to change until it is added to the list |
 | `/admin/user-update` | Block list, `USERS_ADMIN_BLOCKED_COLUMN`: every column but these | An admin's to change at once, with no code |
 - The admin's fields are read from `schema.json` at startup (`router::users_columns_set`), each of its column's kind, so the API page shows them. Postgres turns each JSON value into the column's type (`jsonb_populate_record`): a number, a list, a time written as text. A value it refuses answers 400 with its words; a rule of the table 400 `check failed: <its name>`; a null where the column allows none 400.
-- Blocked for an admin too, because Electron sets them or they have their own route: `id`, `created_at`, `created_by_id`, `updated_at`, `updated_by_id`, `deactivated_at`, `deactivated_by_id`, `deactivated_reason`, `password`, `password_changed_at`, `last_active_at`. `updated_at` is set by the database; `updated_by_id` is the admin.
+- Blocked for an admin too, because Electron sets them or they have their own route: `id`, `created_at`, `created_by_id`, `updated_at`, `updated_by_id`, `deactivated_at`, `deactivated_by_id`, `deactivated_reason`, `password`, `password_changed_at`, `last_active_at`, `role`, `permissions`. `updated_at` is set by the database; `updated_by_id` is the admin.
+- Each sensitive thing an admin does to a user is its own route, so it has its own permission, rate limit and line in the log: the password (`/admin/password-update`), deactivating (`/admin/deactivate`, `/admin/activate`), and what the user may do (`/admin/access-update`: `id` and `role`, `permissions`, or both; `permissions` is the list of route ids the user may call where a route asks for one, written whole). Someone allowed to edit names can then not hand out access.
+- `/admin/user-create` takes only what a login needs (`username`, `password`, `role`); the rest of the row is changed by the routes above. `created_by_id` is the admin.
 - Deactivating is its own action, like the password, so it has its own permission, rate limit and line in the log, and never happens through a stray field: `/my/deactivate` (body `reason`) by the owner, `/admin/deactivate` (`id`, `reason`) and `/admin/activate` (`id`) by an admin. It writes `deactivated_at`, `deactivated_by_id` (the owner or the admin) and `deactivated_reason`; activating clears all three. An owner cannot bring themself back: a deactivated user cannot log in. Already deactivated, or not deactivated, answers 409; the root user is never deactivated.
 - The owner is stopped once deactivated; an admin reaches any user. An unknown `id` answers 404 `user not found`.
 - Two refusals hold whoever asks, each saying why in its message: the root user (id 1) keeps its login name, role and state, so nobody can lock it out, and its password is never set by a route (`.env` sets it); role 1 is the root user's and no route gives it to anyone else.
