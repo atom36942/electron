@@ -96,7 +96,7 @@ async fn main() {
         log::retention_start(app.clone());
     }
     let router = router::create(app.clone());
-    let listener = match tokio::net::TcpListener::bind(("0.0.0.0", port)).await {
+    let listener = match tokio::net::TcpListener::bind((constant::BIND_ADDRESS, port)).await {
         Ok(listener) => listener,
         Err(error) => stop(&[format!("port {port} cannot be opened: {error}")]),
     };
@@ -121,11 +121,11 @@ async fn stop_asked() {
 
 // The host sets PORT (Azure and others do); without it the built-in port is used.
 fn port_read() -> u16 {
-    match std::env::var("PORT") {
+    match std::env::var(constant::PORT_ENV) {
         Err(_) => constant::PORT,
         Ok(value) => match value.parse() {
             Ok(port) => port,
-            Err(_) => stop(&[format!("PORT must be a number from 1 to 65535, got '{value}'")]),
+            Err(_) => stop(&[format!("{} must be a number from 1 to 65535, got '{value}'", constant::PORT_ENV)]),
         },
     }
 }

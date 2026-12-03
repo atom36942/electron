@@ -7,7 +7,7 @@ use std::time::{Duration, SystemTime};
 use deadpool_postgres::Pool;
 use tokio::sync::Notify;
 
-use crate::constant::{LOG_BUFFER_ROWS_MAX, LOG_ERROR_LENGTH_MAX, LOG_FLUSH_ROWS, LOG_FLUSH_SEC, LOG_RETENTION_CHECK_SEC, LOG_RETENTION_DAY};
+use crate::constant::{LOG_BUFFER_ROWS_MAX, LOG_ERROR_LENGTH_MAX, LOG_FLUSH_ROWS, LOG_FLUSH_SEC, LOG_METHOD, LOG_RETENTION_CHECK_SEC, LOG_RETENTION_DAY};
 use crate::App;
 
 pub struct Line {
@@ -21,15 +21,10 @@ pub struct Line {
     pub error: Option<String>,
 }
 
-// The code of a method in `log_api.method`: 1 GET, 2 POST, 3 PUT, 4 PATCH, 5 DELETE.
+// The code of a method in `log_api.method` (`LOG_METHOD`); HEAD is the GET it is answered by.
 pub fn method_code(method: &str) -> i16 {
-    match method {
-        "GET" | "HEAD" => 1,
-        "POST" => 2,
-        "PUT" => 3,
-        "PATCH" => 4,
-        _ => 5,
-    }
+    let method = if method == "HEAD" { "GET" } else { method };
+    LOG_METHOD.iter().find(|(name, _)| *name == method).map_or(0, |(_, code)| *code)
 }
 
 // The lines waiting to be written.

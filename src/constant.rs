@@ -1,6 +1,10 @@
 // Electron's built-in values. Not settings: changing one means a new build.
 
 pub const PORT: u16 = 3000;
+// The host sets the port through this environment variable (Azure and others do).
+pub const PORT_ENV: &str = "PORT";
+// Every network interface of the machine, so a host or a container can reach the server.
+pub const BIND_ADDRESS: &str = "0.0.0.0";
 // The most a request body may hold; a larger one is refused (413).
 pub const REQUEST_BODY_BYTES_MAX: usize = 2 * 1024 * 1024;
 
@@ -74,6 +78,8 @@ pub const LOG_ERROR_LENGTH_MAX: usize = 500;
 pub const LOG_RETENTION_DAY: i32 = 30;
 pub const LOG_RETENTION_CHECK_SEC: u64 = 24 * 3600;
 pub const LOG_TABLE: &str = "log_api";
+// the code of each method in `log_api.method`; HEAD is logged as the GET it is answered by
+pub const LOG_METHOD: [(&str, i16); 5] = [("GET", 1), ("POST", 2), ("PUT", 3), ("PATCH", 4), ("DELETE", 5)];
 // what a line holds, as `schema.json` must list it
 pub const LOG_COLUMN: [(&str, &str); 8] = [("created_at", "timestamptz"), ("created_by_id", "bigint"), ("api_id", "smallint"), ("method", "smallint"), ("status_code", "smallint"), ("response_time_ms", "integer"), ("ip_address", "text"), ("error", "text")];
 
@@ -110,3 +116,5 @@ pub const PGWEB_RESULT_ROWS_MAX: usize = 10000;
 pub const PGWEB_RESULT_BYTES_MAX: usize = 16 * 1024 * 1024;
 pub const PGWEB_INSERT_ROWS: usize = 500;
 pub const PGWEB_CHUNK_BYTES: usize = 65536;
+// a download waits when this many chunks are not yet taken by the browser, so a slow one never fills the memory
+pub const PGWEB_STREAM_QUEUE_CHUNKS: usize = 16;

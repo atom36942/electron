@@ -17,7 +17,7 @@ use deadpool_postgres::GenericClient;
 
 use super::encode::{self, Raw, Writer};
 use super::{flag, flag_or, ident, lock, pool_error, query_error, readable_once, text, timed, Connection};
-use crate::constant::{PGWEB_CHUNK_BYTES, PGWEB_INSERT_ROWS, PGWEB_QUERY_TIMEOUT_SEC, PGWEB_RESULT_BYTES_MAX, PGWEB_RESULT_ROWS_MAX, PGWEB_STREAM_TIMEOUT_SEC};
+use crate::constant::{PGWEB_CHUNK_BYTES, PGWEB_STREAM_QUEUE_CHUNKS, PGWEB_INSERT_ROWS, PGWEB_QUERY_TIMEOUT_SEC, PGWEB_RESULT_BYTES_MAX, PGWEB_RESULT_ROWS_MAX, PGWEB_STREAM_TIMEOUT_SEC};
 
 // SQL that reads rows but cannot be wrapped (SELECT INTO, a WITH that writes, a script) is run as typed.
 const SYNTAX_ERROR: &str = "42601";
@@ -343,7 +343,7 @@ pub async fn stream(connection: &Connection, body: &Value) -> Result<Response, S
     let client = if is_read_only { &connection.pool_read } else { &connection.pool }.get().await.map_err(pool_error)?;
 
     // The rows are written by a task that owns the connection; a small queue keeps a slow download from buffering the result.
-    let (sender, mut receiver) = mpsc::channel::<Result<Bytes, String>>(16);
+    let (sender, mut receiver) = mpsc::channel::<Result<Bytes, String>>(PGWEB_STREAM_QUEUE_CHUNKS);
     tokio::spawn(async move {
         let cancel = client.cancel_token();
         let work = async {
