@@ -821,8 +821,8 @@ fn an_admin_changes_another_users_profile_and_password() {
     let id: i64 = sql(&format!("SELECT id FROM users WHERE username = '{username}'"))[0].parse().unwrap();
     let admin = token(&login("admin", &root_password(), 1));
 
-    // only role 1: the user's own token is refused, and so is no token
-    assert_eq!(refused(PORT, "PUT", "/admin/user-update", Some(&user), json!({"id": id, "name": "x"})), (403, "role not allowed".to_string()));
+    // an admin route asks for its own permission: a user without it is refused, and so is no token
+    assert_eq!(refused(PORT, "PUT", "/admin/user-update", Some(&user), json!({"id": id, "name": "x"})), (403, "permission missing".to_string()));
     assert_eq!(refused(PORT, "PUT", "/admin/user-update", None, json!({"id": id, "name": "x"})), (401, "token missing".to_string()));
 
     // the profile: the same columns as /my, written for the user named by id, by the admin
@@ -849,7 +849,7 @@ fn an_admin_changes_another_users_profile_and_password() {
     assert_eq!(refused(PORT, "POST", "/admin/user-create", Some(&admin), json!({"username": made, "password": "password-1", "role": 3})), (409, "username already exists".to_string()));
     assert_eq!(refused(PORT, "POST", "/admin/user-create", Some(&admin), json!({"username": format!("{made}_2"), "password": "password-1", "role": 1})), (403, "role 1 is the root user's and cannot be given".to_string()));
     assert_eq!(refused(PORT, "POST", "/admin/user-create", Some(&admin), json!({"username": format!("{made}_2"), "password": "password-1", "role": 3, "name": "x"})), (400, "'name' is not accepted".to_string()));
-    assert_eq!(refused(PORT, "POST", "/admin/user-create", Some(&user), json!({"username": format!("{made}_2"), "password": "password-1", "role": 3})), (403, "role not allowed".to_string()));
+    assert_eq!(refused(PORT, "POST", "/admin/user-create", Some(&user), json!({"username": format!("{made}_2"), "password": "password-1", "role": 3})), (403, "permission missing".to_string()));
     sql(&format!("BEGIN; ALTER TABLE users DISABLE TRIGGER electron_delete_disabled; DELETE FROM users WHERE username = '{made}'; ALTER TABLE users ENABLE TRIGGER electron_delete_disabled; COMMIT"));
 
     // a blocked column, a column that does not exist, a value of the wrong kind, a value the table refuses
@@ -872,10 +872,18 @@ fn an_admin_changes_another_users_profile_and_password() {
     assert_eq!(login(&username, "password-2", 2).0, 200);
     assert_eq!(refused(PORT, "PUT", "/admin/password-update", Some(&admin), json!({"id": 1, "password": "password-9"})), (403, "the root user's password is config_root_user_password".to_string()));
 
+    // a permission is given route by route: with the id of user-read the user reads users, and
+    // still cannot change one; the root user holds every one of them from startup
+    let ids = |path: &str| serde_json::from_str::<Value>(include_str!("../api.json")).unwrap()[path]["id"].clone();
+    assert_eq!(call(PORT, "PUT", "/admin/access-update", Some(&admin), json!({"id": id, "permissions": [ids("GET /admin/user-read")]})).0, 200);
+    assert_eq!(call(PORT, "GET", "/admin/user-read?limit=1", Some(&user), Value::Null).0, 200);
+    assert_eq!(refused(PORT, "PUT", "/admin/user-update", Some(&user), json!({"id": id, "name": "x"})), (403, "permission missing".to_string()));
+    let asked: Vec<String> = serde_json::from_str::<Value>(include_str!("../api.json")).unwrap().as_object().unwrap().values().filter(|entry| entry["is_permission"] == true).map(|entry| entry["id"].to_string()).collect();
+    assert_eq!(sql(&format!("SELECT (permissions @> '{{{}}}')::text FROM users WHERE id = 1", asked.join(","))), ["true"]);
     // deactivating is its own action, with who did it and why; user-update no longer touches it
     assert_eq!(refused(PORT, "PUT", "/admin/user-update", Some(&admin), json!({"id": id, "deactivated_at": "2026-01-02T03:04:05Z"})), (400, "'deactivated_at' is not accepted".to_string()));
     assert_eq!(refused(PORT, "PUT", "/admin/deactivate", Some(&admin), json!({"id": id})), (400, "'reason' is required".to_string()));
-    assert_eq!(refused(PORT, "PUT", "/admin/deactivate", Some(&user), json!({"id": id, "reason": "x"})), (403, "role not allowed".to_string()));
+    assert_eq!(refused(PORT, "PUT", "/admin/deactivate", Some(&user), json!({"id": id, "reason": "x"})), (403, "permission missing".to_string()));
     assert_eq!(call(PORT, "PUT", "/admin/deactivate", Some(&admin), json!({"id": id, "reason": "left the company"})), (200, json!({"status": 1, "message": "deactivated"})));
     assert_eq!(sql(&format!("SELECT (deactivated_at IS NOT NULL)::text || ' ' || deactivated_by_id || ' ' || deactivated_reason FROM users WHERE id = {id}")), ["true 1 left the company"]);
     assert_eq!(refused(PORT, "PUT", "/admin/deactivate", Some(&admin), json!({"id": id, "reason": "again"})), (409, "user is already deactivated".to_string()));

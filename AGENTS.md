@@ -158,7 +158,7 @@ A route's first path part says whose data it touches. Routes are written for a u
 |---|---|---|
 | index (`/login`, `/signup`, `/token-refresh`) | None; each takes a credential and answers tokens | |
 | `/my` | Always (`is_token: true`) | The caller's own row, from the token |
-| `/admin` | Always, with `role` and/or `is_permission` in `api.json`, and `user_check_mode: postgres` so a role or permission taken away stops at once | Another user's row, named by `id` in the body |
+| `/admin` | Always, with `is_permission: true` in `api.json`, and `user_check_mode: postgres` so a permission taken away stops at once | Another user's row, named by `id` in the body |
 | `/public`, `/private` | To come | Shared data, never a user's account |
 
 - A user's row changes in two places only: its owner through `/my`, an admin through `/admin`. Both run the same code (`users::update`, `users::password_update`, told apart by `Changer`); what differs is which columns the body may hold, and both lists are constants:
@@ -173,7 +173,7 @@ A route's first path part says whose data it touches. Routes are written for a u
 - Deactivating is its own action, like the password, so it has its own permission, rate limit and line in the log, and never happens through a stray field: `/my/deactivate` (body `reason`) by the owner, `/admin/deactivate` (`id`, `reason`) and `/admin/activate` (`id`) by an admin. It writes `deactivated_at`, `deactivated_by_id` (the owner or the admin) and `deactivated_reason`; activating clears all three. An owner cannot bring themself back: a deactivated user cannot log in. Already deactivated, or not deactivated, answers 409; the root user is never deactivated.
 - The owner is stopped once deactivated; an admin reaches any user. An unknown `id` answers 404 `user not found`.
 - Two refusals hold whoever asks, each saying why in its message: the root user (id 1) keeps its login name, role and state, so nobody can lock it out, and its password is never set by a route (`.env` sets it); role 1 is the root user's and no route gives it to anyone else.
-- Every `/admin` route ships for role 1 only (`"role": [1]`).
+- Every `/admin` route ships by permission, not by role (`"role": null, "is_permission": true`): a user may call one when its id is in their `permissions`, so each person is given only the routes they need (`/admin/access-update` writes that list). The root user holds every one of them, given at each start.
 
 ## API page (`src/openapi.rs`, `src/api.html`)
 The list of every route and a runner for them, at `/page/api`.
