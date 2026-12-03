@@ -33,7 +33,7 @@ fn kind(kind: Kind) -> Value {
 fn schema(field: &crate::input::Field) -> Value {
     let mut schema = kind(field.kind);
     if let Some(default) = field.default {
-        schema["default"] = json!(default);
+        schema["default"] = if field.kind == Kind::Int { default.parse::<i64>().map_or(json!(default), |number| json!(number)) } else { json!(default) };
     }
     schema
 }
@@ -96,7 +96,8 @@ mod tests {
         assert_eq!(document["paths"]["/a"]["get"]["security"], json!([]));
         assert_eq!(operation["x-rate-limit"], json!({"limit": 5, "window_sec": 60}));
         assert_eq!(operation["parameters"], json!([{"name": "name", "in": "path", "required": true, "schema": {"type": "string"}}]));
-        assert_eq!(schema(&Field { name: "limit", kind: Kind::Int, is_required: false, default: Some(100) }), json!({"type": "integer", "default": 100}));
+        assert_eq!(schema(&Field { name: "limit", kind: Kind::Int, is_required: false, default: Some("100") }), json!({"type": "integer", "default": 100}));
+        assert_eq!(schema(&Field { name: "order", kind: Kind::Text, is_required: false, default: Some("id desc") }), json!({"type": "string", "default": "id desc"}));
         let schema = &operation["requestBody"]["content"]["application/json"]["schema"];
         assert_eq!(schema["required"], json!(["action"]));
         assert_eq!(schema["properties"]["note"]["type"], "string");

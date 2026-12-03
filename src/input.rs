@@ -26,8 +26,8 @@ pub struct Field {
     pub name: &'static str,
     pub kind: Kind,
     pub is_required: bool,
-    // what the route uses when the field is not sent, where that is one number: shown by the API list
-    pub default: Option<i64>,
+    // what the route uses when the field is not sent, written as it would be sent: shown by the API list
+    pub default: Option<&'static str>,
 }
 
 #[derive(Clone, Copy, PartialEq)]

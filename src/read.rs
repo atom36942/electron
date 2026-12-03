@@ -233,12 +233,15 @@ fn scalar(value: &Value, column: &str) -> Result<String, String> {
     }
 }
 
+// `column=*`: every column that may be read, the same as not sending `column`.
+pub const COLUMN_ALL: &str = "*";
+
 fn plan(table: &Table, tables: &Tables, request: &Request) -> Result<Plan, String> {
     let mut build = Build { table, values: Vec::new(), conditions: 0 };
 
     // 1. the columns: the ones named, or every one that may be read
     let columns: Vec<&str> = match request.column.as_deref() {
-        None => table.column.iter().map(|(name, _)| name.as_str()).collect(),
+        None | Some(COLUMN_ALL) => table.column.iter().map(|(name, _)| name.as_str()).collect(),
         Some(named) => named.split(',').map(str::trim).collect(),
     };
     for (position, column) in columns.iter().enumerate() {
@@ -458,6 +461,8 @@ mod tests {
     fn what_is_not_allowed_is_named() {
         let filter = |text: &str| refused(request(None, Some(text), None, None, None));
         assert_eq!(refused(request(Some("id,password"), None, None, None, None)), "column 'password' cannot be read");
+        assert_eq!(plan(&table(), &tables(), &request(Some("*"), None, Some("id desc"), None, None)).unwrap().sql, plan(&table(), &tables(), &Request::default()).unwrap().sql);
+        assert_eq!(refused(request(Some("*,id"), None, None, None, None)), "column '*' cannot be read");
         assert_eq!(refused(request(Some("id,id"), None, None, None, None)), "column 'id' is named twice");
         assert_eq!(filter("role = 2"), "filter is a JSON list of entries");
         assert_eq!(filter(r#"[["role", "=", 2, 3]]"#), "filter on 'role': '=' takes one value");

@@ -96,7 +96,20 @@ fn admin_user_update_input() -> Input {
 }
 const ADMIN_USER_PASSWORD_UPDATE: Input = body(&[USER_ID, text("password", true)]);
 // what a route that reads rows takes in its query string (`read.rs`)
-const READ: Input = Input { path: &[], query: &[text("column", false), text("filter", false), text("order", false), Field { name: "limit", kind: Kind::Int, is_required: false, default: Some(crate::constant::READ_LIMIT_DEFAULT as i64) }, text("after", false), text("relation", false)], body: None, is_bearer: false };
+// The defaults are what `read.rs` does when a key is not sent (a test holds the two together).
+const READ: Input = Input {
+    path: &[],
+    query: &[
+        Field { name: "column", kind: Kind::Text, is_required: false, default: Some(crate::read::COLUMN_ALL) },
+        text("filter", false),
+        Field { name: "order", kind: Kind::Text, is_required: false, default: Some("id desc") },
+        Field { name: "limit", kind: Kind::Int, is_required: false, default: Some("100") },
+        text("after", false),
+        text("relation", false),
+    ],
+    body: None,
+    is_bearer: false,
+};
 const ADMIN_USER_CREATE: Input = body(&[USERNAME, text("password", true), ROLE]);
 // what a user may do: either or both, each as it should be from now on
 const ADMIN_USER_ACCESS_UPDATE: Input = body(&[USER_ID, Field { name: "role", kind: Kind::Int, is_required: false, default: None }, Field { name: "permissions", kind: Kind::List, is_required: false, default: None }]);
@@ -309,6 +322,14 @@ async fn admin_user_activate(State(app): State<App>, Extension(user): Extension<
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    // The defaults the API list shows for a read are the ones the read engine uses.
+    #[test]
+    fn the_read_defaults_shown_are_the_ones_used() {
+        let default = |name: &str| READ.query.iter().find(|field| field.name == name).and_then(|field| field.default);
+        assert_eq!(default("limit"), Some(crate::constant::READ_LIMIT_DEFAULT.to_string().as_str()));
+        assert_eq!((default("column"), default("order")), (Some("*"), Some("id desc")));
+    }
 
     // What a route's path names between { } is what the route says it takes there.
     #[test]
