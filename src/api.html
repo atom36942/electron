@@ -305,7 +305,6 @@ button:disabled[data-tip]{pointer-events:none}    /* the hover tooltip finds dis
 .row-key-box{flex:0 0 180px;position:relative;display:flex;align-items:center}
 .row-key-fixed{flex:0 0 180px;padding:11px 14px;font-size:14px;border-radius:8px;border:1px solid rgba(var(--hl),.04);background:rgba(var(--hl),.02);color:var(--muted);cursor:default;box-sizing:border-box;white-space:nowrap}
 .req-star{color:var(--danger);margin-right:4px;font-weight:700}
-.row-info{position:absolute;right:8px;top:50%;transform:translateY(-50%);display:flex;align-items:center;z-index:11}
 .input-wrapper{position:relative;flex:1;display:flex;align-items:center}
 input,select{width:100%;height:auto;padding:12px 36px 12px 14px;font-size:14px;border-radius:8px;border:1px solid var(--line);background:var(--field);color:var(--text);box-sizing:border-box;font-family:inherit}
 input:focus,select:focus{outline:none;border-color:var(--accent)}
@@ -407,8 +406,6 @@ select.row-val{padding-right:64px}
 .curl-cards .modal-card{margin-bottom:0;flex-shrink:0}
 .curl-action{padding:4px;color:var(--muted);flex:0 0 auto}
 .curl-pre{margin:0;padding:12px;border-radius:6px;background:var(--field);border:1px solid var(--line);font-size:12px;line-height:1.55;white-space:pre-wrap;word-break:break-word;font-family:var(--mono);color:var(--text)}
-
-/* ==== info modal ==== */
 
 /* ==== paste cURL modal ==== */
 .paste-body{padding:20px;display:flex;flex-direction:column}
@@ -1688,7 +1685,7 @@ const mkRow = (ct, { k = "", v = "", t = "string", e = null, req = false, fixed 
   row.className = "input-row";
   const key = req
     ? `<div class="row-key-fixed"><span class="req-star">*</span>${esc(k)}</div><input type="hidden" class="row-key" value="${esc(k)}">`
-    : `<div class="row-key-box"><input type="text" class="row-key" value="${esc(k)}"${fixed ? ' readonly tabindex="-1"' : ""} aria-label="Name">${info ? `<div class="row-info">${info}</div>` : ""}</div>`;
+    : `<div class="row-key-box"><input type="text" class="row-key" value="${esc(k)}"${fixed ? ' readonly tabindex="-1"' : ""} aria-label="Name"></div>`;
   row.innerHTML = `${key}${valHtml(ct, v, t, e)}<button type="button" class="remove-btn" ${tipAttrs(req ? "Required parameter" : "Delete row")}${req ? " disabled" : ""}>${ICON.trash(16)}</button>`;
   const value = row.querySelector(".row-val");
   value.setAttribute("aria-label", k || "Value");
