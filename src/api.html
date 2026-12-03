@@ -1333,7 +1333,7 @@ const generateCurl = (cmdOrIdx, opts = {}) => {
     else if (authToken) h.push(header("Authorization", `Bearer ${authToken}`));
   }
   const hasHeader = name => hData.some(x => (x.k || "").toLowerCase() === name);
-  const qStr = qData.filter(x => x.k).map(x => `${encodeURIComponent(x.k)}=${encodeURIComponent(valueFor(x)).replace(/%7B/g, "{").replace(/%7D/g, "}")}`).join("&");
+  const qStr = qData.filter(x => x.k && (usePlaceholders || String(x.v ?? "").trim() !== "")).map(x => `${encodeURIComponent(x.k)}=${usePlaceholders ? placeholder(x) : encodeURIComponent(x.v)}`).join("&");    // as sent: an empty box is left out
   const url = location.origin + path + (qStr ? "?" + qStr : "");
   let body = [];
   if (live.raw != null) body = [`--data-raw ${shellQuote(live.raw)}`];    // a pasted non-JSON body, as it is
@@ -1783,7 +1783,7 @@ const executeCurrentApi = async () => {
     const params = ParamManager.getCurrent();
     let urlPath = command.p;
     params.u.forEach(x => { if (x.k) urlPath = urlPath.replace(`{${x.k}}`, encodeURIComponent(x.v || "null")) });
-    const qs = params.q.filter(x => x.k).map(x => `${encodeURIComponent(x.k)}=${encodeURIComponent(x.v || "null")}`).join("&");
+    const qs = params.q.filter(x => x.k && String(x.v ?? "").trim() !== "").map(x => `${encodeURIComponent(x.k)}=${encodeURIComponent(x.v)}`).join("&");    // an empty box is not sent: the route uses its own default
     const url = location.origin + urlPath + (qs ? "?" + qs : "");
     const h = {};
     if (command.p !== "/token-refresh" && Page.loggedIn()) await Page.tokenFresh();    // e.g. after the laptop slept: renew before sending, not after a 401

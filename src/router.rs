@@ -49,13 +49,13 @@ fn routes() -> Routes {
 
 // What the routes take; a route that takes nothing has `NONE`.
 const fn text(name: &'static str, is_required: bool) -> Field {
-    Field { name, kind: Kind::Text, is_required }
+    Field { name, kind: Kind::Text, is_required, default: None }
 }
 const fn body(field: &'static [Field]) -> Input {
     Input { path: &[], body: Some(Body { field, is_open: false }), query: &[], is_bearer: false }
 }
 const USERNAME: Field = text("username", true);
-const ROLE: Field = Field { name: "role", kind: Kind::Int, is_required: true };
+const ROLE: Field = Field { name: "role", kind: Kind::Int, is_required: true, default: None };
 const SIGNUP: Input = body(&[USERNAME, text("password", true), ROLE]);
 const LOGIN: Input = body(&[USERNAME, text("password", true), ROLE]);
 const TOKEN_REFRESH: Input = Input { path: &[], body: None, query: &[], is_bearer: true };
@@ -72,7 +72,7 @@ const MY_PROFILE_FIELD: [Field; USERS_PROFILE_COLUMN.len()] = {
     fields
 };
 const MY_PROFILE_UPDATE: Input = body(&MY_PROFILE_FIELD);
-const USER_ID: Field = Field { name: "id", kind: Kind::Int, is_required: true };
+const USER_ID: Field = Field { name: "id", kind: Kind::Int, is_required: true, default: None };
 // The user's id, then every column of `users` in `schema.json` that is not blocked, each of its
 // own kind: known only once the schema is read, so set at startup and not written here.
 static ADMIN_USER_FIELD: std::sync::OnceLock<&'static [Field]> = std::sync::OnceLock::new();
@@ -86,7 +86,7 @@ fn admin_user_fields(schema: &crate::schema::Schema) -> Vec<Field> {
     let mut fields = vec![USER_ID];
     for column in columns.iter().filter(|column| !USERS_ADMIN_BLOCKED_COLUMN.contains(&column.name.as_str())) {
         // kept for as long as the server runs, like the routes themselves
-        fields.push(Field { name: Box::leak(column.name.clone().into_boxed_str()), kind: Kind::of(&column.datatype), is_required: false });
+        fields.push(Field { name: Box::leak(column.name.clone().into_boxed_str()), kind: Kind::of(&column.datatype), is_required: false, default: None });
     }
     fields
 }
@@ -96,10 +96,10 @@ fn admin_user_update_input() -> Input {
 }
 const ADMIN_USER_PASSWORD_UPDATE: Input = body(&[USER_ID, text("password", true)]);
 // what a route that reads rows takes in its query string (`read.rs`)
-const READ: Input = Input { path: &[], query: &[text("column", false), text("filter", false), text("order", false), Field { name: "limit", kind: Kind::Int, is_required: false }, text("after", false), text("relation", false)], body: None, is_bearer: false };
+const READ: Input = Input { path: &[], query: &[text("column", false), text("filter", false), text("order", false), Field { name: "limit", kind: Kind::Int, is_required: false, default: Some(crate::constant::READ_LIMIT_DEFAULT as i64) }, text("after", false), text("relation", false)], body: None, is_bearer: false };
 const ADMIN_USER_CREATE: Input = body(&[USERNAME, text("password", true), ROLE]);
 // what a user may do: either or both, each as it should be from now on
-const ADMIN_USER_ACCESS_UPDATE: Input = body(&[USER_ID, Field { name: "role", kind: Kind::Int, is_required: false }, Field { name: "permissions", kind: Kind::List, is_required: false }]);
+const ADMIN_USER_ACCESS_UPDATE: Input = body(&[USER_ID, Field { name: "role", kind: Kind::Int, is_required: false, default: None }, Field { name: "permissions", kind: Kind::List, is_required: false, default: None }]);
 const MY_ACCOUNT_DEACTIVATE: Input = body(&[text("reason", true)]);
 const ADMIN_USER_DEACTIVATE: Input = body(&[USER_ID, text("reason", true)]);
 const ADMIN_USER_ACTIVATE: Input = body(&[USER_ID]);
