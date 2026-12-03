@@ -148,7 +148,8 @@ impl Deployment {
             .env("config_token_secret_key", TOKEN_SECRET_KEY)
             .env("config_root_user_password", ROOT_USER_PASSWORD)
             .env("config_is_read_only", self.is_read_only.to_string())
-            .env("config_signup_role", "2");
+            .env("config_signup_role", "2")
+            .env("config_is_behind_proxy", "false");
         command
     }
 

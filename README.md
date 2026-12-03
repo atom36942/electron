@@ -8,7 +8,7 @@ It gives you users with login, routes you can lock by token, role and permission
 
 You need Rust and a Postgres database.
 
-1. Create `.env` in this folder with these five keys, one `key=value` per line, no quotes:
+1. Create `.env` in this folder with these six keys, one `key=value` per line, no quotes:
 
 | Key | Value |
 |---|---|
@@ -17,6 +17,7 @@ You need Rust and a Postgres database.
 | `config_root_user_password` | 8 or more characters; the password of the user `admin` |
 | `config_is_read_only` | `false`; `true` only on a read replica |
 | `config_signup_role` | The roles anyone may sign up as (`2`, or `2,3`); `none` for no signup |
+| `config_is_behind_proxy` | `false` when the server is reached directly; `true` behind a proxy such as Azure or nginx |
 
 2. Run it:
 

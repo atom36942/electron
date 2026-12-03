@@ -14,7 +14,7 @@ use axum::response::{IntoResponse, Response};
 use futures_util::FutureExt;
 use serde::{Deserialize, Serialize};
 
-use crate::constant::{RATE_LIMIT_CLEANUP_SEC, ROOT_USER_ID};
+use crate::constant::{PROXY_ADDRESS_HEADER, RATE_LIMIT_CLEANUP_SEC, ROOT_USER_ID};
 use crate::load::written;
 use crate::response::{method_not_allowed, route_not_found, Failure};
 use crate::token;
@@ -78,24 +78,40 @@ pub async fn check(State(app): State<App>, ConnectInfo(address): ConnectInfo<Soc
         return route_not_found().into_response();
     }
 
-    // 2. the rate limit
+    // 2. the token, then who the caller is, their role and their permission
+    let mut counted = Counted::Address(caller(app.config.config_is_behind_proxy, address.ip(), request.headers()));
+    if entry.is_token {
+        match user_check(&app, entry, request.headers()).await {
+            Ok(user) => {
+                counted = Counted::User(user.id);
+                request.extensions_mut().insert(user);
+            }
+            Err(failure) => return failure.into_response(),
+        }
+    }
+
+    // 3. the rate limit: per user on a route with a token, per address on one without
     if let Some(rate_limit) = entry.rate_limit {
-        if let Err(retry_sec) = app.rate_limit_counters.hit(entry.id, address.ip().to_canonical(), rate_limit, Instant::now()) {
+        if let Err(retry_sec) = app.rate_limit_counters.hit(entry.id, counted, rate_limit, Instant::now()) {
             let failure = Failure::new(StatusCode::TOO_MANY_REQUESTS, format!("rate limit reached: try again in {retry_sec} seconds"));
             return ([(header::RETRY_AFTER, retry_sec.to_string())], failure).into_response();
         }
     }
 
-    // 3. the token, then who the caller is, their role and their permission
-    if entry.is_token {
-        match user_check(&app, entry, request.headers()).await {
-            Ok(user) => drop(request.extensions_mut().insert(user)),
-            Err(failure) => return failure.into_response(),
-        }
-    }
-
     // 4. the route
     caught(next.run(request)).await
+}
+
+// The address of whoever made the request. Directly reached, it is the connecting address, and
+// the proxy header is ignored: anyone could write one. Behind a proxy every request connects from
+// the proxy, which adds the address it received the request from as the last entry of its header
+// (Azure writes it with its port); earlier entries are what the caller claimed, so are not trusted.
+fn caller(is_behind_proxy: bool, connecting: IpAddr, headers: &HeaderMap) -> IpAddr {
+    let forwarded = || {
+        let last = headers.get(PROXY_ADDRESS_HEADER)?.to_str().ok()?.rsplit(',').next()?.trim();
+        last.parse::<IpAddr>().ok().or_else(|| last.parse::<SocketAddr>().ok().map(|address| address.ip()))
+    };
+    is_behind_proxy.then(forwarded).flatten().unwrap_or(connecting).to_canonical()
 }
 
 // A route that crashes answers 500 in the usual shape instead of closing the connection. The
@@ -137,7 +153,15 @@ async fn user_check(app: &App, entry: &Entry, headers: &HeaderMap) -> Result<Use
 
 // How many calls each caller has made to each route in its current window, in memory.
 // A window starts at a caller's first call and lasts `window_sec`.
-pub struct RateLimitCounters(Mutex<HashMap<(u32, IpAddr), Window>>);
+pub struct RateLimitCounters(Mutex<HashMap<(u32, Counted), Window>>);
+
+// Who a call is counted for: the user of the token, so each person has their own count wherever
+// they are; without a token, the address the call came from.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum Counted {
+    User(i64),
+    Address(IpAddr),
+}
 
 struct Window {
     count: u32,
@@ -150,7 +174,7 @@ impl RateLimitCounters {
     }
 
     // Counts one call. Over the limit: the seconds until the window ends.
-    fn hit(&self, id: u32, caller: IpAddr, rate_limit: RateLimit, now: Instant) -> Result<(), u64> {
+    fn hit(&self, id: u32, caller: Counted, rate_limit: RateLimit, now: Instant) -> Result<(), u64> {
         let mut windows = self.0.lock().expect("no code panics while holding this lock");
         let window = windows.entry((id, caller)).or_insert(Window { count: 0, end: now });
         if now >= window.end {
@@ -193,10 +217,10 @@ mod tests {
     fn calls_over_the_limit_are_refused_until_the_window_ends() {
         let counters = RateLimitCounters::new();
         let start = Instant::now();
-        assert_eq!(counters.hit(1, caller(1), TWO_PER_MINUTE, start), Ok(()));
-        assert_eq!(counters.hit(1, caller(1), TWO_PER_MINUTE, start + Duration::from_secs(10)), Ok(()));
-        assert_eq!(counters.hit(1, caller(1), TWO_PER_MINUTE, start + Duration::from_secs(20)), Err(41));
-        assert_eq!(counters.hit(1, caller(1), TWO_PER_MINUTE, start + Duration::from_secs(60)), Ok(()));
+        assert_eq!(counters.hit(1, Counted::Address(caller(1)), TWO_PER_MINUTE, start), Ok(()));
+        assert_eq!(counters.hit(1, Counted::Address(caller(1)), TWO_PER_MINUTE, start + Duration::from_secs(10)), Ok(()));
+        assert_eq!(counters.hit(1, Counted::Address(caller(1)), TWO_PER_MINUTE, start + Duration::from_secs(20)), Err(41));
+        assert_eq!(counters.hit(1, Counted::Address(caller(1)), TWO_PER_MINUTE, start + Duration::from_secs(60)), Ok(()));
     }
 
     #[test]
@@ -204,18 +228,30 @@ mod tests {
         let counters = RateLimitCounters::new();
         let now = Instant::now();
         let one_per_minute = RateLimit { limit: 1, window_sec: 60 };
-        assert_eq!(counters.hit(1, caller(1), one_per_minute, now), Ok(()));
-        assert_eq!(counters.hit(1, caller(2), one_per_minute, now), Ok(()));
-        assert_eq!(counters.hit(2, caller(1), one_per_minute, now), Ok(()));
-        assert!(counters.hit(1, caller(1), one_per_minute, now).is_err());
+        assert_eq!(counters.hit(1, Counted::Address(caller(1)), one_per_minute, now), Ok(()));
+        assert_eq!(counters.hit(1, Counted::Address(caller(2)), one_per_minute, now), Ok(()));
+        assert_eq!(counters.hit(2, Counted::Address(caller(1)), one_per_minute, now), Ok(()));
+        assert!(counters.hit(1, Counted::Address(caller(1)), one_per_minute, now).is_err());
+    }
+
+    #[test]
+    fn a_user_and_an_address_are_counted_apart() {
+        let counters = RateLimitCounters::new();
+        let now = Instant::now();
+        let one_per_minute = RateLimit { limit: 1, window_sec: 60 };
+        // two users from one address each have their own count; the address has its own too
+        assert_eq!(counters.hit(1, Counted::User(7), one_per_minute, now), Ok(()));
+        assert_eq!(counters.hit(1, Counted::User(8), one_per_minute, now), Ok(()));
+        assert_eq!(counters.hit(1, Counted::Address(caller(1)), one_per_minute, now), Ok(()));
+        assert!(counters.hit(1, Counted::User(7), one_per_minute, now).is_err());
     }
 
     #[test]
     fn ended_windows_are_removed() {
         let counters = RateLimitCounters::new();
         let start = Instant::now();
-        counters.hit(1, caller(1), TWO_PER_MINUTE, start).unwrap();
-        counters.hit(1, caller(2), TWO_PER_MINUTE, start + Duration::from_secs(30)).unwrap();
+        counters.hit(1, Counted::Address(caller(1)), TWO_PER_MINUTE, start).unwrap();
+        counters.hit(1, Counted::Address(caller(2)), TWO_PER_MINUTE, start + Duration::from_secs(30)).unwrap();
         counters.cleanup(start + Duration::from_secs(70));
         assert_eq!(counters.0.lock().unwrap().len(), 1);
     }
@@ -228,6 +264,26 @@ mod tests {
         assert!(serde_json::from_str::<Entry>(r#"{"id": 1, "is_active": true, "is_token": true, "role": null, "is_permission": false, "user_check_mode": "memory", "rate_limit": null}"#).unwrap_err().to_string().contains("unknown variant `memory`"));
         assert!(serde_json::from_str::<Entry>(r#"{"id": 1, "is_active": true, "is_token": false, "role": null, "is_permission": false, "user_check_mode": null, "rate_limit": null, "cache": null}"#).unwrap_err().to_string().contains("unknown field `cache`"));
         assert!(serde_json::from_str::<Entry>(r#"{"id": 1, "is_active": true, "is_token": false, "role": null, "is_permission": false, "user_check_mode": null, "rate_limit": {"limit": 5}}"#).unwrap_err().to_string().contains("missing field `window_sec`"));
+    }
+
+    #[test]
+    fn the_caller_is_the_proxy_header_only_behind_a_proxy() {
+        let connecting = caller(9);
+        let with = |value: &str| {
+            let mut headers = HeaderMap::new();
+            headers.insert(PROXY_ADDRESS_HEADER, value.parse().unwrap());
+            headers
+        };
+        let from = |is_behind_proxy, headers: &HeaderMap| super::caller(is_behind_proxy, connecting, headers);
+        // reached directly: the header is ignored, whatever it says
+        assert_eq!(from(false, &with("1.2.3.4")), connecting);
+        // behind a proxy: the last entry, with or without a port; what the caller claimed before it is not trusted
+        assert_eq!(from(true, &with("1.2.3.4")), IpAddr::from([1, 2, 3, 4]));
+        assert_eq!(from(true, &with("9.9.9.9, 1.2.3.4:5678")), IpAddr::from([1, 2, 3, 4]));
+        assert_eq!(from(true, &with("2001:db8::1")), "2001:db8::1".parse::<IpAddr>().unwrap());
+        // no header, or one that is not an address: the connecting address
+        assert_eq!(from(true, &HeaderMap::new()), connecting);
+        assert_eq!(from(true, &with("unknown")), connecting);
     }
 
     #[tokio::test]

@@ -63,6 +63,8 @@ pub const API_TITLE: &str = "Electron";
 pub const OPENAPI_VERSION: &str = "3.1.0";
 pub const API_METHOD: [&str; 5] = ["GET", "POST", "PUT", "PATCH", "DELETE"];
 pub const RATE_LIMIT_CLEANUP_SEC: u64 = 60;
+// Where a proxy writes the address of the caller it received; read only when `config_is_behind_proxy`.
+pub const PROXY_ADDRESS_HEADER: &str = "x-forwarded-for";
 
 // pgweb
 pub const PGWEB_POOL_SIZE_MAX: usize = 4;

@@ -12,7 +12,8 @@ const KEY_TOKEN_SECRET_KEY: &str = "config_token_secret_key";
 const KEY_ROOT_USER_PASSWORD: &str = "config_root_user_password";
 const KEY_IS_READ_ONLY: &str = "config_is_read_only";
 const KEY_SIGNUP_ROLE: &str = "config_signup_role";
-const KEYS: [&str; 5] = [KEY_POSTGRES_URL, KEY_TOKEN_SECRET_KEY, KEY_ROOT_USER_PASSWORD, KEY_IS_READ_ONLY, KEY_SIGNUP_ROLE];
+const KEY_IS_BEHIND_PROXY: &str = "config_is_behind_proxy";
+const KEYS: [&str; 6] = [KEY_POSTGRES_URL, KEY_TOKEN_SECRET_KEY, KEY_ROOT_USER_PASSWORD, KEY_IS_READ_ONLY, KEY_SIGNUP_ROLE, KEY_IS_BEHIND_PROXY];
 
 // One source, never both: the `.env` file in the folder Electron is started from; only when that
 // file does not exist, the process environment (how a host such as Azure passes settings).
@@ -117,6 +118,7 @@ fn check(pairs: Vec<(String, String)>) -> Result<(Config, Vec<i16>), Vec<String>
         }
     };
     let is_read_only = flag(KEY_IS_READ_ONLY);
+    let is_behind_proxy = flag(KEY_IS_BEHIND_PROXY);
     // the roles anyone may sign up as; never the root user's role
     let signup_role_text = value(KEY_SIGNUP_ROLE);
     let mut signup_role: Vec<i16> = Vec::new();
@@ -140,6 +142,7 @@ fn check(pairs: Vec<(String, String)>) -> Result<(Config, Vec<i16>), Vec<String>
         config_root_user_password: root_user_password,
         config_is_read_only: is_read_only,
         config_signup_role: signup_role_text,
+        config_is_behind_proxy: is_behind_proxy,
     }, signup_role))
 }
 
@@ -217,7 +220,7 @@ fn api_check(api: &Api, route_keys: &[String]) -> Vec<String> {
 mod tests {
     use super::*;
 
-    const GOOD: &str = "# electron\nconfig_postgres_url=postgres://localhost/electron_agent?sslmode=disable\n\nconfig_token_secret_key=0123456789abcdef0123456789abcdef\nconfig_root_user_password=password-1\nconfig_is_read_only=false\nconfig_signup_role=2,3\n";
+    const GOOD: &str = "# electron\nconfig_postgres_url=postgres://localhost/electron_agent?sslmode=disable\n\nconfig_token_secret_key=0123456789abcdef0123456789abcdef\nconfig_root_user_password=password-1\nconfig_is_read_only=false\nconfig_signup_role=2,3\nconfig_is_behind_proxy=false\n";
 
     fn keys(text: &str) -> Result<Config, Vec<String>> {
         check(file_pairs(text)?).map(|(config, _)| config)
@@ -241,13 +244,14 @@ mod tests {
     }
 
     #[test]
-    fn five_keys_are_read() {
+    fn six_keys_are_read() {
         let config = keys(GOOD).ok().expect("the settings are accepted");
         assert_eq!(config.config_postgres_url, "postgres://localhost/electron_agent?sslmode=disable");
         assert_eq!(config.config_token_secret_key, "0123456789abcdef0123456789abcdef");
         assert_eq!(config.config_root_user_password, "password-1");
         assert!(!config.config_is_read_only);
         assert_eq!(config.config_signup_role, "2,3");
+        assert!(!config.config_is_behind_proxy);
     }
 
     #[test]
@@ -294,7 +298,7 @@ mod tests {
 
     #[test]
     fn line_without_equals_stops() {
-        assert_eq!(errors(&format!("{GOOD}hello\n")), [".env line 8: expected key=value"]);
+        assert_eq!(errors(&format!("{GOOD}hello\n")), [".env line 9: expected key=value"]);
     }
 
     #[test]

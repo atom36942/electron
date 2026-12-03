@@ -19,7 +19,7 @@ A minimal Postgres-first server in Rust: Postgres and one server, nothing else. 
 ## Settings
 The single source of truth is `src/config.rs`: the `Config` struct holds exactly the settings needed to start the project, each field named as its `.env` key, and nothing else. Anything derived from them (the loaded schema, its shape) is internal and lives in the code that uses it. `src/load.rs` reads and checks them; a test fails when a key is not a field of `Config`. The code reads a setting only as `config.<key>` (`config.config_is_read_only`).
 
-This project has 5 settings, all mandatory, all in `.env`:
+This project has 6 settings, all mandatory, all in `.env`:
 | Key | Value |
 |---|---|
 | `config_postgres_url` | The one Postgres database |
@@ -27,12 +27,14 @@ This project has 5 settings, all mandatory, all in `.env`:
 | `config_root_user_password` | Password of the root user; 8+ characters |
 | `config_is_read_only` | `false`: the main database. `true`: a read replica |
 | `config_signup_role` | The roles anyone may sign up as: `2`, or `2,3`; `none`: no signup. Never role 1 |
+| `config_is_behind_proxy` | `false`: reached directly. `true`: a proxy (Azure, nginx) stands in front |
 
 - `.env`: one `key=value` per line, no quotes. A missing, empty, repeated or unknown key stops startup. There is no `.env.example`; this table and `src/config.rs` are the list.
 - A value that fits on one line is written in `.env`. A value with structure is a JSON file beside it, with a fixed name: `schema.json` (the tables) and `api.json` (one entry per route), read from the folder Electron is started from (`SCHEMA_FILE`, `API_FILE`). How a project extends them is decided once Electron is complete.
 - A key is added only when a deployer must consciously choose it, and in `src/config.rs`, `src/load.rs` and this table together. Everything else is a standard in `src/constant.rs`, which nothing outside overrides except `PORT` (the host sets it). What belongs in `constant.rs`: every value a later version may reasonably change (limits, lifetimes, sizes, lists such as `USERS_PROFILE_COLUMN`), named with its unit. What does not: a message (written where it is raised), and Electron's own fixed names (its `electron_*` guards, the token format).
 - Source: `.env` in the folder Electron is started from; only when that file does not exist, the process environment (how a host passes settings). Never both.
 - `config_postgres_url` decides encryption with its `sslmode` (`postgres::tls`, for Electron's database and PgWeb's): `require` (it must be encrypted, and the server's certificate and name are checked against the public authorities), `disable` (never), or nothing written (when the server offers it).
+- `config_is_behind_proxy` decides who the caller is (`middleware::caller`), which the rate limit counts by. `false`: the connecting address, and the proxy header is ignored, since anyone could write one. `true`: every request connects from the proxy, so the caller is the last entry of `X-Forwarded-For`, the one the proxy itself added; earlier entries are the caller's own claim and are not trusted.
 - `config_is_read_only=true` is one fact every writing part asks: the schema is only checked, never applied, and every connection is opened read-only, so Postgres refuses any write. `false` on a read-only database stops startup.
 
 ## Schema (`schema.json`, `src/schema.rs`, `src/migrate.rs`)
@@ -71,11 +73,11 @@ One entry per route, keyed `"METHOD /path"` exactly as `router.rs` lists it. Eve
 | `role` | `null` or a list (`[2, 3]`) | The roles that may call it, else 403 `role not allowed` |
 | `is_permission` | `true` / `false` | `true`: the route's `id` must be in the user's `permissions`, else 403 `permission missing` |
 | `user_check_mode` | `null`, `"token"`, `"postgres"` | Where role and permissions come from. `token`: the token, no read; a change or a deactivation reaches the user at their next token. `postgres`: the `users` row, read on every request; applies at once (403 `account deactivated`) |
-| `rate_limit` | `null` or `{"limit", "window_sec"}` | Calls one address may make per window; over it 429 with `Retry-After` |
+| `rate_limit` | `null` or `{"limit", "window_sec"}` | Calls one caller may make per window; over it 429 with `Retry-After`. The caller is the user on a route with a token, the address on one without |
 
 - The closed loop, checked at startup (`src/load.rs`): every route has an entry and every entry has a route; ids are unique. A test fails when the repo's `api.json` and the routes differ.
-- One middleware (`middleware::check`) runs before every route, in this order: 1 the entry (`HEAD` uses the `GET` entry), 2 the rate limit, 3 the token, the user, the role, the permission, 4 the route (a route that crashes answers 500 `something went wrong`; the crash is printed with its file and line). A route behind a token finds the caller as `Extension<User>` (`id`, `role`, `permissions`). The root user (id 1) passes the role and permission checks. Nothing else decides whether a request may proceed. A path or method no route has never reaches it.
-- State is in memory, one process: rate limit windows start at a caller's first call; ended ones are removed on a timer.
+- One middleware (`middleware::check`) runs before every route, in this order: 1 the entry (`HEAD` uses the `GET` entry), 2 the token, the user, the role, the permission, 3 the rate limit, 4 the route (a route that crashes answers 500 `something went wrong`; the crash is printed with its file and line). A route behind a token finds the caller as `Extension<User>` (`id`, `role`, `permissions`). The root user (id 1) passes the role and permission checks. Nothing else decides whether a request may proceed. A path or method no route has never reaches it.
+- State is in memory, one process: rate limit windows start at a caller's first call; ended ones are removed on a timer. On a token route the token is checked first, so a call without a valid one answers 401 and is not counted; guessing is limited where it happens, on `/login` and `/signup`, by address.
 - The token keys must agree, checked at startup: `is_token: false` needs `role` and `user_check_mode` `null` and `is_permission: false`; `is_token: true` needs a `user_check_mode`; `is_permission: true` needs `postgres`; `role` is never `[]`.
 - A key is added to `Entry` and to every entry of `api.json` in the step that builds its feature. Decided and still to come: `cache` (`ttl_sec`, `is_per_user`, kept in memory only) with the cache; `is_log` with the log. `user_check_mode` stays at two values: there is no memory copy of the users.
 
@@ -151,4 +153,4 @@ A database tool beside Electron, separate from Electron's own database: it conne
 - Never print `.env` values (key names only). Commit and push only when asked.
 
 ## Not yet
-The rate limit counts by the connecting address, so behind a proxy every caller shares one count, and it is not yet counted per user on token routes; no foreign keys (`parent_id`, `created_by_id` are plain numbers). Left out of `schema.json` until its feature is built: labels for codes (Atom's `int_mapping`), generated columns (with search), log buffer and retention (with the API log), more datatypes. An encrypted connection has not been run against a real hosted database yet.
+No foreign keys (`parent_id`, `created_by_id` are plain numbers). Left out of `schema.json` until its feature is built: labels for codes (Atom's `int_mapping`), generated columns (with search), log buffer and retention (with the API log), more datatypes. An encrypted connection has not been run against a real hosted database yet.

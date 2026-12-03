@@ -47,6 +47,7 @@ async fn main() {
     println!("electron: {} read (tables: {})", constant::SCHEMA_FILE, postgres_schema.table.len());
     println!("electron: {} read (routes: {})", constant::API_FILE, api.len());
     println!("electron: config_signup_role={}", config.config_signup_role);
+    println!("electron: config_is_behind_proxy={}", config.config_is_behind_proxy);
 
     // 2. postgres
     let pool = match postgres::pool_create(&config.config_postgres_url, config.config_is_read_only, constant::POSTGRES_POOL_SIZE_MAX) {
