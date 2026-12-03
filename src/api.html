@@ -118,9 +118,6 @@ dialog.dlg .dlg-actions button:not(.kv-btn){height:var(--control-h);padding:0 14
 .kv-value{display:flex;align-items:center;justify-content:flex-end;gap:8px;min-width:0;text-align:right;overflow-wrap:anywhere}
 .kv-value:has(.kv-input){flex:1 1 auto}
 .kv .cell{display:flex;align-items:center;justify-content:flex-end;gap:8px}
-.permissions-open{display:inline-grid;place-items:center;width:26px;height:26px;padding:0;border:1px solid var(--line-strong);border-radius:var(--radius);background:var(--card);color:var(--primary);font-weight:700;line-height:1;cursor:pointer}
-.permissions-open:hover:not(:disabled){border-color:var(--accent);background:rgba(var(--hl),.08)}
-.permissions-none{display:inline-grid;place-items:center;width:26px;color:var(--muted)}
 .permissions-table{width:100%;border-collapse:collapse;font-size:var(--fs-small)}
 .permissions-table th,.permissions-table td{padding:8px 10px;border-bottom:1px solid var(--line);text-align:left;background:none}
 .permissions-table th{color:var(--muted);font-weight:600}
@@ -1080,12 +1077,12 @@ const Page = (() => {
   const menuToggle = open => { const isOpen = open ?? el("accountMenu").hidden; el("accountMenu").hidden = !isOpen; el("accountBtn").setAttribute("aria-expanded", String(isOpen)) };
   const roleText = role => role == null ? "-" : esc(String(role));    // the role's number, as users.role stores it
   // the route ids as stored, comma separated ("136, 137"); "None" when there are none: a user tells the developer the numbers, the labels are in the backend
-  // Permissions: a ✓ when the user holds any (a click lists them: ID and Name, the name being the route with that id from PAGE.permissionNames, "-" without one), a ✗ when none
-  const permissionsCell = u => { const ids = Array.isArray(u.permissions) ? u.permissions : []; return ids.length ? `<button type="button" class="permissions-open" data-user="${esc(String(u.id))}" data-permissions="${esc(ids.join(","))}" aria-label="Show permissions" data-tip="Show permissions">✓</button>` : '<span class="permissions-none" data-tip="No permissions">✗</span>' };
+  // Permissions: users.permissions as it is stored, for every user alike: how many, and an eye that lists them (ID and Name, the name being the route with that id from PAGE.permissionNames, "-" without one; "No permissions." when the list is empty)
+  const permissionsCell = u => { const ids = Array.isArray(u.permissions) ? u.permissions : []; return `<span class="cell"><span>${ids.length}</span><button type="button" class="kv-btn permissions-open" data-user="${esc(String(u.id))}" data-permissions="${esc(ids.join(","))}" aria-label="Show permissions" data-tip="Show permissions">${ICON.eye}</button></span>` };
   const permissionsOpen = button => {
-    const names = PAGE.permissionNames?.() || {}, ids = button.dataset.permissions.split(",").map(Number).sort((x, y) => x - y);
+    const names = PAGE.permissionNames?.() || {}, ids = button.dataset.permissions.split(",").filter(Boolean).map(Number).sort((x, y) => x - y);
     el("permissionsSub").textContent = `ID ${button.dataset.user}`;
-    el("permissionsBody").innerHTML = `<table class="permissions-table"><thead><tr><th>ID</th><th>Name</th></tr></thead><tbody>${ids.map(id => `<tr><td>${id}</td><td>${esc(names[id] ?? "-")}</td></tr>`).join("")}</tbody></table>`;
+    el("permissionsBody").innerHTML = !ids.length ? '<p class="confirm-text">No permissions.</p>' : `<table class="permissions-table"><thead><tr><th>ID</th><th>Name</th></tr></thead><tbody>${ids.map(id => `<tr><td>${id}</td><td>${esc(names[id] ?? "-")}</td></tr>`).join("")}</tbody></table>`;
     el("permissionsDialog").showModal();
   };
   const usernameCell = u => u.username ? `<span class="cell"><span>${esc(u.username)}</span><button type="button" class="kv-btn" data-copy="${esc(u.username)}" aria-label="Copy username">${ICON.copy}</button></span>` : "-";
