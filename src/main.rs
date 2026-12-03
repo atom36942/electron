@@ -76,7 +76,7 @@ async fn main() {
         }
         // 4. the root user
         if postgres_schema.control.is_root_user_set {
-            match users::root_set(&pool, &config.config_root_user_password).await {
+            match users::root_set(&pool, &config.config_root_user_password, &middleware::permission_ids(&api)).await {
                 Ok(done) => println!("electron: root user {done}"),
                 Err(error) => stop(&[error]),
             }

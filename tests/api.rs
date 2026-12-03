@@ -841,6 +841,8 @@ fn an_admin_changes_another_users_profile_and_password() {
     assert_eq!(refused(PORT, "PUT", "/admin/user-update", Some(&admin), json!({"id": id, "role": null})), (400, "'role' cannot be null".to_string()));
     assert_eq!(refused(PORT, "PUT", "/admin/user-update", Some(&admin), json!({"id": id, "role": 0})), (400, "check failed: users_role_min".to_string()));
     assert_eq!(refused(PORT, "PUT", "/admin/user-update", Some(&admin), json!({"id": id, "deactivated_at": "not a time"})).0, 400);
+    // role 1 is the root user's: no route gives it to anyone
+    assert_eq!(refused(PORT, "PUT", "/admin/user-update", Some(&admin), json!({"id": id, "role": 1})), (403, "role 1 is the root user's and cannot be given".to_string()));
     // the root user keeps its login name, role and state
     assert_eq!(refused(PORT, "PUT", "/admin/user-update", Some(&admin), json!({"id": 1, "role": 2})), (403, "the root user's 'role' cannot be changed".to_string()));
     assert_eq!(refused(PORT, "PUT", "/admin/user-update", Some(&admin), json!({"id": 1, "deactivated_at": "2026-01-02T03:04:05Z"})), (403, "the root user's 'deactivated_at' cannot be changed".to_string()));

@@ -260,7 +260,7 @@ fn name_is_valid(name: &str) -> bool {
 // What a control switch acts on.
 pub const COLUMN_UPDATED_AT: &str = "updated_at";
 pub const TABLE_USERS: &str = "users";
-const ROOT_USER_COLUMN: [(&str, &str); 4] = [("id", "bigint"), ("username", "text"), ("password", "text"), ("role", "smallint")];
+const ROOT_USER_COLUMN: [(&str, &str); 5] = [("id", "bigint"), ("username", "text"), ("password", "text"), ("role", "smallint"), ("permissions", "integer[]")];
 
 // The name of the index behind a `unique` entry, and of an `index` entry: made from what it
 // covers, so the same entry always finds its own index again.
@@ -338,7 +338,7 @@ mod tests {
     #[test]
     fn the_root_user_needs_its_columns() {
         let text = schema_text(&column_text("b", "text"), RULES_NONE).replace(r#""is_root_user_set": false"#, r#""is_root_user_set": true"#);
-        assert_eq!(schema(&text), ["id bigint", "username text", "password text", "role smallint"].map(|column| {
+        assert_eq!(schema(&text), ["id bigint", "username text", "password text", "role smallint", "permissions integer[]"].map(|column| {
             let (name, datatype) = column.split_once(' ').unwrap();
             format!("control is_root_user_set is true, so table 'users' needs column '{name}' with datatype {datatype}")
         }));

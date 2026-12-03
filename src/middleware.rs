@@ -14,7 +14,7 @@ use axum::response::{IntoResponse, Response};
 use futures_util::FutureExt;
 use serde::{Deserialize, Serialize};
 
-use crate::constant::{PROXY_ADDRESS_HEADER, RATE_LIMIT_CLEANUP_SEC, ROOT_USER_ID};
+use crate::constant::{PROXY_ADDRESS_HEADER, RATE_LIMIT_CLEANUP_SEC};
 use crate::load::written;
 use crate::log;
 use crate::response::{method_not_allowed, route_not_found, Failure, FailureMessage};
@@ -57,6 +57,13 @@ pub struct User {
     pub id: i64,
     pub role: i16,
     pub permissions: Vec<i32>,
+}
+
+// The id of every route that asks for a permission: what the root user is given at each start.
+pub fn permission_ids(api: &Api) -> Vec<i32> {
+    let mut ids: Vec<i32> = api.values().filter(|entry| entry.is_permission).filter_map(|entry| i32::try_from(entry.id).ok()).collect();
+    ids.sort_unstable();
+    ids
 }
 
 // The token of a request: "Authorization: Bearer <token>".
@@ -149,7 +156,7 @@ async fn caught(route: impl std::future::Future<Output = Response>) -> Response 
     }
 }
 
-// The root user passes the role and the permission check.
+// Every user is checked the same way; nobody skips a check.
 async fn user_check(app: &App, entry: &Entry, headers: &HeaderMap) -> Result<User, Failure> {
     let claims = token::decode(&app.config.config_token_secret_key, bearer(headers)?, token::Kind::Access, token::now_sec()).map_err(|message| Failure::new(StatusCode::UNAUTHORIZED, message))?;
     let mut user = User { id: claims.id, role: claims.role, permissions: claims.permissions };
@@ -166,13 +173,11 @@ async fn user_check(app: &App, entry: &Entry, headers: &HeaderMap) -> Result<Use
         }
         (user.role, user.permissions) = (row.get(0), row.get(1));
     }
-    if user.id != ROOT_USER_ID {
-        if entry.role.as_ref().is_some_and(|roles| !roles.contains(&user.role)) {
-            return Err(Failure::new(StatusCode::FORBIDDEN, "role not allowed"));
-        }
-        if entry.is_permission && !i32::try_from(entry.id).is_ok_and(|id| user.permissions.contains(&id)) {
-            return Err(Failure::new(StatusCode::FORBIDDEN, "permission missing"));
-        }
+    if entry.role.as_ref().is_some_and(|roles| !roles.contains(&user.role)) {
+        return Err(Failure::new(StatusCode::FORBIDDEN, "role not allowed"));
+    }
+    if entry.is_permission && !i32::try_from(entry.id).is_ok_and(|id| user.permissions.contains(&id)) {
+        return Err(Failure::new(StatusCode::FORBIDDEN, "permission missing"));
     }
     Ok(user)
 }
@@ -318,5 +323,12 @@ mod tests {
         assert_eq!(answered.status(), StatusCode::OK);
         let crashed = caught(async { panic!("a crash inside a route") }).await;
         assert_eq!(crashed.status(), StatusCode::INTERNAL_SERVER_ERROR);
+    }
+
+    #[test]
+    fn the_routes_that_ask_for_a_permission_are_listed_by_id() {
+        let entry = |id: u32, is_permission: bool| format!(r#""GET /{id}": {{"id": {id}, "is_active": true, "is_token": true, "role": null, "is_permission": {is_permission}, "user_check_mode": "postgres", "rate_limit": null, "is_log": false}}"#);
+        let api: Api = serde_json::from_str(&format!("{{{}}}", [entry(30, true), entry(4, false), entry(12, true)].join(", "))).unwrap();
+        assert_eq!(permission_ids(&api), [12, 30]);
     }
 }

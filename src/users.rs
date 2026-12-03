@@ -38,30 +38,35 @@ pub fn password_is(password: &str, stored: &str) -> bool {
     PasswordHash::new(stored).is_ok_and(|hash| hasher().verify_password(password.as_bytes(), &hash).is_ok())
 }
 
-// `control.is_root_user_set`: the root user exists and its password is the one of `.env`, which
-// always wins. Returns what was done.
-pub async fn root_set(pool: &Pool, password: &str) -> Result<&'static str, String> {
+// `control.is_root_user_set`: at every start the root user exists, its password is the one of
+// `.env` (which always wins), and it holds the permission of every route that asks for one, as
+// `api.json` lists them now. It is then a user like any other: every check applies to it.
+// Returns what was done.
+pub async fn root_set(pool: &Pool, password: &str, permissions: &[i32]) -> Result<String, String> {
     let failed = |error: tokio_postgres::Error| format!("root user cannot be set: {error}");
     let mut client = pool.get().await.map_err(|error| format!("postgres cannot be reached: {error}"))?;
-    let existing = client.query_opt("SELECT password FROM users WHERE id = $1", &[&ROOT_USER_ID]).await.map_err(failed)?;
-    match existing {
-        Some(row) if password_is(password, row.get(0)) => Ok("unchanged"),
-        Some(_) => {
-            client.execute("UPDATE users SET password = $1 WHERE id = $2", &[&password_hash(password)?, &ROOT_USER_ID]).await.map_err(failed)?;
-            Ok("password set")
-        }
-        None => {
-            // its id is written, not taken from the counter, so the counter is moved past it
-            let transaction = client.transaction().await.map_err(failed)?;
-            transaction
-                .execute("INSERT INTO users (id, username, password, role) OVERRIDING SYSTEM VALUE VALUES ($1, $2, $3, $4)", &[&ROOT_USER_ID, &ROOT_USER_USERNAME, &password_hash(password)?, &ROOT_USER_ROLE])
-                .await
-                .map_err(failed)?;
-            transaction.query("SELECT setval(pg_get_serial_sequence('users', 'id'), (SELECT max(id) FROM users))", &[]).await.map_err(failed)?;
-            transaction.commit().await.map_err(failed)?;
-            Ok("created")
-        }
+    let existing = client.query_opt("SELECT password, permissions FROM users WHERE id = $1", &[&ROOT_USER_ID]).await.map_err(failed)?;
+    let Some(row) = existing else {
+        // its id is written, not taken from the counter, so the counter is moved past it
+        let transaction = client.transaction().await.map_err(failed)?;
+        transaction
+            .execute("INSERT INTO users (id, username, password, role, permissions) OVERRIDING SYSTEM VALUE VALUES ($1, $2, $3, $4, $5)", &[&ROOT_USER_ID, &ROOT_USER_USERNAME, &password_hash(password)?, &ROOT_USER_ROLE, &permissions])
+            .await
+            .map_err(failed)?;
+        transaction.query("SELECT setval(pg_get_serial_sequence('users', 'id'), (SELECT max(id) FROM users))", &[]).await.map_err(failed)?;
+        transaction.commit().await.map_err(failed)?;
+        return Ok("created".to_string());
+    };
+    let mut done = Vec::new();
+    if !password_is(password, row.get(0)) {
+        client.execute("UPDATE users SET password = $1 WHERE id = $2", &[&password_hash(password)?, &ROOT_USER_ID]).await.map_err(failed)?;
+        done.push("password set");
     }
+    if row.get::<_, Vec<i32>>(1) != permissions {
+        client.execute("UPDATE users SET permissions = $1 WHERE id = $2", &[&permissions, &ROOT_USER_ID]).await.map_err(failed)?;
+        done.push("permissions set");
+    }
+    Ok(if done.is_empty() { "unchanged".to_string() } else { done.join(", ") })
 }
 
 // Hashing is slow and memory-hungry on purpose. It runs beside the requests, never in their way,
@@ -236,14 +241,13 @@ pub async fn update(app: &AppState, id: i64, changer: Changer, given: &serde_jso
     if given.is_empty() {
         return Err(Failure::new(StatusCode::BAD_REQUEST, "send at least one column to change"));
     }
-    if let Changer::Admin(admin) = changer {
-        // the root user keeps its login name, role and state whoever asks
-        if let Some(column) = given.keys().find(|column| id == ROOT_USER_ID && !USERS_PROFILE_COLUMN.contains(&column.as_str())) {
-            return Err(Failure::new(StatusCode::FORBIDDEN, format!("the root user's '{column}' cannot be changed")));
-        }
-        if given.get("role").and_then(serde_json::Value::as_i64) == Some(i64::from(ROOT_USER_ROLE)) && admin != ROOT_USER_ID {
-            return Err(Failure::new(StatusCode::FORBIDDEN, format!("only the root user gives role {ROOT_USER_ROLE}")));
-        }
+    // two refusals that hold whoever asks: the root user keeps its login name, role and state (so
+    // nobody can lock it out), and its role is given to no one else through a route
+    if let Some(column) = given.keys().find(|column| id == ROOT_USER_ID && !USERS_PROFILE_COLUMN.contains(&column.as_str())) {
+        return Err(Failure::new(StatusCode::FORBIDDEN, format!("the root user's '{column}' cannot be changed")));
+    }
+    if given.get("role").and_then(serde_json::Value::as_i64) == Some(i64::from(ROOT_USER_ROLE)) {
+        return Err(Failure::new(StatusCode::FORBIDDEN, format!("role {ROOT_USER_ROLE} is the root user's and cannot be given")));
     }
     let mut sets: Vec<String> = given.keys().map(|column| format!("\"{column}\" = r.\"{column}\"")).collect();
     // who deactivated a user is never sent: it is the admin who did, and nobody once it is undone
