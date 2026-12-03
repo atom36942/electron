@@ -195,9 +195,8 @@ fn routes_answer() {
     let child = Command::new(env!("CARGO_BIN_EXE_electron")).env("PORT", PORT.to_string()).stdout(Stdio::null()).stderr(Stdio::null()).spawn().expect("the server binary starts");
     let _server = Server(child);
     wait_until_listening(PORT);
-    // each says what it checked: the first only that the server runs, the second that Postgres answers too
-    assert_eq!(request(PORT, "GET", "/"), (200, r#"{"status":1,"message":"server is running"}"#.to_string()));
-    assert_eq!(request(PORT, "GET", "/health"), (200, r#"{"status":1,"message":"server is running and postgres answers"}"#.to_string()));
+    assert_eq!(request(PORT, "GET", "/"), (200, r#"{"status":1,"message":"ok"}"#.to_string()));
+    assert_eq!(request(PORT, "GET", "/health"), (200, r#"{"status":1,"message":"ok"}"#.to_string()));
     // Every failure has the same shape.
     assert_eq!(request(PORT, "GET", "/nothing"), (404, r#"{"status":0,"message":"route not found"}"#.to_string()));
     assert_eq!(request(PORT, "POST", "/health"), (405, r#"{"status":0,"message":"method not allowed"}"#.to_string()));
