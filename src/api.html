@@ -629,7 +629,7 @@ const UI = id => d.getElementById(id);
 // API works logged out (public routes); Log in opens the runner of POST /login (any user, any role: each sees what the backend allows), and running /login or /signup logs in. The button shows only when the API list has POST /login (PAGE.hasLogin).
 // The OpenAPI spec is its reference data: the IndexedDB record "openapi", downloaded on first open and by every sync (3 hours, or Sync now); responses stay in memory
 // localStorage "api" = {v, token, user, synced_at} (the account block)
-const PAGE = { key: "api", title: "API", hasLogin: false, idb: true, permissionNames: () => Object.fromEntries(COMMANDS.filter(c => c.id != null).map(c => [c.id, `${c.m} ${c.p}`])), profileColumns: () => (COMMANDS.find(c => c.m === "PUT" && c.p === "/my/user-update")?.j || []).map(row => row.k), login: () => openLoginRunner(), refresh: () => specRefresh(), onOut: () => { Store.responses.clear() } };
+const PAGE = { key: "api", title: "API", hasLogin: false, idb: true, permissionNames: () => Object.fromEntries(COMMANDS.filter(c => c.id != null).map(c => [c.id, `${c.m} ${c.p}`])), profileColumns: () => (COMMANDS.find(c => c.m === "PUT" && c.p === "/my/profile-update")?.j || []).map(row => row.k), login: () => openLoginRunner(), refresh: () => specRefresh(), onOut: () => { Store.responses.clear() } };
 /* ==== page: account ==== */
 // The account part of the page: the page sets PAGE just above this block and calls Page.start() last.
 // localStorage[PAGE.key] = {v, token, user, synced_at, tab, settings}; IndexedDB database PAGE.key, store "cache", records {name, user_id, saved_at, data}.
@@ -896,7 +896,7 @@ const Page = (() => {
     + profileGroup("Access", [["Role", roleText(u.role)], ["Permissions", permissionsCell(u)]])
     + '</div><div class="pf-pane" id="pfLogin">'    // the Login tab
     + profileGroup("Login details", [["Username", usernameCell(u)], ["Password", `<span class="cell"><span>••••••••</span><button type="button" class="kv-btn" id="passwordEdit" aria-label="Change password" data-tip="Change password">${ICON.pencil}</button></span>`]]);
-  // Profile: the users columns a user changes, as the server lists them (the fields of PUT /my/user-update, from PAGE.profileColumns): [card, [[column, label, max length]]]. The card has its own pencil; Save sends only what changed, and the route answers the row as it is now.
+  // Profile: the users columns a user changes, as the server lists them (the fields of PUT /my/profile-update, from PAGE.profileColumns): [card, [[column, label, max length]]]. The card has its own pencil; Save sends only what changed, and the route answers the row as it is now.
   const PROFILE_LENGTH_MAX = 200;
   const profileCards = () => [["Profile", (PAGE.profileColumns?.() || []).map(key => [key, key[0].toUpperCase() + key.slice(1).replace(/_/g, " "), PROFILE_LENGTH_MAX])]];
   const PROFILE_CHECK = { email: [/^[^\s@]+@[^\s@]+\.[^\s@]+$/, "Email must look like name@example.com"], mobile: [/^\+?[0-9][0-9 -]{5,19}$/, "Mobile must be 6-20 digits (spaces, dashes and a leading + allowed)"] };
@@ -935,7 +935,7 @@ const Page = (() => {
     if (failed) return dialogError(PROFILE_CHECK[failed[0]][1]);
     if (!Object.keys(changes).length) { profileOpen("profile"); return toast("No changes") }
     el("profileSave").disabled = true;
-    try { save({ user: await api("/my/user-update", { method: "PUT", body: JSON.stringify(changes) }) }); showIn(); profileOpen("profile"); toast("Profile updated") }
+    try { save({ user: await api("/my/profile-update", { method: "PUT", body: JSON.stringify(changes) }) }); showIn(); profileOpen("profile"); toast("Profile updated") }
     catch (failure) { dialogError(failure.message); if (el("profileSave")) el("profileSave").disabled = false }
   };
   // Update password: the new one twice, 8-200 characters (PUT /my/password-update, which answers a new token pair: every older refresh token stops working)

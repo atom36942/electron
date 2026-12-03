@@ -53,7 +53,7 @@ pub const PASSWORD_HASH_PARALLELISM: u32 = 1;
 // Each hash being made holds PASSWORD_HASH_MEMORY_KB, so the number made at once is the most memory
 // logins can take: 4 x 19 MB. A login beyond that waits its turn.
 pub const PASSWORD_HASH_CONCURRENT_MAX: usize = 4;
-// The `users` columns a user changes themself through /my/user-update, all text. An allow
+// The `users` columns a user changes themself through /my/profile-update, all text. An allow
 // list: a column not here is refused. Add the column to `schema.json` and its name here.
 pub const USERS_PROFILE_COLUMN: [&str; 3] = ["name", "email", "mobile"];
 // An admin changes every column of `users` through /admin/user-update except these: a

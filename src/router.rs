@@ -34,7 +34,7 @@ fn routes() -> Routes {
         .add(Method::POST, "/pgweb", pgweb_action, PGWEB)
         // my: the logged-in user; every route here needs the access token
         .add(Method::GET, "/my/profile", my_profile, NONE)
-        .add(Method::PUT, "/my/user-update", my_user_update, MY_USER_UPDATE)
+        .add(Method::PUT, "/my/profile-update", my_profile_update, MY_PROFILE_UPDATE)
         .add(Method::PUT, "/my/password-update", my_password_update, MY_PASSWORD_UPDATE)
         .add(Method::PUT, "/my/account-deactivate", my_account_deactivate, MY_ACCOUNT_DEACTIVATE)
         // admin: another user's row, named by `id` in the body; who may call is in api.json
@@ -62,7 +62,7 @@ const TOKEN_REFRESH: Input = Input { path: &[], body: None, query: &[], is_beare
 const PAGE: Input = Input { path: &[text("name", true)], body: None, query: &[], is_bearer: false };
 const PGWEB: Input = Input { path: &[], body: Some(Body { field: &[text("action", true)], is_open: true }), query: &[], is_bearer: false };
 // one text field, not required, for each column of `USERS_PROFILE_COLUMN`
-const MY_USER_FIELD: [Field; USERS_PROFILE_COLUMN.len()] = {
+const MY_PROFILE_FIELD: [Field; USERS_PROFILE_COLUMN.len()] = {
     let mut fields = [text("", false); USERS_PROFILE_COLUMN.len()];
     let mut position = 0;
     while position < fields.len() {
@@ -71,7 +71,7 @@ const MY_USER_FIELD: [Field; USERS_PROFILE_COLUMN.len()] = {
     }
     fields
 };
-const MY_USER_UPDATE: Input = body(&MY_USER_FIELD);
+const MY_PROFILE_UPDATE: Input = body(&MY_PROFILE_FIELD);
 const USER_ID: Field = Field { name: "id", kind: Kind::Int, is_required: true };
 // The user's id, then every column of `users` in `schema.json` that is not blocked, each of its
 // own kind: known only once the schema is read, so set at startup and not written here.
@@ -209,8 +209,8 @@ async fn my_profile(State(app): State<App>, Extension(user): Extension<User>) ->
 }
 
 // The user's own profile columns; answers the row as it is now.
-async fn my_user_update(State(app): State<App>, Extension(user): Extension<User>, body: String) -> Answer {
-    let input = MY_USER_UPDATE.read(&body)?;
+async fn my_profile_update(State(app): State<App>, Extension(user): Extension<User>, body: String) -> Answer {
+    let input = MY_PROFILE_UPDATE.read(&body)?;
     Ok(ok_raw(users::update(&app, user.id, Changer::Owner, &input.object("")).await?))
 }
 

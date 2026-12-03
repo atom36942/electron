@@ -266,7 +266,7 @@ async fn not_written(client: &deadpool_postgres::Object, id: i64, changer: Chang
     }
 }
 
-// `PUT /my/user-update` and `PUT /admin/user-update`: the columns the body gave, each
+// `PUT /my/profile-update` and `PUT /admin/user-update`: the columns the body gave, each
 // with its new value, or null to clear it. Which columns a body may hold is the route's
 // declaration: the owner an allow list (`USERS_PROFILE_COLUMN`), an admin every column of `users`
 // but a block list (`USERS_ADMIN_BLOCKED_COLUMN`). Postgres turns each JSON value into its
