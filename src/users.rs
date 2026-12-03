@@ -199,6 +199,20 @@ fn profile_row(row: Option<tokio_postgres::Row>) -> Result<Vec<u8>, Failure> {
     Ok(row.ok_or_else(|| Failure::new(StatusCode::UNAUTHORIZED, "token invalid"))?.get::<_, String>(0).into_bytes())
 }
 
+// `users` as a route may read it: every column of `schema.json` but the blocked ones.
+pub fn read_tables(schema: &crate::schema::Schema) -> crate::read::Tables {
+    let mut tables = crate::read::Tables::new();
+    if let Some(table) = schema.table.get(crate::schema::TABLE_USERS) {
+        let column = table.column.iter().filter(|column| !crate::constant::USERS_READ_BLOCKED_COLUMN.contains(&column.name.as_str())).map(|column| (column.name.clone(), column.datatype.clone())).collect();
+        let key = match table.primary_key.as_slice() {
+            [key] => Some(key.clone()),
+            _ => None,
+        };
+        tables.insert(crate::schema::TABLE_USERS, crate::read::Table { name: crate::schema::TABLE_USERS.to_string(), column, key });
+    }
+    tables
+}
+
 // `GET /my/profile`. It is what a page calls when the user opens it, so it is the one place
 // `last_active_at` is written, in the same trip as the read. On a read replica nothing can be
 // written, so there it only reads.

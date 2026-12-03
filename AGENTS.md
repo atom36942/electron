@@ -105,6 +105,7 @@ Every route is listed there once with what it takes (`.add(Method::GET, "/page/{
 | `PUT /my/user-update` | The user's own `name`, `email`, `mobile`. |
 | `PUT /my/password-update` | The user's own password. |
 | `PUT /my/deactivate` | The user's own account, switched off, with a reason. |
+| `GET /admin/user-read` | The users, a page at a time (see Read). |
 | `POST /admin/user-create` | A new user: `username`, `password`, `role`. |
 | `PUT /admin/user-update` | Another user's columns, every one not blocked. |
 | `PUT /admin/password-update` | Another user's password. |
@@ -113,6 +114,22 @@ Every route is listed there once with what it takes (`.add(Method::GET, "/page/{
 | `PUT /admin/activate` | A deactivated account, switched on again. |
 
 Every answer has one shape (`src/response.rs`): `{"status": 1, "message": ...}` when it worked, `{"status": 0, "message": ...}` when it did not, with the HTTP code saying why. An unknown path is 404 `route not found`; a wrong method is 405 `method not allowed`. A route returns `Answer`: `Ok(ok(...))` or `Err(Failure(code, message))`.
+
+## Read (`src/read.rs`)
+One engine for every route that reads rows of a table. A route says which table and which of its columns may be read (`read::Table`, made at startup); the caller says the rest in the query string. It knows no table: `/admin/user-read` is `users` without `USERS_READ_BLOCKED_COLUMN` (the password).
+| Key | Value | Default |
+|---|---|---|
+| `column` | Names, comma separated | Every column that may be read |
+| `filter` | A JSON list of entries; every entry must hold | None |
+| `order` | `column` or `column desc`, comma separated | The table's key, descending (newest first) |
+| `limit` | 1 to `READ_LIMIT_MAX` (1000) | `READ_LIMIT_DEFAULT` (100) |
+| `after` | The `after` of the page before | The first page |
+
+- A filter entry is `["column", "operator", value]`, with the value as JSON so nothing is guessed from text: `["role", "=", 2]`, `["username", "ilike", "%ra%"]`, `["id", "in", [1, 2, 3]]`, `["created_at", "between", ["2026-01-01", "2026-02-01"]]`, `["name", "is null"]`, `["permissions", "contains", [9]]`. A group is `{"or": [entries]}` or `{"and": [entries]}`, and may hold groups.
+- Operators: `=`, `!=`, `>`, `>=`, `<`, `<=`, `in`, `not in`, `between`, `like`, `ilike` (text columns), `is null`, `is not null`, `contains` and `overlap` (list columns; `contains` also JSON columns). At most `READ_FILTER_MAX` conditions and `READ_LIST_MAX` values in a list.
+- The answer is `{"rows": [...], "after": "..." or null}`. `after` is sent back as it is to get the next page, and is `null` on the last one. There is no page number and no total: a page is found by the values of the last row of the page before, so page 500 costs what page 1 does. The order always ends with the table's key, so no row is skipped or repeated; an empty value sorts last ascending and first descending.
+- Speed, by design: Postgres writes each row as JSON (`row_to_json`) and the bytes go into the answer unread; every value is sent as text and cast to its column's type in SQL, said to be text up front (`query_typed`), so a read is one trip and no statement is kept; one row more than the limit is read to know whether a page follows. Measured on 100,000 users: 100 rows of 3 columns in 0.2 ms, one user by name in 0.16 ms, page 500 as fast as page 1.
+- Refused with 400 and what is wrong: a column that may not be read (also in a filter or an order), an unknown key in the query string, an operator that does not fit the column, a value Postgres cannot turn into the column's type (its words), an `after` of another list.
 
 ## API log (`src/log.rs`, table `log_api`)
 One row per request to a route whose entry has `is_log: true`, whatever its answer (also 401, 403, 429 and a route switched off).

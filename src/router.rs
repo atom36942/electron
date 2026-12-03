@@ -5,7 +5,7 @@
 
 use std::net::SocketAddr;
 
-use axum::extract::{ConnectInfo, Extension, Path, State};
+use axum::extract::{ConnectInfo, Extension, Path, Query, State};
 use axum::handler::Handler;
 use axum::http::{HeaderMap, Method, StatusCode};
 use axum::routing::{on, MethodFilter};
@@ -38,6 +38,7 @@ fn routes() -> Routes {
         .add(Method::PUT, "/my/password-update", my_password_update, MY_PASSWORD_UPDATE)
         .add(Method::PUT, "/my/deactivate", my_deactivate, MY_DEACTIVATE)
         // admin: another user's row, named by `id` in the body; who may call is in api.json
+        .add(Method::GET, "/admin/user-read", admin_user_read, READ)
         .add(Method::POST, "/admin/user-create", admin_user_create, ADMIN_USER_CREATE)
         .add(Method::PUT, "/admin/user-update", admin_user_update, admin_user_update_input())
         .add(Method::PUT, "/admin/password-update", admin_password_update, ADMIN_PASSWORD_UPDATE)
@@ -51,15 +52,15 @@ const fn text(name: &'static str, is_required: bool) -> Field {
     Field { name, kind: Kind::Text, is_required }
 }
 const fn body(field: &'static [Field]) -> Input {
-    Input { path: &[], body: Some(Body { field, is_open: false }), is_bearer: false }
+    Input { path: &[], body: Some(Body { field, is_open: false }), query: &[], is_bearer: false }
 }
 const USERNAME: Field = text("username", true);
 const ROLE: Field = Field { name: "role", kind: Kind::Int, is_required: true };
 const SIGNUP: Input = body(&[USERNAME, text("password", true), ROLE]);
 const LOGIN: Input = body(&[USERNAME, text("password", true), ROLE]);
-const TOKEN_REFRESH: Input = Input { path: &[], body: None, is_bearer: true };
-const PAGE: Input = Input { path: &[text("name", true)], body: None, is_bearer: false };
-const PGWEB: Input = Input { path: &[], body: Some(Body { field: &[text("action", true)], is_open: true }), is_bearer: false };
+const TOKEN_REFRESH: Input = Input { path: &[], body: None, query: &[], is_bearer: true };
+const PAGE: Input = Input { path: &[text("name", true)], body: None, query: &[], is_bearer: false };
+const PGWEB: Input = Input { path: &[], body: Some(Body { field: &[text("action", true)], is_open: true }), query: &[], is_bearer: false };
 // one text field, not required, for each column of `USERS_PROFILE_COLUMN`
 const MY_USER_FIELD: [Field; USERS_PROFILE_COLUMN.len()] = {
     let mut fields = [text("", false); USERS_PROFILE_COLUMN.len()];
@@ -94,6 +95,8 @@ fn admin_user_update_input() -> Input {
     body(ADMIN_USER_FIELD.get().copied().unwrap_or(&[USER_ID]))
 }
 const ADMIN_PASSWORD_UPDATE: Input = body(&[USER_ID, text("password", true)]);
+// what a route that reads rows takes in its query string (`read.rs`)
+const READ: Input = Input { path: &[], query: &[text("column", false), text("filter", false), text("order", false), Field { name: "limit", kind: Kind::Int, is_required: false }, text("after", false)], body: None, is_bearer: false };
 const ADMIN_USER_CREATE: Input = body(&[USERNAME, text("password", true), ROLE]);
 // what a user may do: either or both, each as it should be from now on
 const ADMIN_ACCESS_UPDATE: Input = body(&[USER_ID, Field { name: "role", kind: Kind::Int, is_required: false }, Field { name: "permissions", kind: Kind::List, is_required: false }]);
@@ -238,6 +241,13 @@ async fn admin_password_update(State(app): State<App>, Extension(user): Extensio
     let input = ADMIN_PASSWORD_UPDATE.read(&body)?;
     users::password_update(&app, input.int("id"), Changer::Admin(user.id), input.text("password")).await?;
     Ok(ok("password updated"))
+}
+
+// The users, a page at a time: the columns, filter, order and limit the caller asks for; never the password.
+async fn admin_user_read(State(app): State<App>, Query(query): Query<Vec<(String, String)>>) -> Answer {
+    let request = crate::read::Request::read(query).map_err(|message| Failure::new(StatusCode::BAD_REQUEST, message))?;
+    let table = app.read.get(crate::schema::TABLE_USERS).ok_or_else(|| Failure::new(StatusCode::NOT_FOUND, "table users is not in schema.json"))?;
+    Ok(ok_raw(crate::read::rows(&app.pool, table, &request).await?))
 }
 
 // A new user: a login name, a password and a role. Answers their row.

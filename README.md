@@ -50,6 +50,16 @@ Change a file and start again; that is the whole workflow.
 - The role is sent by the page, not typed by the user: each app page serves one role.
 - Everything a logged-in user does with their own data is under `/my`.
 
+## Reading rows
+
+A route that reads a table takes the same five keys in its query string: `column`, `filter`, `order`, `limit`, `after`.
+
+```
+GET /admin/user-read?column=id,username,role&filter=[["role","in",[2,3]],["username","ilike","%ra%"]]&order=created_at desc&limit=50
+```
+
+The answer is `{"rows": [...], "after": "..."}`; send `after` back to get the next page.
+
 ## The log
 
 A route with `"is_log": true` in `api.json` writes one row per request to the table `log_api`: who called, which route, the answer's code, how long it took and the error if any. Never a body, so no password reaches it. Rows are written in batches every few seconds, and kept 30 days.

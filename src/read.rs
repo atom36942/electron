@@ -1,0 +1,395 @@
+// Reading rows of a table: which columns, which rows (filters), in what order, a page at a time.
+// One engine for every read route: a route says which table and which of its columns may be
+// read, the caller says the rest. Nothing here knows about a particular table.
+//
+// It is built for speed: Postgres writes each row as JSON itself, so a row goes from the database
+// to the answer as bytes, never read; a read is one trip; a page is found by the values of the
+// last row (the index goes straight there), never by counting rows to skip.
+
+use std::collections::HashMap;
+
+use axum::http::StatusCode;
+use base64::engine::general_purpose::URL_SAFE_NO_PAD;
+use base64::Engine;
+use deadpool_postgres::Pool;
+use serde_json::Value;
+use tokio_postgres::types::{ToSql, Type};
+
+use crate::constant::{READ_FILTER_MAX, READ_LIMIT_DEFAULT, READ_LIMIT_MAX, READ_LIST_MAX};
+use crate::response::Failure;
+
+// A table as a route lets it be read: its name, the columns that may be read with their
+// datatype, and the column that tells two rows apart (it ends every order, so a page is exact).
+pub struct Table {
+    pub name: String,
+    pub column: Vec<(String, String)>,
+    pub key: Option<String>,
+}
+
+// What the caller sent, each as its text in the query string.
+#[derive(Default)]
+pub struct Request {
+    pub column: Option<String>,
+    pub filter: Option<String>,
+    pub order: Option<String>,
+    pub limit: Option<String>,
+    pub after: Option<String>,
+}
+
+impl Request {
+    // The query string as declared: a key that is not one of the five is refused.
+    pub fn read(pairs: Vec<(String, String)>) -> Result<Request, String> {
+        let mut request = Request::default();
+        for (key, value) in pairs {
+            let place = match key.as_str() {
+                "column" => &mut request.column,
+                "filter" => &mut request.filter,
+                "order" => &mut request.order,
+                "limit" => &mut request.limit,
+                "after" => &mut request.after,
+                _ => return Err(format!("'{key}' is not accepted")),
+            };
+            if place.replace(value).is_some() {
+                return Err(format!("'{key}' is sent twice"));
+            }
+        }
+        Ok(request)
+    }
+}
+
+// The statement of a read and what it is run with. Every value is sent as text and turned into
+// its column's type by Postgres, so no value is ever part of the SQL.
+#[derive(Debug, PartialEq)]
+struct Plan {
+    sql: String,
+    values: Vec<String>,
+    limit: usize,
+    keys: usize,
+}
+
+struct Build<'a> {
+    table: &'a Table,
+    values: Vec<String>,
+    conditions: usize,
+}
+
+impl Build<'_> {
+    fn datatype(&self, column: &str) -> Result<&str, String> {
+        self.table.column.iter().find(|(name, _)| name == column).map(|(_, datatype)| datatype.as_str()).ok_or_else(|| format!("column '{column}' cannot be read"))
+    }
+
+    // The next value's place in the SQL, as its column's type.
+    fn value(&mut self, text: String, datatype: &str) -> String {
+        self.values.push(text);
+        format!("(${}::text)::{datatype}", self.values.len())
+    }
+
+    // A list sent as one value: Postgres opens it into an array of the column's type.
+    fn list(&mut self, items: &[Value], datatype: &str, column: &str) -> Result<String, String> {
+        if items.is_empty() || items.len() > READ_LIST_MAX {
+            return Err(format!("filter on '{column}': a list holds 1 to {READ_LIST_MAX} values"));
+        }
+        let texts: Vec<Value> = items.iter().map(|item| scalar(item, column).map(Value::String)).collect::<Result<_, _>>()?;
+        self.values.push(Value::Array(texts).to_string());
+        Ok(format!("ARRAY(SELECT jsonb_array_elements_text((${}::text)::jsonb))::{datatype}", self.values.len()))
+    }
+
+    // One entry of the filter: a condition ["column", "operator", value], or a group
+    // {"or": [...]} / {"and": [...]} of entries.
+    fn entry(&mut self, entry: &Value) -> Result<String, String> {
+        if let Value::Object(group) = entry {
+            let (word, entries) = match (group.len(), group.get("or"), group.get("and")) {
+                (1, Some(Value::Array(entries)), _) => (" OR ", entries),
+                (1, _, Some(Value::Array(entries))) => (" AND ", entries),
+                _ => return Err(r#"a filter group is {"or": [...]} or {"and": [...]}"#.to_string()),
+            };
+            if entries.is_empty() {
+                return Err("a filter group holds at least one entry".to_string());
+            }
+            let parts: Vec<String> = entries.iter().map(|entry| self.entry(entry)).collect::<Result<_, _>>()?;
+            return Ok(format!("({})", parts.join(word)));
+        }
+        let Some([Value::String(column), Value::String(operator), rest @ ..]) = entry.as_array().map(Vec::as_slice) else {
+            return Err(r#"a filter entry is ["column", "operator", value]"#.to_string());
+        };
+        self.conditions += 1;
+        if self.conditions > READ_FILTER_MAX {
+            return Err(format!("a filter holds at most {READ_FILTER_MAX} conditions"));
+        }
+        let datatype = self.datatype(column)?.to_string();
+        let (is_list, is_json) = (datatype.ends_with("[]"), datatype == "jsonb");
+        let name = format!("t.\"{column}\"");
+        let refuse = |why: &str| Err(format!("filter on '{column}': '{operator}' {why}"));
+        match (operator.as_str(), rest) {
+            ("is null", []) => Ok(format!("{name} IS NULL")),
+            ("is not null", []) => Ok(format!("{name} IS NOT NULL")),
+            ("is null" | "is not null", _) => refuse("takes no value"),
+            (_, [value]) => match (operator.as_str(), value) {
+                ("=" | "!=" | ">" | ">=" | "<" | "<=", _) if is_list || is_json => refuse("cannot compare a list or JSON column; use contains"),
+                (compare @ ("=" | "!=" | ">" | ">=" | "<" | "<="), value) => {
+                    let place = self.value(scalar(value, column)?, &datatype);
+                    Ok(format!("{name} {} {place}", if compare == "!=" { "<>" } else { compare }))
+                }
+                (like @ ("like" | "ilike"), Value::String(pattern)) if datatype == "text" => {
+                    let place = self.value(pattern.clone(), "text");
+                    Ok(format!("{name} {} {place}", like.to_uppercase()))
+                }
+                ("like" | "ilike", _) => refuse("needs a text column and a text pattern"),
+                (within @ ("in" | "not in"), Value::Array(items)) if !is_list && !is_json => {
+                    let list = self.list(items, &format!("{datatype}[]"), column)?;
+                    Ok(if within == "in" { format!("{name} = ANY({list})") } else { format!("{name} <> ALL({list})") })
+                }
+                ("in" | "not in", _) => refuse("needs a list, on a column that is not a list or JSON"),
+                ("between", Value::Array(items)) if items.len() == 2 && !is_list && !is_json => {
+                    let (from, to) = (self.value(scalar(&items[0], column)?, &datatype), self.value(scalar(&items[1], column)?, &datatype));
+                    Ok(format!("{name} BETWEEN {from} AND {to}"))
+                }
+                ("between", _) => refuse("needs a list of two values"),
+                (both @ ("contains" | "overlap"), Value::Array(items)) if is_list => {
+                    let list = self.list(items, &datatype, column)?;
+                    Ok(format!("{name} {} {list}", if both == "contains" { "@>" } else { "&&" }))
+                }
+                ("contains", value) if is_json => {
+                    self.values.push(value.to_string());
+                    Ok(format!("{name} @> (${}::text)::jsonb", self.values.len()))
+                }
+                ("contains" | "overlap", _) => refuse("needs a list column and a list (contains also takes a JSON column)"),
+                _ => Err(format!("filter on '{column}': operator '{operator}' is not one of =, !=, >, >=, <, <=, in, not in, between, like, ilike, is null, is not null, contains, overlap")),
+            },
+            _ => refuse("takes one value"),
+        }
+    }
+}
+
+// A single value as the text Postgres reads: a text, a number, true or false.
+fn scalar(value: &Value, column: &str) -> Result<String, String> {
+    match value {
+        Value::String(text) => Ok(text.clone()),
+        Value::Number(number) => Ok(number.to_string()),
+        Value::Bool(flag) => Ok(flag.to_string()),
+        Value::Null => Err(format!("filter on '{column}': null is asked with 'is null' or 'is not null'")),
+        _ => Err(format!("filter on '{column}': a single value is a text, a number, true or false")),
+    }
+}
+
+fn plan(table: &Table, request: &Request) -> Result<Plan, String> {
+    let mut build = Build { table, values: Vec::new(), conditions: 0 };
+
+    // 1. the columns: the ones named, or every one that may be read
+    let columns: Vec<&str> = match request.column.as_deref() {
+        None => table.column.iter().map(|(name, _)| name.as_str()).collect(),
+        Some(named) => named.split(',').map(str::trim).collect(),
+    };
+    for (position, column) in columns.iter().enumerate() {
+        build.datatype(column)?;
+        if columns[..position].contains(column) {
+            return Err(format!("column '{column}' is named twice"));
+        }
+    }
+    let selected: Vec<String> = columns.iter().map(|column| format!("t.\"{column}\"")).collect();
+
+    // 2. the rows: every entry of the filter must hold
+    let mut conditions = Vec::new();
+    if let Some(filter) = request.filter.as_deref() {
+        let Ok(Value::Array(entries)) = serde_json::from_str::<Value>(filter) else { return Err("filter is a JSON list of entries".to_string()) };
+        for entry in &entries {
+            conditions.push(build.entry(entry)?);
+        }
+    }
+
+    // 3. the order, always ended by the table's key so that no two rows are equal in it
+    let mut keys: Vec<(String, bool, String)> = Vec::new();
+    for part in request.order.as_deref().unwrap_or_default().split(',').map(str::trim).filter(|part| !part.is_empty()) {
+        let (column, is_descending) = match part.split_whitespace().collect::<Vec<_>>().as_slice() {
+            [column] | [column, "asc"] => (*column, false),
+            [column, "desc"] => (*column, true),
+            _ => return Err(format!("order '{part}' is a column, then asc or desc")),
+        };
+        let datatype = build.datatype(column)?.to_string();
+        if datatype.ends_with("[]") || datatype == "jsonb" {
+            return Err(format!("order: '{column}' is a list or JSON column"));
+        }
+        if keys.iter().any(|(name, _, _)| name == column) {
+            return Err(format!("order: '{column}' is named twice"));
+        }
+        keys.push((column.to_string(), is_descending, datatype));
+    }
+    match &table.key {
+        Some(key) if !keys.iter().any(|(name, _, _)| name == key) => {
+            let is_descending = keys.last().is_none_or(|(_, is_descending, _)| *is_descending);
+            keys.push((key.clone(), is_descending, build.datatype(key)?.to_string()));
+        }
+        None if keys.is_empty() => return Err("order is required: the table has no key to order by".to_string()),
+        _ => {}
+    }
+
+    // 4. the page: the rows that come after the last row of the page before. Postgres puts an
+    // empty value last when ascending and first when descending, and so does this.
+    if let Some(after) = request.after.as_deref() {
+        let lost = "after does not belong to this list: start from the first page";
+        let last: Vec<Option<String>> = URL_SAFE_NO_PAD.decode(after).ok().and_then(|bytes| serde_json::from_slice(&bytes).ok()).filter(|last: &Vec<Option<String>>| last.len() == keys.len()).ok_or(lost)?;
+        let mut steps = Vec::new();
+        for (position, (column, is_descending, datatype)) in keys.iter().enumerate() {
+            let mut step = Vec::new();
+            for ((earlier, _, earlier_datatype), value) in keys[..position].iter().zip(&last) {
+                step.push(match value {
+                    Some(value) => format!("t.\"{earlier}\" = {}", build.value(value.clone(), earlier_datatype)),
+                    None => format!("t.\"{earlier}\" IS NULL"),
+                });
+            }
+            step.push(match (&last[position], is_descending) {
+                (Some(value), false) => format!("(t.\"{column}\" > {} OR t.\"{column}\" IS NULL)", build.value(value.clone(), datatype)),
+                (Some(value), true) => format!("t.\"{column}\" < {}", build.value(value.clone(), datatype)),
+                (None, false) => "FALSE".to_string(),
+                (None, true) => format!("t.\"{column}\" IS NOT NULL"),
+            });
+            steps.push(format!("({})", step.join(" AND ")));
+        }
+        conditions.push(format!("({})", steps.join(" OR ")));
+    }
+
+    // 5. the limit: one row more is read, to know whether another page follows
+    let limit = match request.limit.as_deref() {
+        None => READ_LIMIT_DEFAULT,
+        Some(text) => text.parse::<usize>().ok().filter(|limit| (1..=READ_LIMIT_MAX).contains(limit)).ok_or_else(|| format!("limit is a number from 1 to {READ_LIMIT_MAX}"))?,
+    };
+    let place = build.value((limit + 1).to_string(), "bigint");
+
+    let order: Vec<String> = keys.iter().map(|(column, is_descending, _)| format!("t.\"{column}\"{}", if *is_descending { " DESC" } else { "" })).collect();
+    let key_texts: String = keys.iter().map(|(column, _, _)| format!(", t.\"{column}\"::text")).collect();
+    let filter = if conditions.is_empty() { String::new() } else { format!(" WHERE {}", conditions.join(" AND ")) };
+    let sql = format!("SELECT (SELECT row_to_json(r) FROM (SELECT {}) r)::text{key_texts} FROM \"{}\" t{filter} ORDER BY {} LIMIT {place}", selected.join(", "), table.name, order.join(", "));
+    Ok(Plan { sql, values: build.values, limit, keys: keys.len() })
+}
+
+// The rows asked for, as the JSON the route answers: {"rows": [...], "after": "..." or null}.
+// `after` is what the caller sends back to get the next page; null on the last one.
+pub async fn rows(pool: &Pool, table: &Table, request: &Request) -> Result<Vec<u8>, Failure> {
+    let plan = plan(table, request).map_err(|message| Failure::new(StatusCode::BAD_REQUEST, message))?;
+    let client = pool.get().await.map_err(|error| {
+        eprintln!("electron: read: {error}");
+        Failure::new(StatusCode::SERVICE_UNAVAILABLE, "postgres cannot be reached")
+    })?;
+    // every value is text, said so up front: the statement runs in one trip and nothing is kept
+    let values: Vec<(&(dyn ToSql + Sync), Type)> = plan.values.iter().map(|value| (value as &(dyn ToSql + Sync), Type::TEXT)).collect();
+    let found = client.query_typed(&plan.sql, &values).await.map_err(|error| match error.as_db_error() {
+        // a value Postgres cannot turn into the column's type: its own words say which and why
+        Some(database) if database.code().code().starts_with("22") => Failure::new(StatusCode::BAD_REQUEST, database.message().to_string()),
+        _ => {
+            eprintln!("electron: read: {error}");
+            Failure::new(StatusCode::INTERNAL_SERVER_ERROR, "something went wrong")
+        }
+    })?;
+
+    let page = &found[..found.len().min(plan.limit)];
+    let mut answer = Vec::with_capacity(page.iter().map(|row| row.get::<_, &str>(0).len() + 1).sum::<usize>() + 64);
+    answer.extend_from_slice(b"{\"rows\":[");
+    for (position, row) in page.iter().enumerate() {
+        if position > 0 {
+            answer.push(b',');
+        }
+        answer.extend_from_slice(row.get::<_, &str>(0).as_bytes());
+    }
+    answer.extend_from_slice(b"],\"after\":");
+    match page.last().filter(|_| found.len() > plan.limit) {
+        Some(last) => {
+            let key: Vec<Option<String>> = (1..=plan.keys).map(|position| last.get(position)).collect();
+            let after = URL_SAFE_NO_PAD.encode(serde_json::to_vec(&key).expect("texts are written as JSON"));
+            answer.extend_from_slice(format!("\"{after}\"").as_bytes());
+        }
+        None => answer.extend_from_slice(b"null"),
+    }
+    answer.push(b'}');
+    Ok(answer)
+}
+
+// The tables that may be read, by name, each made once at startup.
+pub type Tables = HashMap<&'static str, Table>;
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn table() -> Table {
+        let column = [("id", "bigint"), ("name", "text"), ("role", "smallint"), ("created_at", "timestamptz"), ("tags", "text[]"), ("data", "jsonb")];
+        Table { name: "item".to_string(), column: column.iter().map(|(name, datatype)| (name.to_string(), datatype.to_string())).collect(), key: Some("id".to_string()) }
+    }
+
+    fn request(column: Option<&str>, filter: Option<&str>, order: Option<&str>, limit: Option<&str>, after: Option<&str>) -> Request {
+        let text = |value: Option<&str>| value.map(str::to_string);
+        Request { column: text(column), filter: text(filter), order: text(order), limit: text(limit), after: text(after) }
+    }
+
+    fn refused(request: Request) -> String {
+        plan(&table(), &request).expect_err("the read is refused")
+    }
+
+    #[test]
+    fn a_plain_read_takes_every_column_newest_first() {
+        let plan = plan(&table(), &Request::default()).unwrap();
+        assert_eq!(plan.sql, r#"SELECT (SELECT row_to_json(r) FROM (SELECT t."id", t."name", t."role", t."created_at", t."tags", t."data") r)::text, t."id"::text FROM "item" t ORDER BY t."id" DESC LIMIT ($1::text)::bigint"#);
+        assert_eq!((plan.values, plan.limit, plan.keys), (vec![(READ_LIMIT_DEFAULT + 1).to_string()], READ_LIMIT_DEFAULT, 1));
+    }
+
+    #[test]
+    fn every_operator_becomes_sql_with_its_values_apart() {
+        let filter = r#"[["role", "=", 2], ["name", "ilike", "%ra%"], ["id", "in", [1, 2]], ["created_at", "between", ["2026-01-01", "2026-02-01"]], ["name", "is not null"], ["tags", "contains", ["a"]], ["data", "contains", {"x": 1}], {"or": [["role", "!=", 3], {"and": [["id", ">", 5], ["tags", "overlap", ["b", "c"]]]}]}]"#;
+        let plan = plan(&table(), &request(Some("id, name"), Some(filter), Some("role, created_at desc"), Some("10"), None)).unwrap();
+        assert_eq!(
+            plan.sql,
+            concat!(
+                r#"SELECT (SELECT row_to_json(r) FROM (SELECT t."id", t."name") r)::text, t."role"::text, t."created_at"::text, t."id"::text FROM "item" t WHERE "#,
+                r#"t."role" = ($1::text)::smallint AND t."name" ILIKE ($2::text)::text AND t."id" = ANY(ARRAY(SELECT jsonb_array_elements_text(($3::text)::jsonb))::bigint[]) AND "#,
+                r#"t."created_at" BETWEEN ($4::text)::timestamptz AND ($5::text)::timestamptz AND t."name" IS NOT NULL AND t."tags" @> ARRAY(SELECT jsonb_array_elements_text(($6::text)::jsonb))::text[] AND "#,
+                r#"t."data" @> ($7::text)::jsonb AND (t."role" <> ($8::text)::smallint OR (t."id" > ($9::text)::bigint AND t."tags" && ARRAY(SELECT jsonb_array_elements_text(($10::text)::jsonb))::text[])) "#,
+                r#"ORDER BY t."role", t."created_at" DESC, t."id" DESC LIMIT ($11::text)::bigint"#
+            )
+        );
+        assert_eq!(plan.values, ["2", "%ra%", r#"["1","2"]"#, "2026-01-01", "2026-02-01", r#"["a"]"#, r#"{"x":1}"#, "3", "5", r#"["b","c"]"#, "11"]);
+    }
+
+    #[test]
+    fn the_next_page_starts_after_the_last_row() {
+        let after = |last: &[Option<&str>]| URL_SAFE_NO_PAD.encode(serde_json::to_vec(last).unwrap());
+        let plan_of = |order: &str, last: &[Option<&str>]| plan(&table(), &request(Some("id"), None, Some(order), None, Some(&after(last)))).unwrap();
+        // descending: the rows before the last one; the key breaks a tie
+        let plan = plan_of("role desc", &[Some("2"), Some("9")]);
+        assert!(plan.sql.contains(r#"WHERE ((t."role" < ($1::text)::smallint) OR (t."role" = ($2::text)::smallint AND t."id" < ($3::text)::bigint)) ORDER BY t."role" DESC, t."id" DESC"#), "{}", plan.sql);
+        assert_eq!(plan.values[..3], ["2", "2", "9"]);
+        // ascending: an empty value comes last, so after a value come the greater ones and the empty ones
+        let plan = plan_of("name", &[Some("ravi"), Some("9")]);
+        assert!(plan.sql.contains(r#"WHERE (((t."name" > ($1::text)::text OR t."name" IS NULL)) OR (t."name" = ($2::text)::text AND (t."id" > ($3::text)::bigint OR t."id" IS NULL)))"#), "{}", plan.sql);
+        // after an empty value, ascending, only its ties are left
+        let plan = plan_of("name", &[None, Some("9")]);
+        assert!(plan.sql.contains(r#"WHERE ((FALSE) OR (t."name" IS NULL AND (t."id" > ($1::text)::bigint OR t."id" IS NULL)))"#), "{}", plan.sql);
+        // a cursor of another list, or not a cursor at all
+        assert_eq!(refused(request(None, None, Some("role"), None, Some(&after(&[Some("1")])))), "after does not belong to this list: start from the first page");
+        assert_eq!(refused(request(None, None, None, None, Some("not a cursor"))), "after does not belong to this list: start from the first page");
+    }
+
+    #[test]
+    fn what_is_not_allowed_is_named() {
+        let filter = |text: &str| refused(request(None, Some(text), None, None, None));
+        assert_eq!(refused(request(Some("id,password"), None, None, None, None)), "column 'password' cannot be read");
+        assert_eq!(refused(request(Some("id,id"), None, None, None, None)), "column 'id' is named twice");
+        assert_eq!(filter("role = 2"), "filter is a JSON list of entries");
+        assert_eq!(filter(r#"[["role", "=", 2, 3]]"#), "filter on 'role': '=' takes one value");
+        assert_eq!(filter(r#"[["password", "=", "x"]]"#), "column 'password' cannot be read");
+        assert_eq!(filter(r#"[["role", "=", null]]"#), "filter on 'role': null is asked with 'is null' or 'is not null'");
+        assert_eq!(filter(r#"[["role", "is null", 1]]"#), "filter on 'role': 'is null' takes no value");
+        assert_eq!(filter(r#"[["role", "like", "x"]]"#), "filter on 'role': 'like' needs a text column and a text pattern");
+        assert_eq!(filter(r#"[["tags", "=", "a"]]"#), "filter on 'tags': '=' cannot compare a list or JSON column; use contains");
+        assert_eq!(filter(r#"[["id", "in", []]]"#), format!("filter on 'id': a list holds 1 to {READ_LIST_MAX} values"));
+        assert_eq!(filter(r#"[["id", "between", [1]]]"#), "filter on 'id': 'between' needs a list of two values");
+        assert!(filter(r#"[["id", "~", 1]]"#).starts_with("filter on 'id': operator '~' is not one of"));
+        assert_eq!(filter(r#"[{"or": []}]"#), "a filter group holds at least one entry");
+        assert_eq!(filter(r#"[{"any": [["id", "=", 1]]}]"#), r#"a filter group is {"or": [...]} or {"and": [...]}"#);
+        assert_eq!(filter(&format!("[{}]", vec![r#"["id", "=", 1]"#; READ_FILTER_MAX + 1].join(","))), format!("a filter holds at most {READ_FILTER_MAX} conditions"));
+        assert_eq!(refused(request(None, None, Some("tags"), None, None)), "order: 'tags' is a list or JSON column");
+        assert_eq!(refused(request(None, None, Some("role sideways"), None, None)), "order 'role sideways' is a column, then asc or desc");
+        assert_eq!(refused(request(None, None, Some("role, role desc"), None, None)), "order: 'role' is named twice");
+        assert_eq!(refused(request(None, None, None, Some("0"), None)), format!("limit is a number from 1 to {READ_LIMIT_MAX}"));
+        assert_eq!(Request::read(vec![("page".to_string(), "2".to_string())]).err(), Some("'page' is not accepted".to_string()));
+        assert_eq!(Request::read(vec![("limit".to_string(), "2".to_string()), ("limit".to_string(), "3".to_string())]).err(), Some("'limit' is sent twice".to_string()));
+    }
+}

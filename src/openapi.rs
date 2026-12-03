@@ -46,7 +46,7 @@ pub fn document(routes: &[Route], api: &Api) -> Vec<u8> {
             "x-rate-limit": entry.rate_limit.map(|rate_limit| json!({"limit": rate_limit.limit, "window_sec": rate_limit.window_sec})),
             // a route that reads a token: the page gives it an Authorization row
             "security": if entry.is_token || route.input.is_bearer { json!([{"bearer": []}]) } else { json!([]) },
-            "parameters": route.input.path.iter().map(|field| json!({"name": field.name, "in": "path", "required": true, "schema": kind(field.kind)})).collect::<Vec<_>>(),
+            "parameters": route.input.path.iter().map(|field| (field, "path")).chain(route.input.query.iter().map(|field| (field, "query"))).map(|(field, place)| json!({"name": field.name, "in": place, "required": field.is_required, "schema": kind(field.kind)})).collect::<Vec<_>>(),
             "responses": {"200": {"description": "ok"}},
         });
         if let Some(body) = &route.input.body {
@@ -69,6 +69,7 @@ mod tests {
     fn a_route_is_listed_with_its_entry_and_its_inputs() {
         const TAKES: Input = Input {
             path: &[Field { name: "name", kind: Kind::Text, is_required: true }],
+            query: &[],
             body: Some(Body { field: &[Field { name: "action", kind: Kind::Text, is_required: true }, Field { name: "note", kind: Kind::Text, is_required: false }], is_open: true }),
             is_bearer: false,
         };

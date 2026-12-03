@@ -88,6 +88,15 @@ pub const LOG_METHOD: [(&str, i16); 5] = [("GET", 1), ("POST", 2), ("PUT", 3), (
 // what a line holds, as `schema.json` must list it
 pub const LOG_COLUMN: [(&str, &str); 8] = [("created_at", "timestamptz"), ("created_by_id", "bigint"), ("api_id", "smallint"), ("method", "smallint"), ("status_code", "smallint"), ("response_time_ms", "integer"), ("ip_address", "text"), ("error", "text")];
 
+// read: a route that reads rows of a table
+pub const READ_LIMIT_DEFAULT: usize = 100;
+pub const READ_LIMIT_MAX: usize = 1000;
+// the most conditions one filter may hold, and the most values one list in it
+pub const READ_FILTER_MAX: usize = 20;
+pub const READ_LIST_MAX: usize = 1000;
+// what a route that reads `users` never answers
+pub const USERS_READ_BLOCKED_COLUMN: [&str; 1] = ["password"];
+
 // api
 pub const API_TITLE: &str = "Electron";
 pub const OPENAPI_VERSION: &str = "3.1.0";

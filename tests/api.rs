@@ -899,3 +899,71 @@ fn an_admin_changes_another_users_profile_and_password() {
 
     sql(&format!("BEGIN; ALTER TABLE users DISABLE TRIGGER electron_delete_disabled; DELETE FROM users WHERE id = {id}; ALTER TABLE users ENABLE TRIGGER electron_delete_disabled; COMMIT"));
 }
+
+// A path with its query string, each value written as a URL carries it.
+fn with_query(path: &str, pairs: &[(&str, &str)]) -> String {
+    let encode = |text: &str| text.bytes().map(|byte| if byte.is_ascii_alphanumeric() || b"-_.~".contains(&byte) { (byte as char).to_string() } else { format!("%{byte:02X}") }).collect::<String>();
+    let query: Vec<String> = pairs.iter().map(|(key, value)| format!("{key}={}", encode(value))).collect();
+    format!("{path}?{}", query.join("&"))
+}
+
+// Reading users: the columns, the filter, the order and the pages a caller asks for.
+#[test]
+fn an_admin_reads_users_with_filters_order_and_pages() {
+    const PORT: u16 = 8062;
+    let deployment = Deployment::new("read");
+    deployment.schema(include_str!("../schema.json"));
+    let _server = deployment.serve(PORT);
+    let prefix = format!("electron_test_read_{}", std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos());
+    let (_, root) = call(PORT, "POST", "/login", None, json!({"username": "admin", "password": root_password(), "role": 1}));
+    let admin = root["message"]["access_token"].as_str().expect("a token").to_string();
+    // five users: a to e, roles 2 2 3 3 4, the names of two left empty
+    for (letter, role) in [("a", 2), ("b", 2), ("c", 3), ("d", 3), ("e", 4)] {
+        assert_eq!(call(PORT, "POST", "/admin/user-create", Some(&admin), json!({"username": format!("{prefix}_{letter}"), "password": "password-1", "role": role})).0, 200);
+    }
+    sql(&format!("UPDATE users SET name = upper(right(username, 1)), permissions = '{{9}}' WHERE username LIKE '{prefix}%' AND right(username, 1) IN ('a', 'c', 'e')"));
+    let mine = format!(r#"["username", "like", "{prefix}%"]"#);
+    let read = |pairs: &[(&str, &str)]| call(PORT, "GET", &with_query("/admin/user-read", pairs), Some(&admin), Value::Null);
+    let letters = |answer: &Value| answer["message"]["rows"].as_array().unwrap().iter().map(|row| row["username"].as_str().unwrap().chars().last().unwrap()).collect::<String>();
+
+    // every column but the password; newest first when no order is asked
+    let (code, all) = read(&[("filter", &format!("[{mine}]"))]);
+    assert_eq!((code, letters(&all), &all["message"]["after"]), (200, "edcba".to_string(), &Value::Null), "{all}");
+    assert!(all["message"]["rows"][0].get("password").is_none() && all["message"]["rows"][0].get("created_at").is_some());
+
+    // the columns asked for, a filter of several kinds, an order
+    let (_, some) = read(&[("column", "username,role"), ("filter", &format!(r#"[{mine}, ["role", "in", [2, 3]], ["role", "!=", 4]]"#)), ("order", "role desc,username")]);
+    assert_eq!(letters(&some), "cdab");
+    assert_eq!(some["message"]["rows"][0], json!({"username": format!("{prefix}_c"), "role": 3}));
+    assert_eq!(letters(&read(&[("filter", &format!(r#"[{mine}, {{"or": [["role", "=", 4], ["name", "=", "A"]]}}]"#)), ("order", "username")]).1), "ae");
+    assert_eq!(letters(&read(&[("filter", &format!(r#"[{mine}, ["name", "is null"]]"#)), ("order", "username")]).1), "bd");
+    assert_eq!(letters(&read(&[("filter", &format!(r#"[{mine}, ["permissions", "contains", [9]], ["role", "between", [3, 4]]]"#)), ("order", "username")]).1), "ce");
+    assert_eq!(letters(&read(&[("filter", &format!(r#"[{mine}, ["created_at", ">", "2020-01-01T00:00:00Z"], ["username", "ilike", "%_B"]]"#))]).1), "b");
+
+    // pages: two rows at a time, each page starting after the last row of the one before; an
+    // empty name comes last when ascending, and the key breaks the tie between the two
+    let mut seen = String::new();
+    let mut after: Option<String> = None;
+    for _ in 0..3 {
+        let mut pairs = vec![("column", "username,name".to_string()), ("filter", format!("[{mine}]")), ("order", "name".to_string()), ("limit", "2".to_string())];
+        if let Some(after) = &after {
+            pairs.push(("after", after.clone()));
+        }
+        let pairs: Vec<(&str, &str)> = pairs.iter().map(|(key, value)| (*key, value.as_str())).collect();
+        let (_, page) = read(&pairs);
+        seen.push_str(&letters(&page));
+        after = page["message"]["after"].as_str().map(str::to_string);
+    }
+    assert_eq!((seen.as_str(), after), ("acebd", None));
+
+    // what cannot be read or asked is refused, and says what
+    let refused_read = |pairs: &[(&str, &str)]| refused(PORT, "GET", &with_query("/admin/user-read", pairs), Some(&admin), Value::Null);
+    assert_eq!(refused_read(&[("column", "username,password")]), (400, "column 'password' cannot be read".to_string()));
+    assert_eq!(refused_read(&[("filter", r#"[["password", "like", "%"]]"#)]), (400, "column 'password' cannot be read".to_string()));
+    assert_eq!(refused_read(&[("page", "2")]), (400, "'page' is not accepted".to_string()));
+    assert_eq!(refused_read(&[("limit", "100000")]), (400, "limit is a number from 1 to 1000".to_string()));
+    assert_eq!(refused_read(&[("filter", r#"[["role", "=", "admin"]]"#)]).0, 400);
+    assert_eq!(refused(PORT, "GET", "/admin/user-read", None, Value::Null), (401, "token missing".to_string()));
+
+    sql(&format!("BEGIN; ALTER TABLE users DISABLE TRIGGER electron_delete_disabled; DELETE FROM users WHERE username LIKE '{prefix}%'; ALTER TABLE users ENABLE TRIGGER electron_delete_disabled; COMMIT"));
+}
