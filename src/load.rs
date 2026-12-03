@@ -3,7 +3,7 @@
 use std::collections::BTreeMap;
 
 use crate::config::Config;
-use crate::constant::{API_FILE, API_METHOD, ENV_FILE, ENV_KEY_PREFIX, ROOT_USER_PASSWORD_LENGTH_MIN, ROOT_USER_ROLE, SCHEMA_FILE, SIGNUP_ROLE_NONE, TOKEN_SECRET_KEY_LENGTH_MIN};
+use crate::constant::{API_FILE, API_METHOD, ENV_FILE, LOG_COLUMN, LOG_TABLE, ENV_KEY_PREFIX, ROOT_USER_PASSWORD_LENGTH_MIN, ROOT_USER_ROLE, SCHEMA_FILE, SIGNUP_ROLE_NONE, TOKEN_SECRET_KEY_LENGTH_MIN};
 use crate::middleware::{Api, Entry, UserCheckMode};
 use crate::schema::{self, Schema};
 
@@ -42,6 +42,7 @@ pub fn read(route_keys: &[String]) -> Result<Loaded, Vec<String>> {
     let (config, signup_role) = check(pairs)?;
     let postgres_schema = schema_read(SCHEMA_FILE)?;
     let api = api_read(API_FILE, route_keys)?;
+    log_check(&api, &postgres_schema)?;
     Ok(Loaded { config, source, postgres_schema, api, signup_role })
 }
 
@@ -146,6 +147,20 @@ fn check(pairs: Vec<(String, String)>) -> Result<(Config, Vec<i16>), Vec<String>
     }, signup_role))
 }
 
+// A route that is logged needs the table its lines go to, with the columns a line holds.
+fn log_check(api: &Api, schema: &Schema) -> Result<(), Vec<String>> {
+    if !api.values().any(|entry| entry.is_log) {
+        return Ok(());
+    }
+    let columns = schema.table.get(LOG_TABLE).map(|table| &table.column);
+    let errors: Vec<String> = LOG_COLUMN
+        .iter()
+        .filter(|(name, datatype)| !columns.is_some_and(|columns| columns.iter().any(|column| &column.name == name && &column.datatype == datatype)))
+        .map(|(name, datatype)| format!("'{API_FILE}': a route has is_log true, so '{SCHEMA_FILE}' needs table '{LOG_TABLE}' with column '{name}' of datatype {datatype}"))
+        .collect();
+    if errors.is_empty() { Ok(()) } else { Err(errors) }
+}
+
 // A JSON key that may be null must still be written: without this, a missing key would read as null.
 pub fn written<'de, D: serde::Deserializer<'de>, T: serde::Deserialize<'de>>(deserializer: D) -> Result<Option<T>, D::Error> {
     <Option<T> as serde::Deserialize>::deserialize(deserializer)
@@ -179,8 +194,8 @@ fn api_check(api: &Api, route_keys: &[String]) -> Vec<String> {
         if !is_key_valid {
             errors.push(format!("'{key}': a key is a method ({}), a space and a path starting with /", API_METHOD.join(", ")));
         }
-        if entry.id == 0 {
-            errors.push(format!("'{key}': id must be 1 or more"));
+        if entry.id == 0 || i16::try_from(entry.id).is_err() {
+            errors.push(format!("'{key}': id must be 1 to {}", i16::MAX));
         }
         if let Some((earlier, _)) = api.iter().take_while(|(other, _)| *other != key).find(|(_, other)| other.id == entry.id) {
             errors.push(format!("'{key}': id {} is already used by '{earlier}'", entry.id));
@@ -323,20 +338,20 @@ mod tests {
 
     #[test]
     fn api_that_matches_the_routes_passes() {
-        let text = r#"{"GET /": {"id": 1, "is_active": true, "is_token": false, "role": null, "is_permission": false, "user_check_mode": null, "rate_limit": null}, "POST /a/{name}": {"id": 2, "is_active": false, "is_token": false, "role": null, "is_permission": false, "user_check_mode": null, "rate_limit": {"limit": 5, "window_sec": 60}}}"#;
+        let text = r#"{"GET /": {"id": 1, "is_active": true, "is_token": false, "role": null, "is_permission": false, "user_check_mode": null, "rate_limit": null, "is_log": false}, "POST /a/{name}": {"id": 2, "is_active": false, "is_token": false, "role": null, "is_permission": false, "user_check_mode": null, "rate_limit": {"limit": 5, "window_sec": 60}, "is_log": false}}"#;
         assert!(api(text, &["GET /", "POST /a/{name}"]).is_empty());
     }
 
     #[test]
     fn api_problems_are_all_reported() {
         let text = r#"{
-            "GET /a": {"id": 1, "is_active": true, "is_token": false, "role": null, "is_permission": false, "user_check_mode": null, "rate_limit": null},
-            "GET /b": {"id": 1, "is_active": true, "is_token": false, "role": null, "is_permission": false, "user_check_mode": null, "rate_limit": {"limit": 0, "window_sec": 60}},
-            "FETCH /c": {"id": 0, "is_active": true, "is_token": false, "role": null, "is_permission": false, "user_check_mode": null, "rate_limit": null}
+            "GET /a": {"id": 1, "is_active": true, "is_token": false, "role": null, "is_permission": false, "user_check_mode": null, "rate_limit": null, "is_log": false},
+            "GET /b": {"id": 1, "is_active": true, "is_token": false, "role": null, "is_permission": false, "user_check_mode": null, "rate_limit": {"limit": 0, "window_sec": 60}, "is_log": false},
+            "FETCH /c": {"id": 0, "is_active": true, "is_token": false, "role": null, "is_permission": false, "user_check_mode": null, "rate_limit": null, "is_log": false}
         }"#;
         assert_eq!(api(text, &["GET /a", "GET /b", "GET /d"]), [
             "'FETCH /c': a key is a method (GET, POST, PUT, PATCH, DELETE), a space and a path starting with /",
-            "'FETCH /c': id must be 1 or more",
+            "'FETCH /c': id must be 1 to 32767",
             "'GET /b': id 1 is already used by 'GET /a'",
             "'GET /b': rate_limit needs limit and window_sec of 1 or more",
             "route 'GET /d' has no entry",
@@ -346,7 +361,7 @@ mod tests {
 
     #[test]
     fn api_token_keys_must_agree() {
-        let entry = |id: u32, keys: &str| format!(r#""GET /{id}": {{"id": {id}, "is_active": true, {keys}, "rate_limit": null}}"#);
+        let entry = |id: u32, keys: &str| format!(r#""GET /{id}": {{"id": {id}, "is_active": true, {keys}, "rate_limit": null, "is_log": false}}"#);
         let text = format!("{{{}}}", [
             entry(1, r#""is_token": true, "role": [2], "is_permission": true, "user_check_mode": "postgres""#),
             entry(2, r#""is_token": true, "role": null, "is_permission": false, "user_check_mode": "token""#),

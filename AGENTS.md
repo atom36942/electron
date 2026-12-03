@@ -74,19 +74,20 @@ One entry per route, keyed `"METHOD /path"` exactly as `router.rs` lists it. Eve
 | `is_permission` | `true` / `false` | `true`: the route's `id` must be in the user's `permissions`, else 403 `permission missing` |
 | `user_check_mode` | `null`, `"token"`, `"postgres"` | Where role and permissions come from. `token`: the token, no read; a change or a deactivation reaches the user at their next token. `postgres`: the `users` row, read on every request; applies at once (403 `account deactivated`) |
 | `rate_limit` | `null` or `{"limit", "window_sec"}` | Calls one caller may make per window; over it 429 with `Retry-After`. The caller is the user on a route with a token, the address on one without |
+| `is_log` | `true` / `false` | `true`: every request to the route is written to `log_api` (see API log) |
 
 - The closed loop, checked at startup (`src/load.rs`): every route has an entry and every entry has a route; ids are unique. A test fails when the repo's `api.json` and the routes differ.
-- One middleware (`middleware::check`) runs before every route, in this order: 1 the entry (`HEAD` uses the `GET` entry), 2 the token, the user, the role, the permission, 3 the rate limit, 4 the route (a route that crashes answers 500 `something went wrong`; the crash is printed with its file and line). A route behind a token finds the caller as `Extension<User>` (`id`, `role`, `permissions`). The root user (id 1) passes the role and permission checks. Nothing else decides whether a request may proceed. A path or method no route has never reaches it.
+- One middleware (`middleware::check`) runs before every route, in this order: 1 the entry (`HEAD` uses the `GET` entry), 2 the token, the user, the role, the permission, 3 the rate limit, 4 the route, 5 the log (a route that crashes answers 500 `something went wrong`; the crash is printed with its file and line). A route behind a token finds the caller as `Extension<User>` (`id`, `role`, `permissions`). The root user (id 1) passes the role and permission checks. Nothing else decides whether a request may proceed. A path or method no route has never reaches it.
 - State is in memory, one process: rate limit windows start at a caller's first call; ended ones are removed on a timer. On a token route the token is checked first, so a call without a valid one answers 401 and is not counted; guessing is limited where it happens, on `/login` and `/signup`, by address.
 - The token keys must agree, checked at startup: `is_token: false` needs `role` and `user_check_mode` `null` and `is_permission: false`; `is_token: true` needs a `user_check_mode`; `is_permission: true` needs `postgres`; `role` is never `[]`.
-- A key is added to `Entry` and to every entry of `api.json` in the step that builds its feature. Decided and still to come: `cache` (`ttl_sec`, `is_per_user`, kept in memory only) with the cache; `is_log` with the log. `user_check_mode` stays at two values: there is no memory copy of the users.
+- A key is added to `Entry` and to every entry of `api.json` in the step that builds its feature. Decided and still to come: `cache` (`ttl_sec`, `is_per_user`, kept in memory only) with the cache. `user_check_mode` stays at two values: there is no memory copy of the users.
 
 ## Startup (`src/main.rs`, only startup, in this order)
 1. Read and check the settings, `schema.json` and `api.json` (`src/load.rs`, `src/schema.rs`), and that `api.json` matches the routes.
 2. Open the Postgres pool and run one query (`src/postgres.rs`); stop if it does not answer.
 3. Apply the schema (`src/migrate.rs`); read-only: only check it against the database.
 4. Set the root user (`src/users.rs`), when `is_root_user_set` and not read-only.
-5. Serve.
+5. Serve, with the timers of the rate limit and the log. Asked to stop, finish the requests in progress and write the waiting log lines.
 
 ## Routes (`src/router.rs`)
 Every route is listed there once with what it takes (`.add(Method::GET, "/page/{name}", page, PAGE)`; `NONE` when it takes nothing), with its function below the list, in sections in this order: index, page, pgweb, my. What a route takes (`src/input.rs`, `Input`: path names, JSON body fields) is written once, there: the route reads its body through it (`LOGIN.read(&body)?`: a key not declared, a required key missing or a value of the wrong kind is 400, all named), and the API list is made from it. A test fails when a path's `{name}` is not declared. The same list gives the server its routes and `api.json` its keys. A route function is thin: it reads the request, calls one function of the subject's file and returns its answer. The logic lives in the subject's file (`postgres.rs`, `pgweb.rs`), which knows nothing about routes.
@@ -106,6 +107,15 @@ Every route is listed there once with what it takes (`.add(Method::GET, "/page/{
 
 Every answer has one shape (`src/response.rs`): `{"status": 1, "message": ...}` when it worked, `{"status": 0, "message": ...}` when it did not, with the HTTP code saying why. An unknown path is 404 `route not found`; a wrong method is 405 `method not allowed`. A route returns `Answer`: `Ok(ok(...))` or `Err(Failure(code, message))`.
 
+## API log (`src/log.rs`, table `log_api`)
+One row per request to a route whose entry has `is_log: true`, whatever its answer (also 401, 403, 429 and a route switched off).
+- A row holds: `created_at` (when the request arrived), `created_by_id` (the token's user, or null), `api_id` (the route's id), `method` (1 GET, 2 POST, 3 PUT, 4 PATCH, 5 DELETE), `status_code`, `response_time_ms`, `ip_address` (the caller, as the rate limit sees it), `error` (the failure's message, cut at `LOG_ERROR_LENGTH_MAX`). Never a body or a query string, so no password or personal data reaches the log.
+- A request never waits for it: its line goes into memory (`log::Buffer`) and the lines are written together in one statement, every `LOG_FLUSH_SEC` (2) or as soon as `LOG_FLUSH_ROWS` (1000) wait. Lines that could not be written wait for the next try, up to `LOG_BUFFER_ROWS_MAX`; beyond it the oldest are dropped.
+- Asked to stop (Ctrl+C, or the host's terminate signal), the server finishes the requests in progress, writes the waiting lines and ends. Killed outright, it loses at most the last `LOG_FLUSH_SEC` of lines.
+- Rows older than `LOG_RETENTION_DAY` (30) are deleted at start and then once a day. These values are constants (`LOG_*`), not keys of `schema.json`: that file holds only what becomes SQL.
+- Startup stops when a route has `is_log: true` and `schema.json` has no `log_api` with the columns of `LOG_COLUMN`. A route id is 1 to 32767, the range of `log_api.api_id`.
+- On a read replica (`config_is_read_only`) nothing is logged: nothing can be written there.
+
 ## Users (`src/users.rs`, `src/token.rs`)
 Username and password only. The names are fixed: `/signup`, `/login` and `/token-refresh` give tokens; everything after login is under `/my` (the logged-in user: every route there has `is_token: true`), `/public`, `/private`.
 - A user is one `username` per `role`, so signup and login both send `username`, `password`, `role`. A password is 8 to 200 characters, stored as an Argon2id hash (`PASSWORD_HASH_*`) made off the request threads. Each hash being made holds `PASSWORD_HASH_MEMORY_KB` (19 MB), so only `PASSWORD_HASH_CONCURRENT_MAX` (4) are made at once and a login beyond that waits its turn: a burst of logins cannot take all the memory.
@@ -119,7 +129,7 @@ Username and password only. The names are fixed: `/signup`, `/login` and `/token
 
 ## API page (`src/openapi.rs`, `src/api.html`)
 The list of every route and a runner for them, at `/page/api`.
-- `GET /openapi.json` is the list, in the OpenAPI format so other tools can read it too: each route with its inputs (from `router.rs`) and its `api.json` entry as `x-` keys (`x-id`, `x-active`, `x-auth-required`, `x-roles-allowed`, `x-permission`, `x-user-check-mode`, `x-rate-limit`). It is made once at startup. A key added to `api.json` is added there and to the page's `routeAccess`.
+- `GET /openapi.json` is the list, in the OpenAPI format so other tools can read it too: each route with its inputs (from `router.rs`) and its `api.json` entry as `x-` keys (`x-id`, `x-active`, `x-auth-required`, `x-roles-allowed`, `x-permission`, `x-user-check-mode`, `x-rate-limit`, `x-log`). It is made once at startup. A key added to `api.json` is added there and to the page's `routeAccess`.
 - `src/api.html` is Atom's `static/api.html` adapted, and from now on Electron's own file: Electron's route names, the version from the list. Kept: the catalog and its search, the runner (path, query, header, JSON, form, raw body), the response viewer (JSON tree and table), cURL view and paste, theme and density. Under the search are the group tabs: All, then `index`, `my`, `public`, `private`, `admin` (a route's first path part; a one-part path is `index`), each with its count, dimmed while it has no route; the search looks inside the selected tab, which is remembered. Removed: the WebSocket runner, the full-page login (Log in opens the runner), field descriptions and their dialog, the split layout, the API info dialog (base URL, CSV catalog, tags). A route that reads a token itself (`/token-refresh`) shows `Refresh token` as its access.
 - Login is the page's own flow, as in Atom: Log in opens the runner of `POST /login`, a run that answers a token pair (`/login`, `/signup`) logs the page in, and the account menu has My profile, Sync, Settings and Logout. The token is renewed with `/token-refresh` before it ends. The Log in button shows only when the list has `POST /login`.
 - My profile shows the user from `GET /my/profile` (Account: id, created, role, permissions with each route's name; Login: username, password; Profile: `name`, `email`, `mobile`, the columns `PROFILE` lists). Edit profile saves through `/my/profile-update`; Update password asks the new password twice and saves through `/my/password-update`, keeping the new token pair. The Profile fields are the fields of `PUT /my/profile-update` in the API list, so the page follows `USERS_PROFILE_COLUMN`.
@@ -153,4 +163,4 @@ A database tool beside Electron, separate from Electron's own database: it conne
 - Never print `.env` values (key names only). Commit and push only when asked.
 
 ## Not yet
-No foreign keys (`parent_id`, `created_by_id` are plain numbers). Left out of `schema.json` until its feature is built: labels for codes (Atom's `int_mapping`), generated columns (with search), log buffer and retention (with the API log), more datatypes. An encrypted connection has not been run against a real hosted database yet.
+No foreign keys (`parent_id`, `created_by_id` are plain numbers). Left out of `schema.json` until its feature is built: labels for codes (Atom's `int_mapping`), generated columns (with search), more datatypes. An encrypted connection has not been run against a real hosted database yet.

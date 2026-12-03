@@ -5,7 +5,7 @@
 use std::collections::{BTreeMap, HashMap};
 use std::net::{IpAddr, SocketAddr};
 use std::sync::Mutex;
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime};
 
 use axum::extract::{ConnectInfo, MatchedPath, Request, State};
 use axum::http::{header, HeaderMap, Method, StatusCode};
@@ -16,7 +16,8 @@ use serde::{Deserialize, Serialize};
 
 use crate::constant::{PROXY_ADDRESS_HEADER, RATE_LIMIT_CLEANUP_SEC, ROOT_USER_ID};
 use crate::load::written;
-use crate::response::{method_not_allowed, route_not_found, Failure};
+use crate::log;
+use crate::response::{method_not_allowed, route_not_found, Failure, FailureMessage};
 use crate::token;
 use crate::App;
 
@@ -36,6 +37,7 @@ pub struct Entry {
     pub user_check_mode: Option<UserCheckMode>,
     #[serde(deserialize_with = "written")]
     pub rate_limit: Option<RateLimit>,
+    pub is_log: bool,
 }
 
 // Where a token route takes the caller's role and permissions from, and whether a deactivated
@@ -69,21 +71,45 @@ pub struct RateLimit {
     pub window_sec: u64,
 }
 
-pub async fn check(State(app): State<App>, ConnectInfo(address): ConnectInfo<SocketAddr>, mut request: Request, next: Next) -> Response {
+pub async fn check(State(app): State<App>, ConnectInfo(address): ConnectInfo<SocketAddr>, request: Request, next: Next) -> Response {
+    let (created_at, started) = (SystemTime::now(), Instant::now());
     // 1. the entry: a HEAD request is answered by its GET route
     let Some(path) = request.extensions().get::<MatchedPath>() else { return route_not_found().into_response() };
-    let method = if request.method() == Method::HEAD { &Method::GET } else { request.method() };
+    let method = if request.method() == Method::HEAD { Method::GET } else { request.method().clone() };
     let Some(entry) = app.api.get(&format!("{method} {}", path.as_str())) else { return method_not_allowed().into_response() };
+    let address = caller(app.config.config_is_behind_proxy, address.ip(), request.headers());
+
+    // 2 to 4. the checks and the route
+    let mut user_id = None;
+    let response = answer(&app, entry, address, request, next, &mut user_id).await;
+
+    // 5. the log: never on a read replica, where nothing can be written
+    if entry.is_log && !app.config.config_is_read_only {
+        app.log.add(log::Line {
+            created_at,
+            created_by_id: user_id,
+            api_id: i16::try_from(entry.id).unwrap_or(i16::MAX),
+            method: log::method_code(method.as_str()),
+            status_code: i16::try_from(response.status().as_u16()).unwrap_or(i16::MAX),
+            response_time_ms: i32::try_from(started.elapsed().as_millis()).unwrap_or(i32::MAX),
+            ip_address: address.to_string(),
+            error: response.extensions().get::<FailureMessage>().map(|message| message.0.clone()),
+        });
+    }
+    response
+}
+
+async fn answer(app: &App, entry: &Entry, address: IpAddr, mut request: Request, next: Next, user_id: &mut Option<i64>) -> Response {
     if !entry.is_active {
         return route_not_found().into_response();
     }
 
     // 2. the token, then who the caller is, their role and their permission
-    let mut counted = Counted::Address(caller(app.config.config_is_behind_proxy, address.ip(), request.headers()));
+    let mut counted = Counted::Address(address);
     if entry.is_token {
-        match user_check(&app, entry, request.headers()).await {
+        match user_check(app, entry, request.headers()).await {
             Ok(user) => {
-                counted = Counted::User(user.id);
+                (counted, *user_id) = (Counted::User(user.id), Some(user.id));
                 request.extensions_mut().insert(user);
             }
             Err(failure) => return failure.into_response(),
@@ -258,12 +284,12 @@ mod tests {
 
     #[test]
     fn every_key_of_an_entry_must_be_written() {
-        assert!(serde_json::from_str::<Entry>(r#"{"id": 1, "is_active": true, "is_token": false, "role": null, "is_permission": false, "user_check_mode": null, "rate_limit": null}"#).is_ok());
+        assert!(serde_json::from_str::<Entry>(r#"{"id": 1, "is_active": true, "is_token": false, "role": null, "is_permission": false, "user_check_mode": null, "rate_limit": null, "is_log": false}"#).is_ok());
         assert!(serde_json::from_str::<Entry>(r#"{"id": 1, "is_active": true, "is_token": false, "role": null, "is_permission": false, "user_check_mode": null}"#).unwrap_err().to_string().contains("missing field `rate_limit`"));
-        assert!(serde_json::from_str::<Entry>(r#"{"id": 1, "is_active": true, "is_token": false, "is_permission": false, "user_check_mode": null, "rate_limit": null}"#).unwrap_err().to_string().contains("missing field `role`"));
-        assert!(serde_json::from_str::<Entry>(r#"{"id": 1, "is_active": true, "is_token": true, "role": null, "is_permission": false, "user_check_mode": "memory", "rate_limit": null}"#).unwrap_err().to_string().contains("unknown variant `memory`"));
+        assert!(serde_json::from_str::<Entry>(r#"{"id": 1, "is_active": true, "is_token": false, "is_permission": false, "user_check_mode": null, "rate_limit": null, "is_log": false}"#).unwrap_err().to_string().contains("missing field `role`"));
+        assert!(serde_json::from_str::<Entry>(r#"{"id": 1, "is_active": true, "is_token": true, "role": null, "is_permission": false, "user_check_mode": "memory", "rate_limit": null, "is_log": false}"#).unwrap_err().to_string().contains("unknown variant `memory`"));
         assert!(serde_json::from_str::<Entry>(r#"{"id": 1, "is_active": true, "is_token": false, "role": null, "is_permission": false, "user_check_mode": null, "rate_limit": null, "cache": null}"#).unwrap_err().to_string().contains("unknown field `cache`"));
-        assert!(serde_json::from_str::<Entry>(r#"{"id": 1, "is_active": true, "is_token": false, "role": null, "is_permission": false, "user_check_mode": null, "rate_limit": {"limit": 5}}"#).unwrap_err().to_string().contains("missing field `window_sec`"));
+        assert!(serde_json::from_str::<Entry>(r#"{"id": 1, "is_active": true, "is_token": false, "role": null, "is_permission": false, "user_check_mode": null, "rate_limit": {"limit": 5}, "is_log": false}"#).unwrap_err().to_string().contains("missing field `window_sec`"));
     }
 
     #[test]

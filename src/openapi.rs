@@ -36,6 +36,7 @@ pub fn document(routes: &[Route], api: &Api) -> Vec<u8> {
             "x-roles-allowed": entry.role.as_ref().map(|roles| json!({"roles": roles})),
             "x-permission": entry.is_permission.then_some(entry.id),
             "x-user-check-mode": entry.user_check_mode,
+            "x-log": entry.is_log,
             "x-rate-limit": entry.rate_limit.map(|rate_limit| json!({"limit": rate_limit.limit, "window_sec": rate_limit.window_sec})),
             // a route that reads a token: the page gives it an Authorization row
             "security": if entry.is_token || route.input.is_bearer { json!([{"bearer": []}]) } else { json!([]) },
@@ -66,7 +67,7 @@ mod tests {
             is_bearer: false,
         };
         let routes = [Route { key: "GET /a".to_string(), input: NONE }, Route { key: "POST /a/{name}".to_string(), input: TAKES }];
-        let api: Api = serde_json::from_str(r#"{"GET /a": {"id": 1, "is_active": true, "is_token": false, "role": null, "is_permission": false, "user_check_mode": null, "rate_limit": null}, "POST /a/{name}": {"id": 2, "is_active": false, "is_token": true, "role": [1, 2], "is_permission": true, "user_check_mode": "postgres", "rate_limit": {"limit": 5, "window_sec": 60}}}"#).unwrap();
+        let api: Api = serde_json::from_str(r#"{"GET /a": {"id": 1, "is_active": true, "is_token": false, "role": null, "is_permission": false, "user_check_mode": null, "rate_limit": null, "is_log": false}, "POST /a/{name}": {"id": 2, "is_active": false, "is_token": true, "role": [1, 2], "is_permission": true, "user_check_mode": "postgres", "rate_limit": {"limit": 5, "window_sec": 60}, "is_log": false}}"#).unwrap();
         let document: Value = serde_json::from_slice(&document(&routes, &api)).unwrap();
         assert_eq!(document["info"]["title"], API_TITLE);
         assert_eq!(document["paths"]["/a"]["get"]["x-id"], 1);

@@ -2,6 +2,7 @@ mod config;
 mod constant;
 mod input;
 mod load;
+mod log;
 mod middleware;
 mod migrate;
 mod openapi;
@@ -28,6 +29,7 @@ pub struct AppState {
     pub openapi: response::Kept,
     pub page: [(&'static str, response::Kept); 2],
     pub rate_limit_counters: middleware::RateLimitCounters,
+    pub log: log::Buffer,
 }
 
 pub type App = Arc<AppState>;
@@ -86,16 +88,34 @@ async fn main() {
     const HTML: &str = "text/html; charset=utf-8";
     let openapi = response::Kept::new(openapi::document(&router::list(), &api), "application/json");
     let page = [(pgweb::PAGE_NAME, response::Kept::new(pgweb::PAGE, HTML)), (openapi::PAGE_NAME, response::Kept::new(openapi::PAGE, HTML))];
-    let app: App = Arc::new(AppState { config, pool, pgweb: pgweb::Pgweb::new(), api, signup_role, openapi, page, rate_limit_counters: middleware::RateLimitCounters::new() });
+    let app: App = Arc::new(AppState { config, pool, pgweb: pgweb::Pgweb::new(), api, signup_role, openapi, page, rate_limit_counters: middleware::RateLimitCounters::new(), log: log::Buffer::new() });
     middleware::rate_limit_cleanup_start(app.clone());
-    let router = router::create(app);
+    // the log is written and cleaned only where the database can be written
+    if !app.config.config_is_read_only && app.api.values().any(|entry| entry.is_log) {
+        log::flush_start(app.clone());
+        log::retention_start(app.clone());
+    }
+    let router = router::create(app.clone());
     let listener = match tokio::net::TcpListener::bind(("0.0.0.0", port)).await {
         Ok(listener) => listener,
         Err(error) => stop(&[format!("port {port} cannot be opened: {error}")]),
     };
     println!("electron: listening on port {port}");
-    if let Err(error) = axum::serve(listener, router.into_make_service_with_connect_info::<SocketAddr>()).await {
+    // asked to stop (Ctrl+C, or the host's signal): requests in progress finish, then the waiting log lines are written
+    if let Err(error) = axum::serve(listener, router.into_make_service_with_connect_info::<SocketAddr>()).with_graceful_shutdown(stop_asked()).await {
         stop(&[format!("server stopped: {error}")]);
+    }
+    if !app.config.config_is_read_only {
+        log::flush(&app.pool, &app.log).await;
+    }
+    println!("electron: stopped");
+}
+
+async fn stop_asked() {
+    let mut terminate = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate()).expect("the terminate signal can be listened for");
+    tokio::select! {
+        _ = tokio::signal::ctrl_c() => {}
+        _ = terminate.recv() => {}
     }
 }
 

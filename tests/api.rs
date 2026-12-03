@@ -114,6 +114,16 @@ fn schema_plain(table_name: &str) -> String {
     schema(false, json!({table_name: table(vec![column("name", "text", true, None)])})).to_string()
 }
 
+// The repo's api.json with the log switched off on every route: a deployment whose schema has no
+// log_api table can then start.
+fn api_unlogged() -> String {
+    let mut api: Value = serde_json::from_str(include_str!("../api.json")).unwrap();
+    for entry in api.as_object_mut().unwrap().values_mut() {
+        entry["is_log"] = json!(false);
+    }
+    api.to_string()
+}
+
 // A deployment in its own empty folder: no .env there, so the settings come from the environment.
 struct Deployment {
     folder: PathBuf,
@@ -127,7 +137,7 @@ impl Deployment {
         let _ = std::fs::remove_dir_all(&folder);
         std::fs::create_dir_all(&folder).unwrap();
         let deployment = Deployment { folder, is_read_only: false };
-        deployment.api(include_str!("../api.json"));
+        deployment.api(&api_unlogged());
         deployment
     }
 
@@ -427,7 +437,7 @@ fn pgweb_page_and_first_actions() {
 fn pgweb_is_switched_off_in_api_json() {
     const PORT: u16 = 8055;
     let deployment = Deployment::new("pgweb_disabled");
-    deployment.api(&api_with("POST /pgweb", r#"{"id": 4, "is_active": false, "is_token": false, "role": null, "is_permission": false, "user_check_mode": null, "rate_limit": null}"#));
+    deployment.api(&api_with("POST /pgweb", r#"{"id": 4, "is_active": false, "is_token": false, "role": null, "is_permission": false, "user_check_mode": null, "rate_limit": null, "is_log": false}"#));
     deployment.schema(&schema_plain("electron_test_pgweb_off"));
     let _server = deployment.serve(PORT);
     assert_eq!(pgweb(PORT, json!({"action": "schema"})), (404, json!({"status": 0, "message": "route not found"})));
@@ -436,7 +446,7 @@ fn pgweb_is_switched_off_in_api_json() {
 
 // api.json with one entry changed: `replace` swaps the text of that entry's value.
 fn api_with(key: &str, value: &str) -> String {
-    let mut api: serde_json::Map<String, Value> = serde_json::from_str(include_str!("../api.json")).unwrap();
+    let mut api: serde_json::Map<String, Value> = serde_json::from_str(&api_unlogged()).unwrap();
     api.insert(key.to_string(), serde_json::from_str(value).unwrap());
     Value::Object(api).to_string()
 }
@@ -447,9 +457,9 @@ fn api_file_problems_stop_startup() {
     deployment.schema(&schema_plain("electron_test_api_file"));
 
     // A route without an entry, and an entry without a route.
-    let mut api: serde_json::Map<String, Value> = serde_json::from_str(include_str!("../api.json")).unwrap();
+    let mut api: serde_json::Map<String, Value> = serde_json::from_str(&api_unlogged()).unwrap();
     api.remove("GET /health");
-    api.insert("GET /nothing".to_string(), json!({"id": 90, "is_active": true, "is_token": false, "role": null, "is_permission": false, "user_check_mode": null, "rate_limit": null}));
+    api.insert("GET /nothing".to_string(), json!({"id": 90, "is_active": true, "is_token": false, "role": null, "is_permission": false, "user_check_mode": null, "rate_limit": null, "is_log": false}));
     deployment.api(&Value::Object(api).to_string());
     let (code, message) = deployment.stops(&postgres_url());
     assert_eq!(code, Some(1));
@@ -465,7 +475,7 @@ fn api_file_problems_stop_startup() {
     assert!(deployment.stops(&postgres_url()).1.contains("'api.json': 'GET /health': unknown field `cache`"));
 
     // An id used twice.
-    deployment.api(&api_with("GET /health", r#"{"id": 1, "is_active": true, "is_token": false, "role": null, "is_permission": false, "user_check_mode": null, "rate_limit": null}"#));
+    deployment.api(&api_with("GET /health", r#"{"id": 1, "is_active": true, "is_token": false, "role": null, "is_permission": false, "user_check_mode": null, "rate_limit": null, "is_log": false}"#));
     assert!(deployment.stops(&postgres_url()).1.contains("'GET /health': id 1 is already used by 'GET /'"));
 
     // No file.
@@ -479,9 +489,9 @@ fn api_entry_is_enforced_on_each_request() {
     const PORT: u16 = 8056;
     let deployment = Deployment::new("api_enforced");
     deployment.schema(&schema_plain("electron_test_api_enforced"));
-    let api: Value = serde_json::from_str(&api_with("GET /", r#"{"id": 1, "is_active": false, "is_token": false, "role": null, "is_permission": false, "user_check_mode": null, "rate_limit": null}"#)).unwrap();
+    let api: Value = serde_json::from_str(&api_with("GET /", r#"{"id": 1, "is_active": false, "is_token": false, "role": null, "is_permission": false, "user_check_mode": null, "rate_limit": null, "is_log": false}"#)).unwrap();
     let mut api = api.as_object().unwrap().clone();
-    api.insert("GET /health".to_string(), json!({"id": 2, "is_active": true, "is_token": false, "role": null, "is_permission": false, "user_check_mode": null, "rate_limit": {"limit": 2, "window_sec": 60}}));
+    api.insert("GET /health".to_string(), json!({"id": 2, "is_active": true, "is_token": false, "role": null, "is_permission": false, "user_check_mode": null, "rate_limit": {"limit": 2, "window_sec": 60}, "is_log": false}));
     deployment.api(&Value::Object(api).to_string());
     let _server = deployment.serve(PORT);
 
@@ -738,6 +748,20 @@ fn a_user_signs_up_logs_in_and_owns_their_row() {
     assert_eq!(refused(PORT, "PUT", "/my/profile-update", Some(&access), json!({"name": "x"})), deactivated);
     assert_eq!(refused(PORT, "PUT", "/my/password-update", Some(&access), json!({"password": "password-3"})), deactivated);
     assert_eq!(call(PORT, "GET", "/my/profile", Some(&access), Value::Null).0, 200);
+
+    // the log: asked to stop as a host asks (the terminate signal), the server writes the lines it
+    // still holds; every call above to a logged route is there, with who, what and how it ended
+    let id = sql(&format!("SELECT id FROM users WHERE username = '{username}'"))[0].clone();
+    let mut server = _server;
+    Command::new("kill").args(["-TERM", &server.0.id().to_string()]).status().expect("the signal is sent");
+    assert!(server.0.wait().expect("the server stops").success());
+    let logged = |filter: &str| sql(&format!("SELECT count(*) FROM log_api WHERE created_at > now() - interval '1 minute' AND {filter}"))[0].parse::<i64>().unwrap();
+    assert!(logged(&format!("created_by_id = {id} AND api_id = 9 AND method = 1 AND status_code = 200 AND error IS NULL")) >= 2, "the profile reads");
+    assert_eq!(logged(&format!("created_by_id = {id} AND api_id = 10 AND method = 3 AND status_code = 400 AND error LIKE '%role%not accepted'")), 1);
+    assert_eq!(logged(&format!("created_by_id = {id} AND api_id = 10 AND status_code = 403 AND error = 'account deactivated'")), 1);
+    assert!(logged("created_by_id IS NULL AND api_id = 7 AND method = 2 AND status_code = 401 AND error = 'wrong username or password' AND ip_address = '127.0.0.1'") >= 3, "the refused logins");
+    assert_eq!(logged("api_id = 2"), 0, "a route with is_log false is not logged");
+    sql(&format!("DELETE FROM log_api WHERE created_by_id = {id}"));
 
     // the test's user is removed by hand: the schema's guard refuses deleting a user
     sql(&format!("BEGIN; ALTER TABLE users DISABLE TRIGGER electron_delete_disabled; DELETE FROM users WHERE username = '{username}'; ALTER TABLE users ENABLE TRIGGER electron_delete_disabled; COMMIT"));

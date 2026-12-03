@@ -61,6 +61,20 @@ pub const REFRESH_TOKEN_EXPIRE_SEC: u64 = 30 * 24 * 3600;
 // a refresh token made up to this long before a password change still works: the two clocks differ
 pub const TOKEN_CLOCK_TOLERANCE_SEC: u64 = 5;
 
+// log: the lines of `log_api`, held in memory and written together
+// written when this many wait, or every LOG_FLUSH_SEC, whichever comes first
+pub const LOG_FLUSH_ROWS: usize = 1000;
+pub const LOG_FLUSH_SEC: u64 = 2;
+// the most lines held while the database cannot be reached; beyond it the oldest are dropped
+pub const LOG_BUFFER_ROWS_MAX: usize = 20_000;
+pub const LOG_ERROR_LENGTH_MAX: usize = 500;
+// rows older than this are deleted, once at start and then every LOG_RETENTION_CHECK_SEC
+pub const LOG_RETENTION_DAY: i32 = 30;
+pub const LOG_RETENTION_CHECK_SEC: u64 = 24 * 3600;
+pub const LOG_TABLE: &str = "log_api";
+// what a line holds, as `schema.json` must list it
+pub const LOG_COLUMN: [(&str, &str); 8] = [("created_at", "timestamptz"), ("created_by_id", "bigint"), ("api_id", "smallint"), ("method", "smallint"), ("status_code", "smallint"), ("response_time_ms", "integer"), ("ip_address", "text"), ("error", "text")];
+
 // api
 pub const API_TITLE: &str = "Electron";
 pub const OPENAPI_VERSION: &str = "3.1.0";

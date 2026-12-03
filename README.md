@@ -40,7 +40,7 @@ It listens on port 3000 (set `PORT` for another). Every setting is mandatory, an
 | File | What it holds |
 |---|---|
 | `schema.json` | The tables, their columns and their rules. At every start the database is made to match it: what is missing is added, and nothing that holds data is ever removed |
-| `api.json` | One entry per route: whether it is on, whether it needs a token, which roles may call it, and its rate limit |
+| `api.json` | One entry per route: whether it is on, whether it needs a token, which roles may call it, its rate limit, and whether its requests are logged |
 
 Change a file and start again; that is the whole workflow.
 
@@ -49,6 +49,10 @@ Change a file and start again; that is the whole workflow.
 - `POST /signup` and `POST /login` take `username`, `password` and `role`, and answer an access token (1 hour) and a refresh token (30 days). `POST /token-refresh` renews them.
 - The role is sent by the page, not typed by the user: each app page serves one role.
 - Everything a logged-in user does with their own data is under `/my`.
+
+## The log
+
+A route with `"is_log": true` in `api.json` writes one row per request to the table `log_api`: who called, which route, the answer's code, how long it took and the error if any. Never a body, so no password reaches it. Rows are kept 30 days.
 
 ## A database in the cloud
 

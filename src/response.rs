@@ -86,9 +86,15 @@ impl Failure {
 
 impl IntoResponse for Failure {
     fn into_response(self) -> Response {
-        (self.0, Json(Body { status: RESPONSE_STATUS_FAILURE, message: self.1 })).into_response()
+        let mut response = (self.0, Json(Body { status: RESPONSE_STATUS_FAILURE, message: &self.1 })).into_response();
+        response.extensions_mut().insert(FailureMessage(self.1));
+        response
     }
 }
+
+// The message of a failure, kept beside its answer so the log can write it without reading the body.
+#[derive(Clone)]
+pub struct FailureMessage(pub String);
 
 // A path no route has, or a route that is switched off.
 pub fn route_not_found() -> Failure {
