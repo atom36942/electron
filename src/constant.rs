@@ -58,9 +58,9 @@ pub const PASSWORD_HASH_CONCURRENT_MAX: usize = 4;
 pub const USERS_PROFILE_COLUMN: [&str; 3] = ["name", "email", "mobile"];
 // An admin changes every column of `users` through /admin/user-update except these: a
 // block list, so a column added to `schema.json` is an admin's to change with no code. What is
-// here is set by Electron itself (who changed the row and when, who deactivated it, the last
-// activity) or has its own route (the password).
-pub const USERS_ADMIN_BLOCKED_COLUMN: [&str; 9] = ["id", "created_at", "created_by_id", "updated_at", "updated_by_id", "deactivated_by_id", "password", "password_changed_at", "last_active_at"];
+// here is set by Electron itself (who changed the row and when, the last activity) or has its own
+// route (the password, deactivating and activating).
+pub const USERS_ADMIN_BLOCKED_COLUMN: [&str; 11] = ["id", "created_at", "created_by_id", "updated_at", "updated_by_id", "deactivated_at", "deactivated_by_id", "deactivated_reason", "password", "password_changed_at", "last_active_at"];
 
 // token
 // short on purpose: a token route in `token` mode reads nothing, so a deactivated user, or a role

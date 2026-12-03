@@ -36,9 +36,12 @@ fn routes() -> Routes {
         .add(Method::GET, "/my/profile", my_profile, NONE)
         .add(Method::PUT, "/my/user-update", my_user_update, MY_USER_UPDATE)
         .add(Method::PUT, "/my/password-update", my_password_update, MY_PASSWORD_UPDATE)
+        .add(Method::PUT, "/my/deactivate", my_deactivate, MY_DEACTIVATE)
         // admin: another user's row, named by `id` in the body; who may call is in api.json
         .add(Method::PUT, "/admin/user-update", admin_user_update, admin_user_update_input())
         .add(Method::PUT, "/admin/password-update", admin_password_update, ADMIN_PASSWORD_UPDATE)
+        .add(Method::PUT, "/admin/deactivate", admin_deactivate, ADMIN_DEACTIVATE)
+        .add(Method::PUT, "/admin/activate", admin_activate, ADMIN_ACTIVATE)
 }
 
 // What the routes take; a route that takes nothing has `NONE`.
@@ -89,6 +92,9 @@ fn admin_user_update_input() -> Input {
     body(ADMIN_USER_FIELD.get().copied().unwrap_or(&[USER_ID]))
 }
 const ADMIN_PASSWORD_UPDATE: Input = body(&[USER_ID, text("password", true)]);
+const MY_DEACTIVATE: Input = body(&[text("reason", true)]);
+const ADMIN_DEACTIVATE: Input = body(&[USER_ID, text("reason", true)]);
+const ADMIN_ACTIVATE: Input = body(&[USER_ID]);
 const MY_PASSWORD_UPDATE: Input = body(&[text("password", true)]);
 
 // Every route with what it takes, in the order listed.
@@ -206,6 +212,13 @@ async fn my_password_update(State(app): State<App>, Extension(user): Extension<U
     Ok(ok(users::password_update(&app, user.id, Changer::Owner, input.text("password")).await?))
 }
 
+// The user's own account, switched off, with the reason; only an admin switches it on again.
+async fn my_deactivate(State(app): State<App>, Extension(user): Extension<User>, body: String) -> Answer {
+    let input = MY_DEACTIVATE.read(&body)?;
+    users::deactivate(&app, user.id, Changer::Owner, input.text("reason")).await?;
+    Ok(ok("deactivated"))
+}
+
 // admin
 
 // Another user's columns, every one that is not blocked; answers their row as it is now.
@@ -220,6 +233,20 @@ async fn admin_password_update(State(app): State<App>, Extension(user): Extensio
     let input = ADMIN_PASSWORD_UPDATE.read(&body)?;
     users::password_update(&app, input.int("id"), Changer::Admin(user.id), input.text("password")).await?;
     Ok(ok("password updated"))
+}
+
+// Another user's account, switched off, with the reason.
+async fn admin_deactivate(State(app): State<App>, Extension(user): Extension<User>, body: String) -> Answer {
+    let input = ADMIN_DEACTIVATE.read(&body)?;
+    users::deactivate(&app, input.int("id"), Changer::Admin(user.id), input.text("reason")).await?;
+    Ok(ok("deactivated"))
+}
+
+// A deactivated account, switched on again.
+async fn admin_activate(State(app): State<App>, Extension(user): Extension<User>, body: String) -> Answer {
+    let input = ADMIN_ACTIVATE.read(&body)?;
+    users::activate(&app, input.int("id"), user.id).await?;
+    Ok(ok("activated"))
 }
 
 #[cfg(test)]
@@ -246,7 +273,7 @@ mod tests {
         let kind = |name: &str| fields.iter().find(|field| field.name == name).map(|field| field.kind);
         assert!(kind("id") == Some(Kind::Int) && fields[0].is_required);
         assert!(kind("city") == Some(Kind::Text) && kind("tags") == Some(Kind::List));
-        assert!(kind("role") == Some(Kind::Int) && kind("permissions") == Some(Kind::List) && kind("deactivated_at") == Some(Kind::Text));
+        assert!(kind("role") == Some(Kind::Int) && kind("permissions") == Some(Kind::List) && kind("username") == Some(Kind::Text));
         for blocked in USERS_ADMIN_BLOCKED_COLUMN.iter().filter(|name| **name != "id") {
             assert!(kind(blocked).is_none(), "{blocked}");
         }

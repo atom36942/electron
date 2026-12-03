@@ -2257,7 +2257,7 @@ function fieldWidget({column,meta={},value=null,isPassword=false,isNew=false,onC
 /* ==== add a row ==== */
 // a form with the same input as Edit for each column; what the database fills (identity, generated, defaults, updated_* that is set on change) is listed apart and left out
 // columns only the app's later flows set (update, deactivate, activity): folded in the create form when they may be left empty
-const SET_LATER=new Set(['created_at','updated_at','updated_by_id','deactivated_at','deactivated_by_id','password_changed_at','last_active_at','read_at']);
+const SET_LATER=new Set(['created_at','updated_at','updated_by_id','deactivated_at','deactivated_by_id','deactivated_reason','password_changed_at','last_active_at','read_at']);
 function rowAddBlock(){
   if(S.local||!S.meta||!S.table) return 'Open a table first';
   if(S.kind!=='table') return 'Rows can be added only to tables';

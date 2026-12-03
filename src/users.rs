@@ -225,7 +225,8 @@ impl Changer {
 // The UPDATE changed no row: this says why.
 async fn not_written(client: &deadpool_postgres::Object, id: i64, changer: Changer) -> Failure {
     match (client.query_opt("SELECT 1 FROM users WHERE id = $1", &[&id]).await, changer) {
-        (Ok(Some(_)), _) => Failure::new(StatusCode::FORBIDDEN, "account deactivated"),
+        (Ok(Some(_)), Changer::Owner) => Failure::new(StatusCode::FORBIDDEN, "account deactivated"),
+        (Ok(Some(_)), Changer::Admin(_)) => Failure::new(StatusCode::CONFLICT, "user is already deactivated"),
         (Ok(None), Changer::Owner) => Failure::new(StatusCode::UNAUTHORIZED, "token invalid"),
         (Ok(None), Changer::Admin(_)) => Failure::new(StatusCode::NOT_FOUND, "user not found"),
         (Err(error), _) => refused(error),
@@ -249,11 +250,7 @@ pub async fn update(app: &AppState, id: i64, changer: Changer, given: &serde_jso
     if given.get("role").and_then(serde_json::Value::as_i64) == Some(i64::from(ROOT_USER_ROLE)) {
         return Err(Failure::new(StatusCode::FORBIDDEN, format!("role {ROOT_USER_ROLE} is the root user's and cannot be given")));
     }
-    let mut sets: Vec<String> = given.keys().map(|column| format!("\"{column}\" = r.\"{column}\"")).collect();
-    // who deactivated a user is never sent: it is the admin who did, and nobody once it is undone
-    if given.contains_key("deactivated_at") {
-        sets.push("deactivated_by_id = CASE WHEN r.deactivated_at IS NULL THEN NULL ELSE $2::bigint END".to_string());
-    }
+    let sets: Vec<String> = given.keys().map(|column| format!("\"{column}\" = r.\"{column}\"")).collect();
     let statement = format!("UPDATE users u SET {}, updated_by_id = $2::bigint FROM jsonb_populate_record(NULL::users, $3::text::jsonb) r WHERE u.id = $1{} RETURNING {PROFILE}", sets.join(", "), changer.only());
     let values = serde_json::Value::Object(given.clone()).to_string();
     let client = client(&app.pool).await?;
@@ -280,6 +277,35 @@ pub async fn password_update(app: &AppState, id: i64, changer: Changer, password
     match client.query_opt(&kept(&client, &statement).await?, &[&id, &changer.by(id), &hash(password).await?]).await.map_err(refused)? {
         Some(row) => Ok(pair_for(app, id, row.get(0), &row.get::<_, Vec<i32>>(1))),
         None => Err(not_written(&client, id, changer).await),
+    }
+}
+
+// `PUT /my/deactivate` and `PUT /admin/deactivate`: the account is switched off, with who did it
+// and why. A deactivated user cannot log in, renew a token or change their own row; only an admin
+// brings them back.
+pub async fn deactivate(app: &AppState, id: i64, changer: Changer, reason: &str) -> Result<(), Failure> {
+    if id == ROOT_USER_ID {
+        return Err(Failure::new(StatusCode::FORBIDDEN, "the root user cannot be deactivated"));
+    }
+    let client = client(&app.pool).await?;
+    let statement = "UPDATE users u SET deactivated_at = now(), deactivated_by_id = $2, deactivated_reason = $3, updated_by_id = $2 WHERE u.id = $1 AND u.deactivated_at IS NULL";
+    match client.execute(&kept(&client, statement).await?, &[&id, &changer.by(id), &reason]).await.map_err(refused)? {
+        0 => Err(not_written(&client, id, changer).await),
+        _ => Ok(()),
+    }
+}
+
+// `PUT /admin/activate`: a deactivated account is switched on again; who deactivated it and why
+// are cleared with it.
+pub async fn activate(app: &AppState, id: i64, admin: i64) -> Result<(), Failure> {
+    let client = client(&app.pool).await?;
+    let statement = "UPDATE users u SET deactivated_at = NULL, deactivated_by_id = NULL, deactivated_reason = NULL, updated_by_id = $2 WHERE u.id = $1 AND u.deactivated_at IS NOT NULL";
+    match client.execute(&kept(&client, statement).await?, &[&id, &admin]).await.map_err(refused)? {
+        0 => match client.query_opt("SELECT 1 FROM users WHERE id = $1", &[&id]).await.map_err(refused)? {
+            Some(_) => Err(Failure::new(StatusCode::CONFLICT, "user is not deactivated")),
+            None => Err(Failure::new(StatusCode::NOT_FOUND, "user not found")),
+        },
+        _ => Ok(()),
     }
 }
 
