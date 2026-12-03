@@ -149,7 +149,7 @@ impl Routes {
 
 // The server is running. Touches nothing else.
 async fn index() -> Answer {
-    Ok(ok("ok"))
+    Ok(ok("server is running"))
 }
 
 // The server can do its work: Postgres answers.
@@ -158,7 +158,7 @@ async fn health(State(app): State<App>) -> Answer {
         eprintln!("electron: {error}");
         return Err(Failure::new(StatusCode::SERVICE_UNAVAILABLE, "postgres cannot be reached"));
     }
-    Ok(ok("ok"))
+    Ok(ok("server is running and postgres answers"))
 }
 
 // The API list, in the OpenAPI format: what the API page and other tools read.

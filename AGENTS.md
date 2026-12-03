@@ -93,8 +93,8 @@ One entry per route, keyed `"METHOD /path"` exactly as `router.rs` lists it. Eve
 Every route is listed there once with what it takes (`.add(Method::GET, "/page/{name}", page, PAGE)`; `NONE` when it takes nothing), with its function below the list, in sections in this order: index, page, pgweb, my, admin. What a route takes (`src/input.rs`, `Input`: path names, JSON body fields) is written once, there: the route reads its body through it (`LOGIN.read(&body)?`: a key not declared, a required key missing or a value of the wrong kind is 400, all named), and the API list is made from it. A test fails when a path's `{name}` is not declared. The same list gives the server its routes and `api.json` its keys. A route function is thin: it reads the request, calls one function of the subject's file and returns its answer. The logic lives in the subject's file (`postgres.rs`, `pgweb.rs`), which knows nothing about routes.
 | Route | Answer |
 |---|---|
-| `GET /` | The server is running; touches nothing else. |
-| `GET /health` | Postgres answers: 200, else 503. |
+| `GET /` | `server is running`: the process is up; touches nothing else. |
+| `GET /health` | `server is running and postgres answers`: 200; when Postgres does not answer, 503 `postgres cannot be reached`. |
 | `GET /openapi.json` | The API list (see API page). |
 | `POST /signup` | A new user (see Users). |
 | `POST /login` | A token pair. |

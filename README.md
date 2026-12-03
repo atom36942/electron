@@ -33,7 +33,8 @@ It listens on port 3000 (set `PORT` for another). Every setting is mandatory, an
 |---|---|
 | `http://localhost:3000/page/api` | Every route, with a runner to try it. Log in as `admin`, role `1`, with the root password |
 | `http://localhost:3000/page/pgweb` | A database tool: tables, rows, editing, SQL, downloads. It answers only on the machine the server runs on |
-| `http://localhost:3000/health` | Whether the server reaches Postgres |
+| `http://localhost:3000/` | Whether the server is running |
+| `http://localhost:3000/health` | Whether the server is running and reaches Postgres |
 
 ## The two files
 
