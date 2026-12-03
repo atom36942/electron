@@ -11,6 +11,7 @@ use axum::http::{HeaderMap, Method, StatusCode};
 use axum::routing::{on, MethodFilter};
 use axum::Router;
 
+use crate::constant::{REQUEST_BODY_BYTES_MAX, USERS_PROFILE_COLUMN};
 use crate::input::{Body, Field, Input, Kind, NONE};
 use crate::middleware::{bearer, User};
 use crate::openapi::Route;
@@ -37,21 +38,31 @@ fn routes() -> Routes {
 }
 
 // What the routes take; a route that takes nothing has `NONE`.
-const fn text(name: &'static str, is_required: bool, description: &'static str) -> Field {
-    Field { name, kind: Kind::Text, is_required, description }
+const fn text(name: &'static str, is_required: bool) -> Field {
+    Field { name, kind: Kind::Text, is_required }
 }
 const fn body(field: &'static [Field]) -> Input {
     Input { path: &[], body: Some(Body { field, is_open: false }), is_bearer: false }
 }
-const USERNAME: Field = text("username", true, "The login name, unique per role");
-const ROLE: Field = Field { name: "role", kind: Kind::Int, is_required: true, description: "The user's role" };
-const SIGNUP: Input = body(&[USERNAME, text("password", true, "8 to 200 characters"), ROLE]);
-const LOGIN: Input = body(&[USERNAME, text("password", true, ""), ROLE]);
+const USERNAME: Field = text("username", true);
+const ROLE: Field = Field { name: "role", kind: Kind::Int, is_required: true };
+const SIGNUP: Input = body(&[USERNAME, text("password", true), ROLE]);
+const LOGIN: Input = body(&[USERNAME, text("password", true), ROLE]);
 const TOKEN_REFRESH: Input = Input { path: &[], body: None, is_bearer: true };
-const PAGE: Input = Input { path: &[text("name", true, "The page: pgweb or api")], body: None, is_bearer: false };
-const PGWEB: Input = Input { path: &[], body: Some(Body { field: &[text("action", true, "What PgWeb does; the other keys depend on it")], is_open: true }), is_bearer: false };
-const MY_PROFILE_UPDATE: Input = body(&[text("name", false, ""), text("email", false, ""), text("mobile", false, "")]);
-const MY_PASSWORD_UPDATE: Input = body(&[text("password_current", true, "The password now"), text("password", true, "The new one, 8 to 200 characters")]);
+const PAGE: Input = Input { path: &[text("name", true)], body: None, is_bearer: false };
+const PGWEB: Input = Input { path: &[], body: Some(Body { field: &[text("action", true)], is_open: true }), is_bearer: false };
+// one text field, not required, for each column of `USERS_PROFILE_COLUMN`
+const MY_PROFILE_FIELD: [Field; USERS_PROFILE_COLUMN.len()] = {
+    let mut fields = [text("", false); USERS_PROFILE_COLUMN.len()];
+    let mut position = 0;
+    while position < fields.len() {
+        fields[position] = text(USERS_PROFILE_COLUMN[position], false);
+        position += 1;
+    }
+    fields
+};
+const MY_PROFILE_UPDATE: Input = body(&MY_PROFILE_FIELD);
+const MY_PASSWORD_UPDATE: Input = body(&[text("password", true)]);
 
 // Every route with what it takes, in the order listed.
 pub fn list() -> Vec<Route> {
@@ -68,6 +79,7 @@ pub fn create(app: App) -> Router {
     routes()
         .router
         .route_layer(axum::middleware::from_fn_with_state(app.clone(), middleware::check))
+        .layer(axum::extract::DefaultBodyLimit::max(REQUEST_BODY_BYTES_MAX))
         .fallback(async || route_not_found())
         .method_not_allowed_fallback(async || method_not_allowed())
         .with_state(app)
@@ -155,16 +167,17 @@ async fn my_profile(State(app): State<App>, Extension(user): Extension<User>) ->
     Ok(ok_raw(users::profile(&app, user.id).await?))
 }
 
-// The user's own name, email and mobile; answers the row as it is now.
+// The user's own profile columns; answers the row as it is now.
 async fn my_profile_update(State(app): State<App>, Extension(user): Extension<User>, body: String) -> Answer {
     let input = MY_PROFILE_UPDATE.read(&body)?;
-    Ok(ok_raw(users::profile_update(&app, user.id, input.text_given("name"), input.text_given("email"), input.text_given("mobile")).await?))
+    let given: Vec<(&str, Option<&str>)> = USERS_PROFILE_COLUMN.iter().filter_map(|column| input.text_given(column).map(|value| (*column, value))).collect();
+    Ok(ok_raw(users::profile_update(&app, user.id, &given).await?))
 }
 
 // The user's own password; answers a new token pair.
 async fn my_password_update(State(app): State<App>, Extension(user): Extension<User>, body: String) -> Answer {
     let input = MY_PASSWORD_UPDATE.read(&body)?;
-    Ok(ok(users::password_update(&app, user.id, input.text("password_current"), input.text("password")).await?))
+    Ok(ok(users::password_update(&app, user.id, input.text("password")).await?))
 }
 
 #[cfg(test)]

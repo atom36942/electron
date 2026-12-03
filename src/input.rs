@@ -19,11 +19,11 @@ pub struct Body {
     pub is_open: bool,
 }
 
+#[derive(Clone, Copy)]
 pub struct Field {
     pub name: &'static str,
     pub kind: Kind,
     pub is_required: bool,
-    pub description: &'static str,
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -86,7 +86,7 @@ mod tests {
 
     const TAKES: Input = Input {
         path: &[],
-        body: Some(Body { field: &[Field { name: "username", kind: Kind::Text, is_required: true, description: "" }, Field { name: "role", kind: Kind::Int, is_required: true, description: "" }, Field { name: "name", kind: Kind::Text, is_required: false, description: "" }], is_open: false }),
+        body: Some(Body { field: &[Field { name: "username", kind: Kind::Text, is_required: true }, Field { name: "role", kind: Kind::Int, is_required: true }, Field { name: "name", kind: Kind::Text, is_required: false }], is_open: false }),
         is_bearer: false,
     };
 

@@ -31,6 +31,7 @@ pub fn pool_create(postgres_url: &str, is_read_only: bool, size_max: usize) -> R
 // Takes a connection and runs one query: true only when Postgres really answers.
 pub async fn ping(pool: &Pool) -> Result<(), String> {
     let client = pool.get().await.map_err(|error| format!("postgres cannot be reached: {error}"))?;
-    client.query_one("SELECT 1", &[]).await.map_err(|error| format!("postgres cannot be reached: {error}"))?;
+    // sent as plain text: one trip, with nothing to prepare first
+    client.simple_query("SELECT 1").await.map_err(|error| format!("postgres cannot be reached: {error}"))?;
     Ok(())
 }

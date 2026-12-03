@@ -1,4 +1,4 @@
-// PgWeb: a database tool beside Electron. Its page (`pgweb/pgweb.html`, Atom's page, unchanged)
+// PgWeb: a database tool beside Electron. Its page (`pgweb/pgweb.html`)
 // sends one `action` at a time to POST /pgweb (the route is in `router.rs`). It connects to any
 // Postgres URL typed in the page, so it answers only this machine, whatever the settings say; to
 // switch it off, set its route's `is_active` to false in `api.json`. This file holds the connection, the actions that list what the database holds, and
@@ -31,7 +31,7 @@ use encode::Writer;
 pub const PAGE_NAME: &str = "pgweb";
 pub const PAGE: &str = include_str!("pgweb/pgweb.html");
 
-// The catalog and detail queries of Atom's PgWeb, taken from it as they are.
+// The catalog and detail queries: what PgWeb lists of a database, and the details of one object.
 static SQL: LazyLock<Value> = LazyLock::new(|| serde_json::from_str(include_str!("pgweb/sql.json")).expect("pgweb/sql.json is valid JSON"));
 
 // The one database PgWeb is connected to; connecting again replaces it.

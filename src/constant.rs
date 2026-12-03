@@ -1,6 +1,8 @@
 // Electron's built-in values. Not settings: changing one means a new build.
 
 pub const PORT: u16 = 3000;
+// The most a request body may hold; a larger one is refused (413).
+pub const REQUEST_BODY_BYTES_MAX: usize = 2 * 1024 * 1024;
 
 // response
 pub const RESPONSE_STATUS_OK: u8 = 1;
@@ -39,14 +41,26 @@ pub const ROOT_USER_ROLE: i16 = 1;
 pub const PASSWORD_LENGTH_MIN: usize = 8;
 pub const PASSWORD_LENGTH_MAX: usize = 200;
 pub const SIGNUP_ROLE_NONE: &str = "none";
+// How a password is hashed (Argon2id). A hash carries the values it was made with, so changing
+// them here only affects passwords set from then on.
+pub const PASSWORD_HASH_MEMORY_KB: u32 = 19 * 1024;
+pub const PASSWORD_HASH_ITERATIONS: u32 = 2;
+pub const PASSWORD_HASH_PARALLELISM: u32 = 1;
+// The `users` columns a user changes themself through /my/profile-update, all text. An allow
+// list: a column not here is refused. Add the column to `schema.json` and its name here.
+pub const USERS_PROFILE_COLUMN: [&str; 3] = ["name", "email", "mobile"];
 
 // token
-pub const ACCESS_TOKEN_EXPIRE_SEC: u64 = 7 * 24 * 3600;
+// short on purpose: a token route in `token` mode reads nothing, so a deactivated user, or a role
+// or permission taken away, is stopped when this token ends; the refresh token keeps the login
+pub const ACCESS_TOKEN_EXPIRE_SEC: u64 = 3600;
 pub const REFRESH_TOKEN_EXPIRE_SEC: u64 = 30 * 24 * 3600;
 // a refresh token made up to this long before a password change still works: the two clocks differ
 pub const TOKEN_CLOCK_TOLERANCE_SEC: u64 = 5;
 
 // api
+pub const API_TITLE: &str = "Electron";
+pub const OPENAPI_VERSION: &str = "3.1.0";
 pub const API_METHOD: [&str; 5] = ["GET", "POST", "PUT", "PATCH", "DELETE"];
 pub const RATE_LIMIT_CLEANUP_SEC: u64 = 60;
 

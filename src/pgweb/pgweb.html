@@ -67,7 +67,7 @@ input:focus,select:focus,textarea:focus{border-color:#999}
 select,.fd-col{appearance:none;-webkit-appearance:none;-moz-appearance:none;padding-right:28px;cursor:pointer;
   background-image:var(--arrow);background-repeat:no-repeat;background-position:right 10px center;background-size:11px 11px}    /* every dropdown: one chevron, 10px from the edge */
 input[type="search"]::-webkit-search-cancel-button{cursor:pointer;margin-left:6px;position:relative;right:-2px}
-/* scrollbars: slim and always there, so a list that scrolls says so; faint at rest, clearer under the pointer, darkest while dragged; the same as Atom's other pages */
+/* scrollbars: slim and always there, so a list that scrolls says so; faint at rest, clearer under the pointer, darkest while dragged */
 ::-webkit-scrollbar{width:6px;height:6px}
 ::-webkit-scrollbar-track,::-webkit-scrollbar-corner{background:transparent}
 ::-webkit-scrollbar-thumb{background:color-mix(in srgb,var(--fg) 10%,transparent);border-radius:3px}
@@ -190,7 +190,7 @@ body.more-open .tab.on{background:transparent;color:var(--nav-fg)}    /* only on
 #tabs #connbtn:hover:not(:disabled),#tabs #optmore:hover:not(:disabled),#tabs #optmore[aria-expanded=true]{background:#fff;color:var(--nav);border-color:#fff}    /* same look as SQL Runner */
 #tabs #optmore::after{content:'';display:inline-block;margin-left:6px;vertical-align:2px;border:4px solid transparent;border-top-color:currentColor;border-bottom:0}
 #optmenu{position:fixed;z-index:50;min-width:150px;padding:6px;border-radius:12px;background:var(--bg);border:1px solid color-mix(in srgb,var(--fg) 14%,transparent);
-  box-shadow:0 12px 32px rgba(16,24,40,.18)}    /* the look of Atom's account menu, in PgWeb's tokens */
+  box-shadow:0 12px 32px rgba(16,24,40,.18)}    /* the look of the account menu, in PgWeb's tokens */
 :root[data-theme=dark] #optmenu{box-shadow:0 12px 32px rgba(0,0,0,.45)}
 #optmenu[hidden],#optmenu > [hidden]{display:none}
 #optmenu button{display:flex;align-items:center;gap:9px;width:100%;height:36px;padding:0 12px 0 11px;border:0;border-radius:8px;background:none;color:var(--fg);font-size:13px;text-align:left;white-space:nowrap}
@@ -470,7 +470,7 @@ dialog::backdrop{background:rgba(0,0,0,.45)}
 dialog .hd{padding:13px 18px;border-bottom:1px solid var(--line);background:var(--rp-head);font-weight:600;font-size:14px;
   display:flex;align-items:center;gap:10px}
 dialog .hd .title{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-dialog .hd-t{flex:1;min-width:0;display:flex;align-items:center;gap:10px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}    /* the title (and its tools); the × closes, top right, as on every Atom page */
+dialog .hd-t{flex:1;min-width:0;display:flex;align-items:center;gap:10px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}    /* the title (and its tools); the × closes, top right, */
 dialog .dlg-x{flex:none;display:inline-grid;place-items:center;width:28px;height:28px;margin:-4px -8px -4px 0;padding:0;border:none;background:none;color:inherit;opacity:.7;cursor:pointer}
 dialog .dlg-x:hover{opacity:1;background:var(--line);border-radius:6px}
 dialog .dlg-x svg{width:16px;height:16px;fill:none;stroke:currentColor;stroke-width:2;stroke-linecap:round}
@@ -678,7 +678,7 @@ dialog.fm .ft{box-sizing:border-box;min-height:54px;align-items:center;flex-wrap
 .saved-conn-btn.connect:hover{color:var(--green-h);background:var(--apply-bg);border-color:var(--apply-border)}
 .saved-conn-btn.delete{color:var(--dim)}
 .saved-conn-btn.delete:hover{color:var(--err);background:var(--cancel-bg);border-color:var(--cancel-border)}
-.atom-ver{margin-left:6px;font-size:11px;font-weight:400;letter-spacing:0;opacity:.55;vertical-align:middle}
+.page-ver{margin-left:6px;font-size:11px;font-weight:400;letter-spacing:0;opacity:.55;vertical-align:middle}
 </style>
 </head>
 <body>
@@ -686,7 +686,7 @@ dialog.fm .ft{box-sizing:border-box;min-height:54px;align-items:center;flex-wrap
 <div id="app">
   <aside id="side" hidden>
     <div id="dbline">
-      <div id="brand"><span id="productname">PgWeb<span class="atom-ver"></span></span><span id="dbname" role="button" tabindex="0" aria-haspopup="dialog" hidden></span></div>
+      <div id="brand"><span id="productname">PgWeb<span class="page-ver"></span></span><span id="dbname" role="button" tabindex="0" aria-haspopup="dialog" hidden></span></div>
     </div>
     <div id="sidetabs" role="tablist" aria-label="Object types" hidden>
       <button type="button" class="side-tab on" data-kind="table">Tables</button>
@@ -710,7 +710,7 @@ dialog.fm .ft{box-sizing:border-box;min-height:54px;align-items:center;flex-wrap
   <main id="main">
     <div id="tabs">
       <button class="headicon" id="sidetoggle-expand" title="Expand sidebar (Ctrl+B)" aria-label="Expand sidebar" hidden></button>
-      <span id="brandname">PgWeb<span class="atom-ver"></span></span>
+      <span id="brandname">PgWeb<span class="page-ver"></span></span>
       <div id="tablist" role="tablist" aria-label="Table views">
         <div class="tab" data-v="rows" hidden>Rows</div>
         <div class="tab" data-v="struct" hidden>Columns</div>
@@ -2217,7 +2217,7 @@ function fieldWidget({column,meta={},value=null,isPassword=false,isNew=false,onC
   if(hint) box.appendChild(el('div','fm-info',hint));
   if(isPassword){
     const lab=el('label','fm-toggle'); hash=el('input'); hash.type='checkbox'; hash.checked=true;
-    lab.append(hash,el('span',null,'Hashed with argon2 before saving (Atom\'s hasher). Off: paste an existing $argon2… hash.'));
+    lab.append(hash,el('span',null,'Hashed with argon2 before saving. Off: paste an existing $argon2… hash.'));
     box.appendChild(lab);
   }
   if(area) area.addEventListener('input',onChange); if(hash) hash.addEventListener('change',onChange);
@@ -2256,9 +2256,8 @@ function fieldWidget({column,meta={},value=null,isPassword=false,isNew=false,onC
 }
 /* ==== add a row ==== */
 // a form with the same input as Edit for each column; what the database fills (identity, generated, defaults, updated_* that is set on change) is listed apart and left out
-// columns only the app's later flows set (update, verify, deactivate, soft delete, activity, workers, sign-in: oidc_*): folded in the create form when they may be left empty
-const SET_LATER=new Set(['created_at','updated_at','updated_by_id','verified_at','verified_by_id','deactivated_at','deactivated_by_id','deleted_at','deleted_by_id','is_protected','password_changed_at',
-  'last_active_at','read_at','finished_at','worker_status','worker_retry_count','worker_processed_at','worker_next_retry_at','worker_last_error']);
+// columns only the app's later flows set (update, deactivate, activity): folded in the create form when they may be left empty
+const SET_LATER=new Set(['created_at','updated_at','updated_by_id','deactivated_at','deactivated_by_id','password_changed_at','last_active_at','read_at']);
 function rowAddBlock(){
   if(S.local||!S.meta||!S.table) return 'Open a table first';
   if(S.kind!=='table') return 'Rows can be added only to tables';
@@ -3461,24 +3460,16 @@ async function restorePage(saved, first){
   }
 })();
 
-/* the server refuses pgweb (disabled, or not reached directly from this machine): say so before anyone types a DSN */
+/* the server refuses pgweb (switched off, or not reached directly from this machine): say so before anyone types a DSN */
 function showBlocked(message){
-  const disabled = message.includes('config_is_pgweb_enabled');
-  $('home-blocked-title').textContent = disabled ? 'pgweb is disabled on this server' : 'pgweb refused this request';
-  $('home-blocked-msg').innerHTML = '';
-  $('home-blocked-msg').append(disabled ? 'Set ' : message + '. ');
-  if(disabled){
-    const code=el('code',null,'config_is_pgweb_enabled=true');
-    $('home-blocked-msg').append(code, ' in .env on your own machine, restart the app, then reload this page.');
-  }else{
-    $('home-blocked-msg').append('Open PgWeb directly at http://localhost on the machine running the app.');
-  }
+  $('home-blocked-title').textContent = 'pgweb refused this request';
+  $('home-blocked-msg').textContent = message + '. Open PgWeb directly at http://localhost on the machine running the server; it is switched off when "POST /pgweb" has "is_active": false in api.json.';
   $('home-blocked').hidden = false;
   for(const id of ['home-dsn', 'home-connect-btn', 'home-connect-ro-btn']) if($(id)) $(id).disabled = true;
 }
 
-/* the Atom version, small after the page title: from GET /info (public), nothing when it fails */
-fetch("/info").then(r => r.json()).then(b => { const v = b?.message?.atom_version; if (v) document.querySelectorAll(".atom-ver").forEach(e => { e.textContent = "v" + v }) }).catch(() => {});
+/* the Electron version, small after the page title: from the API list, nothing when it fails */
+fetch("/openapi.json").then(r => r.json()).then(b => { const v = b?.info?.version; if (v) document.querySelectorAll(".page-ver").forEach(e => { e.textContent = "v" + v }) }).catch(() => {});
 </script>
 </body>
 </html>

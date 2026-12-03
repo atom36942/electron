@@ -3,25 +3,39 @@
 
 use argon2::password_hash::rand_core::OsRng;
 use argon2::password_hash::{PasswordHash, PasswordHasher, PasswordVerifier, SaltString};
-use argon2::Argon2;
+use argon2::{Algorithm, Argon2, Params, Version};
 use axum::http::StatusCode;
 use deadpool_postgres::Pool;
 use tokio_postgres::error::SqlState;
 
-use crate::constant::{PASSWORD_LENGTH_MAX, PASSWORD_LENGTH_MIN, ROOT_USER_ID, ROOT_USER_ROLE, ROOT_USER_USERNAME, TOKEN_CLOCK_TOLERANCE_SEC};
+use crate::constant::{PASSWORD_HASH_ITERATIONS, PASSWORD_HASH_MEMORY_KB, PASSWORD_HASH_PARALLELISM, PASSWORD_LENGTH_MAX, PASSWORD_LENGTH_MIN, ROOT_USER_ID, ROOT_USER_ROLE, ROOT_USER_USERNAME, TOKEN_CLOCK_TOLERANCE_SEC};
 use crate::response::Failure;
 use crate::token::{self, Pair};
 use crate::AppState;
 
+fn hasher() -> Argon2<'static> {
+    let params = Params::new(PASSWORD_HASH_MEMORY_KB, PASSWORD_HASH_ITERATIONS, PASSWORD_HASH_PARALLELISM, None).expect("the password hash constants are valid");
+    Argon2::new(Algorithm::Argon2id, Version::V0x13, params)
+}
+
+// A hash of nothing anyone knows, made once with today's constants: a login for an unknown user
+// is checked against it, so it takes as long as one for a real user.
+static UNKNOWN: std::sync::LazyLock<String> = std::sync::LazyLock::new(|| password_hash("unknown").unwrap_or_default());
+
+// Made at startup, so the first login does not pay for it.
+pub fn prepare() {
+    std::sync::LazyLock::force(&UNKNOWN);
+}
+
 // A password is stored only as its Argon2 hash, which carries its own salt and settings.
 pub fn password_hash(password: &str) -> Result<String, String> {
     let salt = SaltString::generate(&mut OsRng);
-    Argon2::default().hash_password(password.as_bytes(), &salt).map(|hash| hash.to_string()).map_err(|error| format!("password cannot be hashed: {error}"))
+    hasher().hash_password(password.as_bytes(), &salt).map(|hash| hash.to_string()).map_err(|error| format!("password cannot be hashed: {error}"))
 }
 
 // True only when `stored` is a hash of this password.
 pub fn password_is(password: &str, stored: &str) -> bool {
-    PasswordHash::new(stored).is_ok_and(|hash| Argon2::default().verify_password(password.as_bytes(), &hash).is_ok())
+    PasswordHash::new(stored).is_ok_and(|hash| hasher().verify_password(password.as_bytes(), &hash).is_ok())
 }
 
 // `control.is_root_user_set`: the root user exists and its password is the one of `.env`, which
@@ -86,15 +100,19 @@ async fn client(pool: &Pool) -> Result<deadpool_postgres::Object, Failure> {
     })
 }
 
+// A statement of a route is prepared once on each connection and kept there, so a call is one
+// trip to the database, not two.
+async fn kept(client: &deadpool_postgres::Object, sql: &str) -> Result<tokio_postgres::Statement, Failure> {
+    client.prepare_cached(sql).await.map_err(refused)
+}
+
 fn password_check(password: &str) -> Result<(), Failure> {
     let length = password.chars().count();
     if (PASSWORD_LENGTH_MIN..=PASSWORD_LENGTH_MAX).contains(&length) { Ok(()) } else { Err(Failure::new(StatusCode::BAD_REQUEST, format!("password must be {PASSWORD_LENGTH_MIN} to {PASSWORD_LENGTH_MAX} characters"))) }
 }
 
-// A new pair for a user who just proved who they are; that moment is their last activity.
-async fn pair_for(app: &AppState, client: &deadpool_postgres::Object, id: i64, role: i16, permissions: &[i32]) -> Result<Pair, Failure> {
-    client.execute("UPDATE users SET last_active_at = now() WHERE id = $1", &[&id]).await.map_err(refused)?;
-    Ok(token::pair(&app.config.config_token_secret_key, id, role, permissions, token::now_sec()))
+fn pair_for(app: &AppState, id: i64, role: i16, permissions: &[i32]) -> Pair {
+    token::pair(&app.config.config_token_secret_key, id, role, permissions, token::now_sec())
 }
 
 // `POST /signup`: a new user of a role `config_signup_role` allows, logged in at once.
@@ -104,22 +122,21 @@ pub async fn signup(app: &AppState, username: &str, password: &str, role: i64) -
     };
     password_check(password)?;
     let client = client(&app.pool).await?;
-    let row = client.query_one("INSERT INTO users (username, password, role, password_changed_at) VALUES ($1, $2, $3, now()) RETURNING id, permissions", &[&username, &hash(password).await?, &role]).await.map_err(refused)?;
-    pair_for(app, &client, row.get(0), role, &row.get::<_, Vec<i32>>(1)).await
+    let row = client.query_one(&kept(&client, "INSERT INTO users (username, password, role, password_changed_at) VALUES ($1, $2, $3, now()) RETURNING id, permissions").await?, &[&username, &hash(password).await?, &role]).await.map_err(refused)?;
+    Ok(pair_for(app, row.get(0), role, &row.get::<_, Vec<i32>>(1)))
 }
 
 // `POST /login`. One answer for an unknown user and a wrong password, after the same work, so
 // neither the words nor the time say which usernames exist.
 pub async fn login(app: &AppState, username: &str, password: &str, role: i64) -> Result<Pair, Failure> {
-    const UNKNOWN: &str = "$argon2id$v=19$m=19456,t=2,p=1$c29tZXNhbHRzb21lc2FsdA$Dwo4iBWxcqnFt7ksq3rH1Gk1qjBcJm7hFpZ7o0WcZ3E";
     let wrong = || Failure::new(StatusCode::UNAUTHORIZED, "wrong username or password");
     let client = client(&app.pool).await?;
     let row = match i16::try_from(role) {
-        Ok(role) => client.query_opt("SELECT id, password, role, permissions, deactivated_at IS NOT NULL FROM users WHERE username = $1 AND role = $2", &[&username, &role]).await.map_err(refused)?,
+        Ok(role) => client.query_opt(&kept(&client, "SELECT id, password, role, permissions, deactivated_at IS NOT NULL FROM users WHERE username = $1 AND role = $2").await?, &[&username, &role]).await.map_err(refused)?,
         Err(_) => None,
     };
     let Some(row) = row else {
-        matches(password, UNKNOWN.to_string()).await;
+        matches(password, UNKNOWN.clone()).await;
         return Err(wrong());
     };
     if !matches(password, row.get(1)).await {
@@ -128,7 +145,7 @@ pub async fn login(app: &AppState, username: &str, password: &str, role: i64) ->
     if row.get::<_, bool>(4) {
         return Err(Failure::new(StatusCode::FORBIDDEN, "account deactivated"));
     }
-    pair_for(app, &client, row.get(0), row.get(2), &row.get::<_, Vec<i32>>(3)).await
+    Ok(pair_for(app, row.get(0), row.get(2), &row.get::<_, Vec<i32>>(3)))
 }
 
 // `POST /token-refresh`: a refresh token for a new pair, with the user's role and permissions
@@ -137,7 +154,7 @@ pub async fn token_refresh(app: &AppState, refresh_token: &str) -> Result<Pair, 
     let claims = token::decode(&app.config.config_token_secret_key, refresh_token, token::Kind::Refresh, token::now_sec()).map_err(|message| Failure::new(StatusCode::UNAUTHORIZED, message))?;
     let client = client(&app.pool).await?;
     let row = client
-        .query_opt("SELECT role, permissions, deactivated_at IS NOT NULL, COALESCE(extract(epoch FROM password_changed_at)::bigint, 0) FROM users WHERE id = $1", &[&claims.id])
+        .query_opt(&kept(&client, "SELECT role, permissions, deactivated_at IS NOT NULL, COALESCE(extract(epoch FROM password_changed_at)::bigint, 0) FROM users WHERE id = $1").await?, &[&claims.id])
         .await
         .map_err(refused)?
         .ok_or_else(|| Failure::new(StatusCode::UNAUTHORIZED, "token invalid"))?;
@@ -147,46 +164,65 @@ pub async fn token_refresh(app: &AppState, refresh_token: &str) -> Result<Pair, 
     if u64::try_from(row.get::<_, i64>(3)).unwrap_or(0) > claims.iat + TOKEN_CLOCK_TOLERANCE_SEC {
         return Err(Failure::new(StatusCode::UNAUTHORIZED, "password changed: log in again"));
     }
-    pair_for(app, &client, claims.id, row.get(0), &row.get::<_, Vec<i32>>(1)).await
+    Ok(pair_for(app, claims.id, row.get(0), &row.get::<_, Vec<i32>>(1)))
 }
 
-// `GET /my/profile`: the user's own row as JSON text, every column except the password.
+// The user's own row as JSON text, every column except the password.
+const PROFILE: &str = "(to_jsonb(u) - 'password')::text";
+
+fn profile_row(row: Option<tokio_postgres::Row>) -> Result<Vec<u8>, Failure> {
+    Ok(row.ok_or_else(|| Failure::new(StatusCode::UNAUTHORIZED, "token invalid"))?.get::<_, String>(0).into_bytes())
+}
+
+// `GET /my/profile`. It is what a page calls when the user opens it, so it is the one place
+// `last_active_at` is written, in the same trip as the read. On a read replica nothing can be
+// written, so there it only reads.
 pub async fn profile(app: &AppState, id: i64) -> Result<Vec<u8>, Failure> {
     let client = client(&app.pool).await?;
-    let row = client.query_opt("SELECT (to_jsonb(u) - 'password')::text FROM users u WHERE id = $1", &[&id]).await.map_err(refused)?.ok_or_else(|| Failure::new(StatusCode::UNAUTHORIZED, "token invalid"))?;
-    Ok(row.get::<_, String>(0).into_bytes())
+    let statement = if app.config.config_is_read_only { format!("SELECT {PROFILE} FROM users u WHERE id = $1") } else { format!("UPDATE users u SET last_active_at = now() WHERE id = $1 RETURNING {PROFILE}") };
+    profile_row(client.query_opt(&kept(&client, &statement).await?, &[&id]).await.map_err(refused)?)
 }
 
-// `PUT /my/profile-update`: the three columns a user owns. A key left out is not changed; null clears it.
-pub async fn profile_update(app: &AppState, id: i64, name: Option<Option<&str>>, email: Option<Option<&str>>, mobile: Option<Option<&str>>) -> Result<Vec<u8>, Failure> {
-    if name.is_none() && email.is_none() && mobile.is_none() {
-        return Err(Failure::new(StatusCode::BAD_REQUEST, "send at least one of name, email, mobile"));
+// A write on the user's own row carries `deactivated_at IS NULL`, so a deactivated user is stopped
+// at once in the same trip. When it changed no row, this says why.
+async fn not_written(client: &deadpool_postgres::Object, id: i64) -> Failure {
+    match client.query_opt("SELECT 1 FROM users WHERE id = $1", &[&id]).await {
+        Ok(Some(_)) => Failure::new(StatusCode::FORBIDDEN, "account deactivated"),
+        Ok(None) => Failure::new(StatusCode::UNAUTHORIZED, "token invalid"),
+        Err(error) => refused(error),
     }
-    let client = client(&app.pool).await?;
-    client
-        .execute(
-            "UPDATE users SET name = CASE WHEN $2 THEN $3 ELSE name END, email = CASE WHEN $4 THEN $5 ELSE email END, mobile = CASE WHEN $6 THEN $7 ELSE mobile END, updated_by_id = $1 WHERE id = $1",
-            &[&id, &name.is_some(), &name.flatten(), &email.is_some(), &email.flatten(), &mobile.is_some(), &mobile.flatten()],
-        )
-        .await
-        .map_err(refused)?;
-    profile(app, id).await
 }
 
-// `PUT /my/password-update`: the current password proves it is the owner, not only someone
-// holding their token. Every refresh token made before stops working, so it answers a new pair.
-pub async fn password_update(app: &AppState, id: i64, password_current: &str, password: &str) -> Result<Pair, Failure> {
+// `PUT /my/profile-update`: the columns of `USERS_PROFILE_COLUMN` the body gave, each with its
+// new text or `None` to clear it. The names come from the constant, never from the request.
+pub async fn profile_update(app: &AppState, id: i64, given: &[(&'static str, Option<&str>)]) -> Result<Vec<u8>, Failure> {
+    if given.is_empty() {
+        return Err(Failure::new(StatusCode::BAD_REQUEST, format!("send at least one of {}", crate::constant::USERS_PROFILE_COLUMN.join(", "))));
+    }
+    let sets: Vec<String> = given.iter().enumerate().map(|(position, (column, _))| format!("\"{column}\" = ${}", position + 2)).collect();
+    let mut values: Vec<&(dyn tokio_postgres::types::ToSql + Sync)> = vec![&id];
+    values.extend(given.iter().map(|(_, value)| value as &(dyn tokio_postgres::types::ToSql + Sync)));
+    let client = client(&app.pool).await?;
+    let statement = format!("UPDATE users u SET {}, updated_by_id = $1 WHERE id = $1 AND deactivated_at IS NULL RETURNING {PROFILE}", sets.join(", "));
+    match client.query_opt(&kept(&client, &statement).await?, &values).await.map_err(refused)? {
+        Some(row) => profile_row(Some(row)),
+        None => Err(not_written(&client, id).await),
+    }
+}
+
+// `PUT /my/password-update`: a new password for the token's user. Every refresh token made
+// before stops working, so it answers a new pair.
+pub async fn password_update(app: &AppState, id: i64, password: &str) -> Result<Pair, Failure> {
     if id == ROOT_USER_ID {
         return Err(Failure::new(StatusCode::FORBIDDEN, "the root user's password is config_root_user_password"));
     }
     password_check(password)?;
     let client = client(&app.pool).await?;
-    let stored: String = client.query_opt("SELECT password FROM users WHERE id = $1", &[&id]).await.map_err(refused)?.ok_or_else(|| Failure::new(StatusCode::UNAUTHORIZED, "token invalid"))?.get(0);
-    if !matches(password_current, stored).await {
-        return Err(Failure::new(StatusCode::UNAUTHORIZED, "current password is wrong"));
+    let statement = "UPDATE users SET password = $2, password_changed_at = now(), updated_by_id = $1 WHERE id = $1 AND deactivated_at IS NULL RETURNING role, permissions";
+    match client.query_opt(&kept(&client, statement).await?, &[&id, &hash(password).await?]).await.map_err(refused)? {
+        Some(row) => Ok(pair_for(app, id, row.get(0), &row.get::<_, Vec<i32>>(1))),
+        None => Err(not_written(&client, id).await),
     }
-    let row = client.query_one("UPDATE users SET password = $2, password_changed_at = now(), updated_by_id = $1 WHERE id = $1 RETURNING role, permissions", &[&id, &hash(password).await?]).await.map_err(refused)?;
-    pair_for(app, &client, id, row.get(0), &row.get::<_, Vec<i32>>(1)).await
 }
 
 #[cfg(test)]
@@ -201,5 +237,15 @@ mod tests {
         assert!(password_is("password-1", &hash));
         assert!(!password_is("password-2", &hash));
         assert!(!password_is("password-1", "password-1"));
+    }
+
+    // Every column a user may change is a text column of `users` in the repo's schema.json.
+    #[test]
+    fn every_profile_column_is_a_text_column_of_users() {
+        let schema: serde_json::Value = serde_json::from_str(include_str!("../schema.json")).unwrap();
+        let columns = schema["table"]["users"]["column"].as_array().unwrap();
+        for name in crate::constant::USERS_PROFILE_COLUMN {
+            assert!(columns.iter().any(|column| column["name"] == name && column["datatype"] == "text"), "{name}");
+        }
     }
 }

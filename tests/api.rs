@@ -684,7 +684,7 @@ fn a_user_signs_up_logs_in_and_owns_their_row() {
     assert_eq!(refused(PORT, "POST", "/signup", None, user("password-1", 2)), (409, "username already exists".to_string()));
     assert_eq!(refused(PORT, "POST", "/signup", None, json!({"username": "electron_test_short", "password": "short", "role": 2})), (400, "password must be 8 to 200 characters".to_string()));
     assert_eq!(refused(PORT, "POST", "/signup", None, json!({"username": "Electron_Test", "password": "password-1", "role": 2})), (400, "check failed: users_username_lowercase".to_string()));
-    assert_eq!(sql(&format!("SELECT (password LIKE '$argon2id$%')::text || ' ' || (last_active_at IS NOT NULL)::text FROM users WHERE username = '{username}'")), ["true true"]);
+    assert_eq!(sql(&format!("SELECT (password LIKE '$argon2id$%')::text || ' ' || (last_active_at IS NOT NULL)::text FROM users WHERE username = '{username}'")), ["true false"]);
 
     // login: the body as declared; one answer for a wrong password and an unknown user
     assert_eq!(refused(PORT, "POST", "/login", None, json!({"username": username, "password": 5, "extra": 1})), (400, "'extra' is not accepted; 'password' must be text; 'role' is required".to_string()));
@@ -701,6 +701,9 @@ fn a_user_signs_up_logs_in_and_owns_their_row() {
     let (code, profile) = call(PORT, "GET", "/my/profile", Some(&access), Value::Null);
     assert_eq!((code, &profile["message"]["username"], &profile["message"]["role"]), (200, &json!(username), &json!(2)));
     assert!(profile["message"].get("password").is_none(), "{profile}");
+    // reading the profile is the one thing that writes last_active_at, and the answer already has it
+    assert!(profile["message"]["last_active_at"].is_string(), "{profile}");
+    assert_eq!(sql(&format!("SELECT (last_active_at IS NOT NULL)::text FROM users WHERE username = '{username}'")), ["true"]);
 
     // the user changes only their own name, email and mobile
     let (code, profile) = call(PORT, "PUT", "/my/profile-update", Some(&access), json!({"name": "Test User", "email": "test@example.com"}));
@@ -715,9 +718,10 @@ fn a_user_signs_up_logs_in_and_owns_their_row() {
     assert_eq!(code, 200, "{renewed}");
     assert_eq!(call(PORT, "GET", "/my/profile", renewed["message"]["access_token"].as_str(), Value::Null).0, 200);
 
-    // the password: the current one is needed; afterwards the old one no longer logs in
-    assert_eq!(refused(PORT, "PUT", "/my/password-update", Some(&access), json!({"password_current": "password-9", "password": "password-2"})), (401, "current password is wrong".to_string()));
-    let (code, pair) = call(PORT, "PUT", "/my/password-update", Some(&access), json!({"password_current": "password-1", "password": "password-2"}));
+    // the password: a new one, of the accepted length; afterwards the old one no longer logs in
+    assert_eq!(refused(PORT, "PUT", "/my/password-update", Some(&access), json!({"password": "short"})), (400, "password must be 8 to 200 characters".to_string()));
+    assert_eq!(refused(PORT, "PUT", "/my/password-update", Some(&access), json!({"password_current": "password-1", "password": "password-2"})), (400, "'password_current' is not accepted".to_string()));
+    let (code, pair) = call(PORT, "PUT", "/my/password-update", Some(&access), json!({"password": "password-2"}));
     assert_eq!(code, 200, "{pair}");
     assert_eq!(refused(PORT, "POST", "/login", None, user("password-1", 2)), wrong);
     assert_eq!(call(PORT, "POST", "/login", None, user("password-2", 2)).0, 200);
@@ -725,14 +729,48 @@ fn a_user_signs_up_logs_in_and_owns_their_row() {
     sql(&format!("UPDATE users SET password_changed_at = now() + interval '1 minute' WHERE username = '{username}'"));
     assert_eq!(refused(PORT, "POST", "/token-refresh", Some(&refresh), Value::Null), (401, "password changed: log in again".to_string()));
 
-    // a deactivated user: no login, no refresh, and stopped at once where the route reads the row
+    // a deactivated user: no login, no refresh, and no write on their own row, at once; a read with a token that has not ended still answers
     sql(&format!("UPDATE users SET deactivated_at = now(), password_changed_at = NULL WHERE username = '{username}'"));
     let deactivated = (403, "account deactivated".to_string());
     assert_eq!(refused(PORT, "POST", "/login", None, user("password-2", 2)), deactivated);
     assert_eq!(refused(PORT, "POST", "/token-refresh", Some(&refresh), Value::Null), deactivated);
     assert_eq!(refused(PORT, "PUT", "/my/profile-update", Some(&access), json!({"name": "x"})), deactivated);
+    assert_eq!(refused(PORT, "PUT", "/my/password-update", Some(&access), json!({"password": "password-3"})), deactivated);
     assert_eq!(call(PORT, "GET", "/my/profile", Some(&access), Value::Null).0, 200);
 
     // the test's user is removed by hand: the schema's guard refuses deleting a user
+    sql(&format!("BEGIN; ALTER TABLE users DISABLE TRIGGER electron_delete_disabled; DELETE FROM users WHERE username = '{username}'; ALTER TABLE users ENABLE TRIGGER electron_delete_disabled; COMMIT"));
+}
+
+// `user_check_mode: postgres`: the user's row is read on every request, so a deactivation, and a
+// role or permission taken away, apply at once. No route of the repo's api.json uses it yet, so
+// this deployment switches /my/profile to it, limited to role 2 and to its permission.
+#[test]
+fn postgres_mode_reads_the_user_on_every_request() {
+    const PORT: u16 = 8060;
+    let deployment = Deployment::new("postgres_mode");
+    deployment.schema(include_str!("../schema.json"));
+    let mut api: Value = serde_json::from_str(include_str!("../api.json")).unwrap();
+    let id = api["GET /my/profile"]["id"].clone();
+    api["GET /my/profile"]["user_check_mode"] = json!("postgres");
+    api["GET /my/profile"]["role"] = json!([2]);
+    api["GET /my/profile"]["is_permission"] = json!(true);
+    deployment.api(&api.to_string());
+    let _server = deployment.serve(PORT);
+    let username = format!("electron_test_mode_{}", std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos());
+    let (code, pair) = call(PORT, "POST", "/signup", None, json!({"username": username, "password": "password-1", "role": 2}));
+    assert_eq!(code, 200, "{pair}");
+    let access = pair["message"]["access_token"].as_str().unwrap().to_string();
+    let set = |change: &str| sql(&format!("UPDATE users SET {change} WHERE username = '{username}'"));
+
+    // the token was made without the permission; the row decides, at once, in both directions
+    assert_eq!(refused(PORT, "GET", "/my/profile", Some(&access), Value::Null), (403, "permission missing".to_string()));
+    set(&format!("permissions = '{{{id}}}'"));
+    assert_eq!(call(PORT, "GET", "/my/profile", Some(&access), Value::Null).0, 200);
+    set("role = 3");
+    assert_eq!(refused(PORT, "GET", "/my/profile", Some(&access), Value::Null), (403, "role not allowed".to_string()));
+    set("role = 2, deactivated_at = now()");
+    assert_eq!(refused(PORT, "GET", "/my/profile", Some(&access), Value::Null), (403, "account deactivated".to_string()));
+
     sql(&format!("BEGIN; ALTER TABLE users DISABLE TRIGGER electron_delete_disabled; DELETE FROM users WHERE username = '{username}'; ALTER TABLE users ENABLE TRIGGER electron_delete_disabled; COMMIT"));
 }

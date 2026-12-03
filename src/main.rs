@@ -80,6 +80,7 @@ async fn main() {
     }
 
     // 5. serve
+    users::prepare();
     let port = port_read();
     const HTML: &str = "text/html; charset=utf-8";
     let openapi = response::Kept::new(openapi::document(&router::list(), &api), "application/json");

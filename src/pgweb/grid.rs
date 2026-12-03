@@ -412,19 +412,21 @@ async fn editable<C: GenericClient>(client: &C, body: &Value, table: &str, colum
     Ok(Editable { pk, pk_type, column_type })
 }
 
-// users.password as it may be stored. Electron has no password hashing yet (it comes with login),
-// so only a value that already is an argon2 hash is accepted: a plain password is never stored.
-fn password_check(table: &str, column: &str, value: Option<&Value>, is_hash: bool) -> Result<(), String> {
-    if table != "users" || column != "password" || value.is_none_or(|value| value_text(value).is_empty()) {
-        return Ok(());
+// users.password as it is stored: with "hash" on (the page's default) the text typed is the
+// password and is hashed as login expects it; with it off the text must already be a hash, for
+// moving a user between databases. A plain password is never stored. `None`: store the value as it is.
+fn password_stored(table: &str, column: &str, value: Option<&Value>, is_hash: bool) -> Result<Option<String>, String> {
+    let text = value.map(value_text).unwrap_or_default();
+    if table != "users" || column != "password" || text.is_empty() {
+        return Ok(None);
     }
     if is_hash {
-        return Err("password hashing is unavailable".to_string());
+        return crate::users::password_hash(&text).map(Some);
     }
-    if !value.map(value_text).unwrap_or_default().starts_with("$argon2") {
+    if !text.starts_with("$argon2") {
         return Err("with hashing off, paste an existing argon2 hash ($argon2…); a plain password is never stored".to_string());
     }
-    Ok(())
+    Ok(None)
 }
 
 // A value as the page received it against what the page sent back: numbers by value, a whole
@@ -452,9 +454,7 @@ pub async fn cell_update(connection: &Connection, body: &Value) -> Result<Vec<u8
     let (table, column) = (text(body, "table"), text(body, "column"));
     let pk_value = pk_value_read(body)?;
     let (is_null, is_default) = (flag(body, "is_null"), flag(body, "is_default"));
-    if !is_null && !is_default {
-        password_check(table, column, body.get("value"), flag_or(body, "is_hash", true))?;
-    }
+    let hashed = if is_null || is_default { None } else { password_stored(table, column, body.get("value"), flag_or(body, "is_hash", true))? };
     let mut client = connection.pool.get().await.map_err(pool_error)?;
     let info = editable(&client, body, table, Some(column)).await?;
     let (table_sql, column_sql, pk_sql) = (regclass(table)?, ident(column)?, ident(&info.pk)?);
@@ -470,7 +470,7 @@ pub async fn cell_update(connection: &Connection, body: &Value) -> Result<Vec<u8
             return Err("this cell changed since the rows were loaded; reload and try again".to_string());
         }
         let set_sql = if is_null { "NULL".to_string() } else if is_default { "DEFAULT".to_string() } else { format!("($2::text)::{column_type}") };
-        let value = body.get("value").map(value_text).unwrap_or_default();
+        let value = hashed.unwrap_or_else(|| body.get("value").map(value_text).unwrap_or_default());
         let parameters: Vec<&(dyn ToSql + Sync)> = if is_null || is_default { vec![&pk_value] } else { vec![&pk_value, &value] };
         let updated = readable(&transaction, &format!("UPDATE {table_sql} SET {column_sql} = {set_sql} WHERE {pk_sql} = ($1::text)::{pk_type} RETURNING *")).await.map_err(query_error)?;
         let rows = transaction.query(&updated.statement, &parameters).await.map_err(query_error)?;
@@ -518,9 +518,9 @@ pub async fn row_insert(connection: &Connection, body: &Value) -> Result<Vec<u8>
         if !row.get::<_, Option<String>>(4).unwrap_or_default().is_empty() || row.get::<_, Option<String>>(3).as_deref() == Some("a") {
             return Err(format!("{column} is filled by the database and cannot be set"));
         }
-        password_check(table, column, Some(value), flag_or(body, "is_hash", true))?;
+        let hashed = password_stored(table, column, Some(value), flag_or(body, "is_hash", true))?;
         names.push(ident(column)?);
-        arguments.push(if value.is_null() { None } else { Some(value_text(value)) });
+        arguments.push(if value.is_null() { None } else { Some(hashed.unwrap_or_else(|| value_text(value))) });
         casts.push(format!("(${}::text)::{}", arguments.len(), row.get::<_, String>(2)));
     }
     let sql = if names.is_empty() { format!("INSERT INTO {} DEFAULT VALUES RETURNING *", regclass(table)?) } else { format!("INSERT INTO {} ({}) VALUES ({}) RETURNING *", regclass(table)?, names.join(", "), casts.join(", ")) };
@@ -605,10 +605,14 @@ mod tests {
 
     #[test]
     fn a_plain_password_is_never_stored() {
-        assert!(password_check("jobseeker", "password", Some(&json!("secret")), true).is_ok());
-        assert!(password_check("users", "name", Some(&json!("secret")), true).is_ok());
-        assert!(password_check("users", "password", Some(&json!("secret")), true).is_err());
-        assert!(password_check("users", "password", Some(&json!("secret")), false).is_err());
-        assert!(password_check("users", "password", Some(&json!("$argon2id$v=19$abc")), false).is_ok());
+        // another table, another column: stored as typed
+        assert_eq!(password_stored("jobseeker", "password", Some(&json!("secret")), true), Ok(None));
+        assert_eq!(password_stored("users", "name", Some(&json!("secret")), true), Ok(None));
+        // users.password with hashing on: the hash of what was typed, which login accepts
+        let hash = password_stored("users", "password", Some(&json!("secret-password")), true).unwrap().expect("a hash");
+        assert!(hash.starts_with("$argon2id$") && crate::users::password_is("secret-password", &hash));
+        // with hashing off: only a value that already is a hash
+        assert!(password_stored("users", "password", Some(&json!("secret")), false).is_err());
+        assert_eq!(password_stored("users", "password", Some(&json!("$argon2id$v=19$abc")), false), Ok(None));
     }
 }

@@ -4,16 +4,16 @@
 <meta charset="utf-8" />
 <meta name="viewport" content="width=device-width,initial-scale=1" />
 <title>API</title>
-<!-- ==== atom page: theme ==== -->
+<!-- ==== page: theme ==== -->
 <script>
-// Identical in every Atom page (docs/frontend.md, Reference code): the look before the page draws, so it never flashes another one.
+// The look before the page draws, so it never flashes another one.
 // Saved in the page's own localStorage key (<html data-storage-key>, the key it keeps its login in) under "settings": theme = "dark", "light" or "system"
 // (the computer's mode, followed as it changes); density = "comfortable" (the default) or "compact". So each page keeps its own; logout removes the whole key (back on the defaults).
-// Chosen in Settings (account menu), followed by every tab of the page; the result is <html data-theme data-density>. window.atomSettings: get, set, apply.
+// Chosen in Settings (account menu), followed by every tab of the page; the result is <html data-theme data-density>. window.pageSettings: get, set, apply.
 (() => {
   const root = document.documentElement, key = root.dataset.storageKey, media = matchMedia("(prefers-color-scheme: dark)");
   const stored = () => { try { const data = JSON.parse(localStorage.getItem(key) || "{}"); return data && typeof data === "object" && !Array.isArray(data) ? data : {} } catch { return {} } };
-  // the default when nothing is saved: <html data-default-theme="light"> (an app page) or the first option (dark, Atom's pages); the same for density
+  // the default when nothing is saved: <html data-default-theme="light">, or the first option (dark); the same for density
   const get = (name, options) => { const value = stored().settings?.[name], fallback = root.dataset["default" + name[0].toUpperCase() + name.slice(1)]; return options.includes(value) ? value : options.includes(fallback) ? fallback : options[0] };
   const apply = () => {
     const theme = get("theme", ["dark", "light", "system"]);
@@ -24,13 +24,13 @@
   apply();
   media.addEventListener("change", apply);
   addEventListener("storage", e => { if (e.key === key || e.key === null) apply() });
-  window.atomSettings = { get, set, apply };
+  window.pageSettings = { get, set, apply };
 })();
 </script>
-<!-- ==== end atom page: theme ==== -->
+<!-- ==== end page: theme ==== -->
 <style>
-/* ==== atom page: look ==== */
-/* Identical in every Atom page (docs/frontend.md, Reference code); a page's own styles come after this block and only add layout. A test checks the copies match. */
+/* ==== page: look ==== */
+/* The base look: colours, fields, buttons, dialogs, the toast, the account menu. The page's own layout comes after this block. */
 :root{--bg:#0b0d10;--card:#0f1114;--panel:#1a1d23;--field:#14171c;--line:rgba(var(--hl),.08);--line-strong:rgba(var(--hl),.14);--text:#e6eef3;--muted:#9aa0a6;--primary:#38a169;--accent:#4299e1;--brand:#2b6cb0;--brand-soft:#c3dafe;--brand-ink:#90cdf4;--hl:255,255,255;--warn:#ed8936;--danger:#f87171;--font:Inter,system-ui,-apple-system,"Segoe UI",sans-serif;--mono:"SF Mono",Menlo,Consolas,monospace;--fs:13px;--fs-small:12px;--fs-title:15px;--radius:8px;--control-h:34px;--cell-y:8px;color-scheme:dark;--dlg-head-bg:var(--panel);--dlg-head-ink:var(--text);--dlg-head-sub:var(--muted);--dlg-head-line:var(--line-strong)}
 /* light: <html data-theme="light"> (Settings > Theme, or the computer when Theme is System); --hl is the overlay colour (white on dark, ink on light) */
 /* compact: <html data-density="compact"> (Settings > Density): smaller fields, buttons and table rows */
@@ -52,12 +52,10 @@ button.primary{background:rgba(56,161,105,.12);border-color:rgba(56,161,105,.35)
 button.primary:hover:not(:disabled){background:rgba(56,161,105,.2);border-color:rgba(56,161,105,.55)}
 button.danger{background:rgba(248,113,113,.1);border-color:rgba(248,113,113,.3);color:var(--danger)}
 button.small{height:28px;padding:0 10px;font-size:var(--fs-small)}
-button.link{height:auto;padding:0;border:none;background:none;color:var(--accent);font-size:inherit}
 button.link:hover:not(:disabled){background:none;text-decoration:underline}
 :where(select){padding-right:8px;cursor:pointer}
 :where(input:focus,select:focus,textarea:focus){outline:none;border-color:var(--accent)}
 .muted{color:var(--muted)}
-.mono{font-family:var(--mono);font-size:var(--fs-small)}
 .error-box{padding:10px 12px;border-radius:var(--radius);font-size:var(--fs);background:rgba(248,113,113,.08);border:1px solid rgba(248,113,113,.25);color:var(--danger);white-space:pre-wrap}
 /* dialogs: a header in its own colour, a padded body, actions on their own band; every dialog of the page uses them */
 dialog.dlg{width:min(460px,calc(100vw - 32px));max-height:calc(100vh - 32px);padding:0;border:1px solid var(--line-strong);border-radius:12px;background:var(--card);color:var(--text);font-size:var(--fs);box-shadow:0 20px 50px rgba(0,0,0,.55);overflow:hidden}
@@ -142,7 +140,7 @@ dialog.dlg .dlg-actions button:not(.kv-btn){height:var(--control-h);padding:0 14
 .sync-status{margin:0;color:var(--muted)}
 .sync-status:empty{display:none}    /* shown only while syncing or after an error, so the dialog has no empty space under its rows */
 .sync-status.error{color:var(--danger)}
-/* toast: bottom right (centred on a phone), the same in every Atom page and in the projects' pages: a green check or a red !, the message, a ×; 6 s, kept while the mouse is over it; a popover, so it shows above an open dialog */
+/* toast: bottom right (centred on a phone), a green check or a red !, the message, a ×; 6 s, kept while the mouse is over it; a popover, so it shows above an open dialog */
 .toast{position:fixed;inset:auto 24px 24px auto;margin:0;max-width:min(440px,calc(100vw - 32px));padding:8px 8px 8px 12px;border:1px solid var(--line-strong);border-radius:10px;background:var(--panel);color:var(--text);font-size:var(--fs);box-shadow:0 8px 24px rgba(0,0,0,.4);overflow:visible}
 .toast:popover-open{display:flex;align-items:center;gap:10px}
 .toast-icon{flex:none;display:grid;place-items:center;width:20px;height:20px;border-radius:50%;background:var(--primary);color:#fff;font-size:12px;font-weight:700;line-height:1}
@@ -152,7 +150,7 @@ dialog.dlg .dlg-actions button:not(.kv-btn){height:var(--control-h);padding:0 14
 .toast-close:hover{color:var(--text);background:rgba(var(--hl),.08)}
 @media (max-width:600px){.toast{inset:auto 16px 16px 16px;max-width:none}}
 /* header account area: the avatar and its menu (My profile, Sync, Settings, Logout, as in the apps), or Login when logged out */
-.atom-account{display:flex;align-items:center;gap:8px}
+.page-account{display:flex;align-items:center;gap:8px}
 .account{position:relative;display:flex;margin-left:8px}    /* the avatar 16px from the header's last button (its 8px gap + 8px), as in the apps */
 .avatar{width:26px;height:26px;border-radius:50%;border:none;padding:0;background:var(--accent);color:#fff;font-size:10px;font-weight:700;letter-spacing:.5px;display:inline-flex;align-items:center;justify-content:center}
 .avatar:hover:not(:disabled),.avatar[aria-expanded="true"]{background:var(--accent);border:none;box-shadow:0 0 0 3px rgba(66,153,225,.35)}
@@ -162,42 +160,6 @@ dialog.dlg .dlg-actions button:not(.kv-btn){height:var(--control-h);padding:0 14
 .account-item svg{flex:none;width:17px;height:17px;fill:none;stroke:currentColor;stroke-width:2;stroke-linecap:round;stroke-linejoin:round}
 .account-item.danger-item{color:var(--danger)}
 .account-item.danger-item:hover:not(:disabled){background:rgba(248,113,113,.12)}
-/* login page: a wordmark, the page's intro (badge, heading, a line, four feature cards) on the left, the login card on the right; a page that works without a login (API) shows only the card, over the page, with a × */
-.login-page{position:fixed;inset:0;z-index:50;overflow-y:auto;background:radial-gradient(circle at 15% 10%,rgba(43,108,176,.18),transparent 45%),var(--bg);display:flex;flex-direction:column}
-.login-page.card-only{background:rgba(0,0,0,.6);align-items:center;justify-content:center;padding:16px}
-.login-wordmark{display:flex;align-items:center;gap:10px;padding:20px 28px;font-weight:700;font-size:16px}
-.login-mark{display:grid;place-items:center;width:30px;height:30px;border-radius:8px;background:var(--brand);color:#fff;font-size:15px}
-.login-wrap{display:grid;grid-template-columns:minmax(0,1fr) 370px;gap:48px;align-items:center;width:min(1100px,100%);margin:48px auto 0;padding:24px 28px 56px}    /* the apps' login layout: a fixed distance under the wordmark (never centred in a tall window), the text and a 370px card */
-.login-page.card-only .login-wrap{display:block;flex:none;width:min(400px,100%);padding:0;margin:0}
-.login-badge{display:inline-block;padding:4px 10px;border-radius:999px;background:rgba(43,108,176,.18);color:var(--brand-ink);font-size:11px;font-weight:700;letter-spacing:1px;text-transform:uppercase}
-.login-intro h1{margin:16px 0;font-family:Georgia,"Times New Roman",serif;font-size:38px;font-weight:600;line-height:1.15}
-.login-intro>p{margin:0 0 28px;color:var(--muted);font-size:15px;max-width:520px}
-.login-features{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px}
-.login-feature{display:flex;align-items:center;gap:12px;padding:14px 16px;border:1px solid var(--line);border-radius:12px;background:var(--card)}
-.login-feature strong{display:block;font-size:14px;font-weight:600}
-.feature-icon{flex:none;display:grid;place-items:center;width:34px;height:34px;border-radius:8px;background:rgba(43,108,176,.18);color:var(--brand-ink)}
-.feature-icon svg,.login-input>svg{width:17px;height:17px;fill:none;stroke:currentColor;stroke-width:2;stroke-linecap:round;stroke-linejoin:round}
-.login-card{border:1px solid var(--line-strong);border-radius:12px;background:var(--card);box-shadow:0 20px 50px rgba(0,0,0,.45);overflow:hidden}
-.login-card .dlg-x{display:inline-flex}
-.login-body{display:grid;gap:16px;padding:20px 26px 26px}
-.login-body .field{grid-template-columns:none;padding:0;border:0}
-.login-input{position:relative;display:flex;align-items:center}
-.login-input>svg{position:absolute;left:11px;z-index:1;color:var(--muted);pointer-events:none}    /* above the field's × wrap */
-.login-input input{width:100%;padding-left:36px}
-.login-input.pw-wrap input{padding-right:66px}
-.login-btn{width:100%;height:45px;margin-top:6px;border-radius:var(--radius);font-size:14px;border:none;background:var(--brand);color:#fff;font-weight:600}
-.login-card input{height:45px;border-radius:var(--radius);font-size:14px}    /* the apps' login card: 45px fields and button with the 8px corners, 14px text; label 8px over its field, 16px between fields, 22px to the button */
-.login-card .field{gap:8px}
-.login-card .field label{font-size:13px}
-/* the login fields: the label sits inside the field and moves up, small, once the field has focus or text (so it never disappears) */
-.login-card .login-input>label{position:absolute;left:36px;top:50%;z-index:1;transform:translateY(-50%);font-size:14px;font-weight:400;color:var(--muted);pointer-events:none;transition:top .15s,font-size .15s}
-.login-card .login-input:has(input:focus,input:not(:placeholder-shown))>label{top:13px;font-size:11px;font-weight:600}
-.login-card .login-input input{height:50px;padding-top:16px}
-.login-card .login-input input::placeholder{color:transparent}
-.login-card .dlg-head{padding:16px 20px}
-.login-card .dlg-head h3{font-size:17px}
-.login-btn:hover:not(:disabled){background:#2c5282;border:none}
-@media (max-width:860px){.login-wrap{grid-template-columns:1fr;align-content:start;gap:24px;margin-top:16px;padding:8px 16px 32px}.login-features{display:none}.login-intro h1{font-size:28px}.login-wordmark{padding:16px}}
 /* Settings: one row per setting, each a choice of a few options (Theme: Dark, Light, System; Density: Comfortable, Compact) */
 .setting-row{display:grid;gap:10px;padding:14px;border:1px solid var(--line);border-radius:10px}
 .setting-row strong{display:block;font-weight:600}
@@ -212,12 +174,12 @@ dialog.dlg .choices button[aria-checked="true"]{background:var(--card);border-co
 ::-webkit-scrollbar-thumb{background:rgba(var(--hl),.1);border-radius:3px}
 :hover::-webkit-scrollbar-thumb{background:rgba(var(--hl),.28)}
 ::-webkit-scrollbar-thumb:active{background:rgba(var(--hl),.4)}
-/* ==== end atom page: look ==== */
+/* ==== end page: look ==== */
 :root{--card-pad:22px}
 body{height:100vh;overflow:hidden;display:flex;flex-direction:column}
 /* this page's own buttons size themselves */
-.icon-btn,.view-btn,.copy-endpoint-btn,.endpoint-curl-btn,.clear-input-btn,.remove-btn,.toggle-mode-btn,.link-btn,.info-icon-btn,.tree-toggle,.nested-toggle,.run-btn{height:auto;font-weight:inherit}
-.info-icon-btn,.tree-toggle,.nested-toggle,.run-btn{border:none;background:none;padding:0;font-family:inherit}
+.icon-btn,.view-btn,.copy-endpoint-btn,.endpoint-curl-btn,.clear-input-btn,.remove-btn,.toggle-mode-btn,.link-btn,.tree-toggle,.nested-toggle,.run-btn{height:auto;font-weight:inherit}
+.tree-toggle,.nested-toggle,.run-btn{border:none;background:none;padding:0;font-family:inherit}
 .tree-toggle{width:100%;color:inherit;text-align:left}
 .run-btn{display:inline-flex;cursor:pointer;color:inherit}
 @keyframes spin{to{transform:rotate(360deg)}}
@@ -228,8 +190,8 @@ body{height:100vh;overflow:hidden;display:flex;flex-direction:column}
 .card{background:var(--card);border-radius:12px;box-shadow:0 8px 32px rgba(0,0,0,.6);border:1px solid rgba(var(--hl),.05);flex:1;display:flex;flex-direction:column;min-height:0;box-sizing:border-box;align-self:center;width:100%}
 .modal-header.app-header{padding:8px var(--card-pad)}
 .modal-header.app-header h3{flex-direction:column;align-items:flex-start;gap:0;line-height:1.2}
-.atom-ver{display:block;margin-top:2px;font-size:11px;font-weight:400;line-height:1.4;letter-spacing:0;color:var(--muted);opacity:.7}    /* the version, under the page name */
-.modal-header.app-header .atom-ver{margin-top:1px;line-height:1.2}    /* the version under the page name, as on every Atom page; the pair no taller than the buttons */
+.page-ver{display:block;margin-top:2px;font-size:11px;font-weight:400;line-height:1.4;letter-spacing:0;color:var(--muted);opacity:.7}    /* the version, under the page name */
+.modal-header.app-header .page-ver{margin-top:1px;line-height:1.2}    /* the version under the page name, the pair no taller than the buttons */
 .modal-actions.app-actions{gap:6px}
 .modal-body.app-body{padding:var(--card-pad);max-height:none;flex:1;display:flex;flex-direction:column;min-height:0;overflow:hidden}
 .search-row{display:flex;gap:12px;align-items:stretch;flex-wrap:wrap;margin-bottom:var(--card-pad);flex-shrink:0}
@@ -253,10 +215,8 @@ dialog.modal:focus{outline:none}
 dialog.modal::backdrop{background:rgba(0,0,0,.8);backdrop-filter:blur(4px)}
 .modal-content{background:var(--card);margin:4vh auto;width:95%;max-width:1000px;max-height:92vh;border-radius:12px;border:1px solid rgba(var(--hl),.1);overflow:hidden;display:flex;flex-direction:column}
 .runner-content{max-width:760px;height:92vh}
-.narrow-content{max-width:760px}
 .detail-content{max-width:700px}
 .paste-content{max-width:760px;margin:5vh auto}
-.param-info-content{width:fit-content;max-width:600px}
 .modal-header{display:flex;justify-content:space-between;align-items:center;gap:16px;padding:12px 24px;background:var(--panel);border-bottom:1px solid var(--line);border-radius:12px 12px 0 0}
 .modal-header h3{font-size:14px;font-weight:600;color:var(--text);margin:0;letter-spacing:.2px;display:flex;align-items:center;gap:10px}
 .modal-actions{display:flex;gap:12px;align-items:center;flex-shrink:0}
@@ -345,9 +305,6 @@ button:disabled[data-tip]{pointer-events:none}    /* the hover tooltip finds dis
 .row-key-fixed{flex:0 0 180px;padding:11px 14px;font-size:14px;border-radius:8px;border:1px solid rgba(var(--hl),.04);background:rgba(var(--hl),.02);color:var(--muted);cursor:default;box-sizing:border-box;white-space:nowrap}
 .req-star{color:var(--danger);margin-right:4px;font-weight:700}
 .row-info{position:absolute;right:8px;top:50%;transform:translateY(-50%);display:flex;align-items:center;z-index:11}
-.row-key-fixed .info-icon-btn{margin-left:6px}
-.info-icon-btn{display:inline-flex;align-items:center;color:var(--muted);cursor:pointer}
-.info-icon-btn:hover{color:var(--accent)}
 .input-wrapper{position:relative;flex:1;display:flex;align-items:center}
 input,select{width:100%;height:auto;padding:12px 36px 12px 14px;font-size:14px;border-radius:8px;border:1px solid var(--line);background:var(--field);color:var(--text);box-sizing:border-box;font-family:inherit}
 input:focus,select:focus{outline:none;border-color:var(--accent)}
@@ -449,12 +406,6 @@ select.row-val{padding-right:64px}
 .curl-cards .modal-card{margin-bottom:0;flex-shrink:0}
 .curl-action{padding:4px;color:var(--muted);flex:0 0 auto}
 .curl-pre{margin:0;padding:12px;border-radius:6px;background:var(--field);border:1px solid var(--line);font-size:12px;line-height:1.55;white-space:pre-wrap;word-break:break-word;font-family:var(--mono);color:var(--text)}
-.param-key{color:var(--accent);font-weight:700;background:rgba(var(--hl),.05);padding:2px 10px;border-radius:6px;margin-left:8px;border:1px solid rgba(var(--hl),.1)}
-.param-info{display:flex;flex-direction:column;gap:16px;width:560px;max-width:100%}
-.param-info .modal-card{margin-bottom:0}
-.param-regex{background:rgba(0,0,0,.2);padding:12px 16px;border-radius:8px;border:1px solid rgba(var(--hl),.05);font-family:var(--mono);color:var(--accent);font-size:13px;word-break:break-all;line-height:1.5}
-.param-desc{color:var(--text);font-size:14px;line-height:1.6;word-break:break-word;overflow-wrap:anywhere}
-.param-empty{color:var(--muted);text-align:center;padding:20px}
 
 /* ==== info modal ==== */
 
@@ -467,7 +418,6 @@ select.row-val{padding-right:64px}
 #pasteCurlInput.drag-over{border-color:var(--accent);background:rgba(66,153,225,.05)}
 .paste-error{margin-top:10px;padding:10px 12px;background:rgba(220,53,69,.1);border:1px solid rgba(220,53,69,.3);border-radius:6px;color:var(--danger);font-size:12px;font-family:var(--mono)}
 
-.resp-header{display:flex;justify-content:space-between;align-items:center;padding:12px 16px;background:var(--panel);border-bottom:1px solid var(--line);font-size:11px;font-weight:700;color:var(--accent);text-transform:uppercase;letter-spacing:1px}
 
 /* ==== phones ==== */
 @media (max-width:760px){
@@ -497,7 +447,6 @@ select.row-val{padding-right:64px}
   #catalogTable .col-run{width:38px;min-width:38px}
   #catalogTable .col-rate,#catalogTable .col-cache{display:none}
   .resp-pre{padding:14px;font-size:12px;line-height:1.45}
-  .resp-header{padding:10px 12px;gap:8px;flex-wrap:wrap}
   #responseBox{max-height:none}
   #responseBox>.modal-card-header{flex-wrap:wrap}
   #responseBox .card-actions{flex-wrap:wrap;margin-left:0}
@@ -524,11 +473,11 @@ select.row-val{padding-right:64px}
 <div class="container">
   <div class="card">
     <div class="modal-header app-header">
-      <h3>API<span class="atom-ver"></span></h3>
+      <h3>API<span class="page-ver"></span></h3>
       <div class="modal-actions app-actions">
         <button type="button" class="icon-btn" id="pasteCurlToggleBtn" data-icon="curl" data-size="18" data-tip="Paste cURL"></button>
-        <!-- ==== atom page: account header ==== -->
-        <div class="atom-account">
+        <!-- ==== page: account header ==== -->
+        <div class="page-account">
           <button type="button" class="primary" id="loginOpenBtn" hidden>Log in</button>
           <div class="account" id="accountWrap" hidden>
             <button type="button" class="avatar" id="accountBtn" data-tip="Account" aria-haspopup="true" aria-expanded="false" aria-label="Account menu"><span id="avatarText">?</span></button>
@@ -540,7 +489,7 @@ select.row-val{padding-right:64px}
             </div>
           </div>
         </div>
-        <!-- ==== end atom page: account header ==== -->
+        <!-- ==== end page: account header ==== -->
       </div>
     </div>
     <div class="modal-body app-body">
@@ -658,52 +607,22 @@ select.row-val{padding-right:64px}
   </div>
 </dialog>
 
-<!-- ==== Parameter details ==== -->
-<dialog id="paramInfoModal" class="modal" tabindex="-1" aria-labelledby="paramInfoTitle">
-  <div class="modal-content param-info-content">
-    <div class="modal-header">
-      <h3 id="paramInfoTitle">Parameter</h3>
-      <div class="modal-actions">
-        <button type="button" class="icon-btn" id="paramInfoCopyBtn" data-icon="copy" data-size="20" data-tip="Copy details"></button>
-        <button type="button" class="icon-btn" id="paramInfoCloseBtn" data-icon="close" data-size="24" data-tip="Close"></button>
-      </div>
-    </div>
-    <div id="paramInfoBody" class="modal-body"></div>
-  </div>
-</dialog>
-
-<!-- ==== atom page: dialogs ==== -->
-<section class="login-page" id="loginPage" aria-labelledby="loginTitle" hidden>
-  <div class="login-wordmark" id="loginWordmark"><span class="login-mark">E</span><span id="loginPageName"></span></div>
-  <div class="login-wrap">
-    <div class="login-intro" id="loginIntro"><span class="login-badge" id="loginBadge"></span><h1 id="loginHeading"></h1><p id="loginText"></p><div class="login-features" id="loginFeatures"></div></div>
-    <form class="login-card" id="loginForm" novalidate>
-      <div class="dlg-head"><div><h3 id="loginTitle">Login</h3><p class="dlg-sub" id="loginSub"></p></div><button type="button" class="dlg-x" id="loginClose" aria-label="Close" data-tip="Close"></button></div>
-      <div class="login-body">
-        <div class="field" id="loginRoleField"><span class="login-input"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3 5 6v5c0 4.5 3 8.3 7 10 4-1.7 7-5.5 7-10V6l-7-3Z"/></svg><input id="loginRole" inputmode="numeric" autocomplete="off" placeholder=" "><label for="loginRole">Role</label></span></div>
-        <div class="field"><span class="login-input"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="7" r="4"/><path d="M4 21v-3a5 5 0 0 1 5-5h6a5 5 0 0 1 5 5v3"/></svg><input id="loginUsername" autocomplete="username" maxlength="120" placeholder=" "><label for="loginUsername">Username</label></span></div>
-        <div class="field"><span class="login-input pw-wrap"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="4" y="10" width="16" height="11" rx="2"/><path d="M8 10V6a4 4 0 0 1 8 0v4"/></svg><input id="loginPassword" type="password" autocomplete="current-password" maxlength="120" placeholder=" "><label for="loginPassword">Password</label><button type="button" class="pw-eye" id="loginEye" aria-label="Show password" data-tip="Show password"></button></span></div>
-        <div class="error-box" id="loginError" hidden></div>
-        <button type="submit" class="login-btn" id="loginBtn">Login</button>
-      </div>
-    </form>
-  </div>
-</section>
+<!-- ==== page: dialogs ==== -->
 <dialog class="dlg" id="blockedDialog" aria-labelledby="blockedTitle">
   <div class="dlg-head"><div><h3 id="blockedTitle"></h3></div><button type="button" class="dlg-x" id="blockedClose" aria-label="Close" data-tip="Close"></button></div>
   <div class="dlg-body"><p class="confirm-text" id="blockedText"></p></div>
 </dialog>
-<dialog class="dlg" id="atomDialog" aria-labelledby="atomTitle">
-  <div class="dlg-head"><div><h3 id="atomTitle"></h3><p class="dlg-sub" id="atomSub" hidden></p></div><button type="button" class="dlg-x" id="atomClose" aria-label="Close" data-tip="Close"></button></div>
-  <div class="dlg-body" id="atomBody"></div>
-  <div class="dlg-actions" id="atomActions" hidden></div>
+<dialog class="dlg" id="pageDialog" aria-labelledby="pageTitle">
+  <div class="dlg-head"><div><h3 id="pageTitle"></h3><p class="dlg-sub" id="pageSub" hidden></p></div><button type="button" class="dlg-x" id="pageClose" aria-label="Close" data-tip="Close"></button></div>
+  <div class="dlg-body" id="pageBody"></div>
+  <div class="dlg-actions" id="pageActions" hidden></div>
 </dialog>
 <dialog class="dlg" id="permissionsDialog" aria-labelledby="permissionsTitle">
   <div class="dlg-head"><div><h3 id="permissionsTitle">Permissions</h3><p class="dlg-sub" id="permissionsSub"></p></div><button type="button" class="dlg-x" id="permissionsClose" aria-label="Close" data-tip="Close"></button></div>
   <div class="dlg-body" id="permissionsBody"></div>
 </dialog>
 <div class="toast" id="toast" role="status" aria-live="polite" popover="manual"><span class="toast-icon" aria-hidden="true"></span><span class="toast-text"></span><button class="toast-close" id="toastClose" type="button" aria-label="Close" data-tip="Close">×</button></div>
-<!-- ==== end atom page: dialogs ==== -->
+<!-- ==== end page: dialogs ==== -->
 <script>
 /* ==== shared state and DOM helpers ==== */
 const d = document;
@@ -712,12 +631,12 @@ const UI = id => d.getElementById(id);
 // API works logged out (public routes); Log in opens the runner of POST /login (any user, any role: each sees what the backend allows), and running /login or /signup logs in. The button shows only when the API list has POST /login (PAGE.hasLogin).
 // The OpenAPI spec is its reference data: the IndexedDB record "openapi", downloaded on first open and by every sync (3 hours, or Sync now); responses stay in memory
 // localStorage "api" = {v, token, user, synced_at} (the account block)
-const PAGE = { key: "api", title: "API", role: null, loginRequired: false, hasLogin: false, idb: true, permissionNames: () => Object.fromEntries(COMMANDS.filter(c => c.id != null).map(c => [c.id, `${c.m} ${c.p}`])), login: () => openLoginRunner(), refresh: () => specRefresh(), onOut: () => { Store.responses.clear() } };
-/* ==== atom page: account ==== */
-// Identical in every Atom page that logs in (docs/frontend.md, Reference code); the page sets PAGE just above this block and calls Page.start() last. A test checks the copies match.
-// localStorage[PAGE.key] = {v, token, user, info, synced_at, ...the page's choices}; IndexedDB database PAGE.key, store "cache", records {name, user_id, saved_at, data} (pages with PAGE.idb).
+const PAGE = { key: "api", title: "API", hasLogin: false, idb: true, permissionNames: () => Object.fromEntries(COMMANDS.filter(c => c.id != null).map(c => [c.id, `${c.m} ${c.p}`])), profileColumns: () => (COMMANDS.find(c => c.m === "PUT" && c.p === "/my/profile-update")?.j || []).map(row => row.k), login: () => openLoginRunner(), refresh: () => specRefresh(), onOut: () => { Store.responses.clear() } };
+/* ==== page: account ==== */
+// The account part of the page: the page sets PAGE just above this block and calls Page.start() last.
+// localStorage[PAGE.key] = {v, token, user, synced_at, tab, settings}; IndexedDB database PAGE.key, store "cache", records {name, user_id, saved_at, data}.
 // Logged in means a valid token object; the user comes from GET /my/profile and is checked on every sync; Sync runs every 3 hours and from the account menu; logout clears everything in every tab.
-// Without a login: a page that needs one shows the login page (PAGE.intro: {heading, text, features: [[svg paths, title], ...]}); a page with PAGE.login opens its own login instead (API: the runner).
+// Without a login the page still works (the routes that need no token); PAGE.login opens its login (the runner of the login route).
 const Page = (() => {
   const STORAGE_KEY = PAGE.key, STORAGE_VERSION = 1, IDB_STORE = "cache", IDB_VERSION = 2, SYNC_EVERY_MS = 3 * 3600 * 1000;
   const EXPIRED = "Your session has expired. Please log in again.";
@@ -738,11 +657,11 @@ const Page = (() => {
   const save = changes => { try { localStorage.setItem(STORAGE_KEY, JSON.stringify({ ...read(), settings: JSON.parse(localStorage.getItem(STORAGE_KEY) || "{}")?.settings, ...changes, v: STORAGE_VERSION })) } catch {} };    // settings (the theme block's) are kept, even when chosen before login
   // the whole token object, valid, or logged out
   const loginValid = token => !!token && typeof token.access_token === "string" && token.access_token !== "" && typeof token.refresh_token === "string" && token.refresh_token !== "" && Number.isFinite(token.access_token_expires_at) && Number.isFinite(token.refresh_token_expires_at) && token.refresh_token_expires_at > nowSec();
-  // a deleted or deactivated account: Atom answers 403 "account deleted" / "account deactivated" at login, at token refresh and on every token route; the page logs out and says so
-  const ACCOUNT_REFUSED = { "account deleted": "Your account was deleted. Please contact your admin.", "account deactivated": "Your account is deactivated. Please contact your admin." };
-  const BLOCKED_TITLE = { [ACCOUNT_REFUSED["account deleted"]]: "Account deleted", [ACCOUNT_REFUSED["account deactivated"]]: "Account deactivated" };
+  // a deactivated account: Electron answers 403 "account deactivated" at login, at token refresh and on a write to the user's own row; the page logs out and says so
+  const ACCOUNT_REFUSED = { "account deactivated": "Your account is deactivated. Please contact your admin." };
+  const BLOCKED_TITLE = { [ACCOUNT_REFUSED["account deactivated"]]: "Account deactivated" };
   let accountRefused = "";    // set by a refused request: every logout until the next login shows it, never "session expired"
-  const userBlock = user => !user ? "Your account could not be loaded." : user.deleted_at ? ACCOUNT_REFUSED["account deleted"] : user.deactivated_at ? ACCOUNT_REFUSED["account deactivated"] : PAGE.role != null && Number(user.role) !== PAGE.role ? `${PAGE.title} access is unavailable.` : "";
+  const userBlock = user => !user ? "Your account could not be loaded." : user.deactivated_at ? ACCOUNT_REFUSED["account deactivated"] : "";
 
   /* -- IndexedDB cache: big or slow reference data; a record saved for another user is ignored -- */
   const idbOpen = () => new Promise((resolve, reject) => {
@@ -753,7 +672,7 @@ const Page = (() => {
   });
   const idbRun = async (mode, work) => { const db = await idbOpen(); try { return await new Promise((resolve, reject) => { const q = work(db.transaction(IDB_STORE, mode).objectStore(IDB_STORE)); q.onsuccess = () => resolve(q.result); q.onerror = () => reject(q.error) }) } finally { db.close() } };
   const cacheGet = async name => { if (!PAGE.idb) return null; try { const r = await idbRun("readonly", s => s.get(name)); return r && r.user_id === (read().user?.id ?? null) ? r : null } catch { return null } };
-  const cacheSet = async (name, data) => { if (!PAGE.idb || (PAGE.loginRequired && !loginValid(read().token))) return; try { await idbRun("readwrite", s => s.put({ name, user_id: read().user?.id ?? null, saved_at: Date.now(), data })) } catch {} };
+  const cacheSet = async (name, data) => { if (!PAGE.idb) return; try { await idbRun("readwrite", s => s.put({ name, user_id: read().user?.id ?? null, saved_at: Date.now(), data })) } catch {} };
   const cacheCount = async () => { if (!PAGE.idb) return 0; try { return await idbRun("readonly", s => s.count()) } catch { return 0 } };
   const cacheClear = () => new Promise(resolve => { if (!PAGE.idb) return resolve(); const q = indexedDB.deleteDatabase(STORAGE_KEY); q.onsuccess = q.onerror = q.onblocked = () => resolve() });
 
@@ -793,20 +712,20 @@ const Page = (() => {
   const dialog = ({ title, sub = "", body = "", actions = "", on = {} }) => {
     formResolve?.(false);    // a form still waiting is answered "no" when the dialog shows something else
     formResolve = null;
-    el("atomDialog").style.height = "";    // only My profile keeps a fixed height
-    el("atomTitle").textContent = title;
-    el("atomSub").textContent = sub;
-    el("atomSub").hidden = !sub;
-    el("atomBody").innerHTML = body + '<div class="error-box" id="atomError" hidden></div>';
-    inputClears(el("atomBody"));
-    el("atomActions").innerHTML = actions;
-    el("atomActions").hidden = !actions;
+    el("pageDialog").style.height = "";    // only My profile keeps a fixed height
+    el("pageTitle").textContent = title;
+    el("pageSub").textContent = sub;
+    el("pageSub").hidden = !sub;
+    el("pageBody").innerHTML = body + '<div class="error-box" id="pageError" hidden></div>';
+    inputClears(el("pageBody"));
+    el("pageActions").innerHTML = actions;
+    el("pageActions").hidden = !actions;
     dialogOn = on;
-    if (!el("atomDialog").open) el("atomDialog").showModal();
+    if (!el("pageDialog").open) el("pageDialog").showModal();
   };
-  const dialogClose = () => { if (el("atomDialog").open) el("atomDialog").close() };
-  const dialogError = text => { const e = el("atomError"); if (e) { e.textContent = text || ""; e.hidden = !text } };
-  const dialogLock = on => { dialogLocked = on; for (const b of el("atomDialog").querySelectorAll("button")) b.disabled = on };
+  const dialogClose = () => { if (el("pageDialog").open) el("pageDialog").close() };
+  const dialogError = text => { const e = el("pageError"); if (e) { e.textContent = text || ""; e.hidden = !text } };
+  const dialogLock = on => { dialogLocked = on; for (const b of el("pageDialog").querySelectorAll("button")) b.disabled = on };
   // form({title, sub, body, ok, tone, submit}): Cancel, then the main action; submit() runs on the action or Enter and its error stays in the dialog;
   // resolves true when done, false on Cancel or close. confirm(title, text, ok, danger) is a form without fields
   const form = ({ title, sub = "", body = "", ok = "OK", tone = "primary", submit = null }) => new Promise(resolve => {
@@ -818,10 +737,10 @@ const Page = (() => {
       try { await submit(); dialogLock(false); done(true) }
       catch (failure) { dialogLock(false); dialogError(failure.message) }
     };
-    dialog({ title, sub, body: `<form class="dlg-form" id="atomForm" novalidate>${body}</form>`, actions: `<button type="button" id="atomCancel">Cancel</button><button type="submit" form="atomForm" class="${tone}" id="atomOk">${esc(ok)}</button>`, on: { atomCancel: () => done(false) } });
+    dialog({ title, sub, body: `<form class="dlg-form" id="pageForm" novalidate>${body}</form>`, actions: `<button type="button" id="pageCancel">Cancel</button><button type="submit" form="pageForm" class="${tone}" id="pageOk">${esc(ok)}</button>`, on: { pageCancel: () => done(false) } });
     formResolve = resolve;
-    el("atomForm").addEventListener("submit", e => { e.preventDefault(); run() });
-    (el("atomForm").querySelector("input:not([disabled]),select,textarea") || el("atomOk")).focus();
+    el("pageForm").addEventListener("submit", e => { e.preventDefault(); run() });
+    (el("pageForm").querySelector("input:not([disabled]),select,textarea") || el("pageOk")).focus();
   });
   const confirm = (title, text, ok = "OK", danger = false) => form({ title, body: `<p class="confirm-text">${esc(text)}</p>`, ok, tone: danger ? "danger" : "primary" });
   // the row list of My profile, Sync and any record view, as in the apps: icon and label left, value right, one line between rows
@@ -864,7 +783,7 @@ const Page = (() => {
     }
     return response;
   };
-  // Atom's answer {status: 1, message}: the message, or an Error with the server's text and .status
+  // Electron's answer {status: 1, message}: the message, or an Error with the server's text and .status
   const api = async (path, options = {}) => {
     const response = await request(path, options);
     const body = await response.json().catch(() => ({}));
@@ -926,9 +845,9 @@ const Page = (() => {
     save({ user });
     showIn();
   };
-  const forgetAll = () => { try { localStorage.removeItem(STORAGE_KEY) } catch {} window.atomSettings?.apply(); cacheClear() };    // the settings go too: back on the defaults
+  const forgetAll = () => { try { localStorage.removeItem(STORAGE_KEY) } catch {} window.pageSettings?.apply(); cacheClear() };    // the settings go too: back on the defaults
   // logout and every forced logout: forget the key and the cache, close dialogs, show the login with a plain sentence
-  // a blocked account (refused by Atom, or its profile deactivated or deleted): the login page, then the "Account deactivated" / "Account deleted" dialog over it until OK
+  // a blocked account (refused by Electron, or its profile deactivated): logged out, then the "Account deactivated" dialog until OK
   const logOut = (message = "") => { sessionId++; forgetAll(); const refused = accountRefused; showOut(refused ? "" : message); if (refused) blockedShow(refused) };
   const blockedShow = text => { el("blockedTitle").textContent = BLOCKED_TITLE[text] || "Account blocked"; el("blockedText").textContent = text; if (!el("blockedDialog").open) el("blockedDialog").showModal(); el("blockedClose").focus() };
   const initials = name => {
@@ -939,7 +858,6 @@ const Page = (() => {
   const showIn = () => {
     el("loginOpenBtn").hidden = true;
     el("accountWrap").hidden = false;
-    loginHide();
     renderAccount();
     PAGE.onIn?.(read().user);
     if (!read().synced_at) syncData().catch(() => {});    // the first sync after a login: the token is new, so only the page's data
@@ -948,55 +866,15 @@ const Page = (() => {
     menuToggle(false);
     for (const d of document.querySelectorAll("dialog[open]")) d.close();
     el("accountWrap").hidden = true;
-    el("loginOpenBtn").hidden = !!PAGE.loginRequired || PAGE.hasLogin === false;
+    el("loginOpenBtn").hidden = !PAGE.hasLogin;
     PAGE.onOut?.(message);
-    if (PAGE.loginRequired || message) loginOpen(message);
+    if (message) loginOpen(message);
   };
 
-  /* -- login page: role (fixed and hidden when the page has one), username, password -- */
-  // while it shows, the rest of the page is inert (no focus, no clicks); dialogs and the toast stay usable above it
-  const loginShown = () => !el("loginPage").hidden;
-  const loginShow = () => { for (const node of document.body.children) node.inert = !(node === el("loginPage") || node.tagName === "DIALOG" || node.tagName === "SCRIPT" || node.id === "toast"); el("loginPage").hidden = false };
-  const loginHide = () => { el("loginPage").hidden = true; for (const node of document.body.children) node.inert = false };
+  /* -- login: the page's own (API: the runner of the login route), with the reason when the page logged the user out -- */
   const loginOpen = (message = "") => {
-    if (PAGE.login) { if (message) toast(message, true); return PAGE.login() }    // a page with its own login (API: the login route's runner)
-    const full = !!PAGE.loginRequired, intro = PAGE.intro || {};
-    el("loginPage").classList.toggle("card-only", !full);
-    el("loginWordmark").hidden = el("loginIntro").hidden = !full;
-    el("loginPageName").textContent = PAGE.title;    // the wordmark: the page's name only
-    el("loginBadge").textContent = "Electron";    // the badge over the heading
-    el("loginHeading").textContent = intro.heading || PAGE.title;
-    el("loginText").textContent = intro.text || "";
-    el("loginFeatures").innerHTML = (intro.features || []).map(([icon, title]) => `<div class="login-feature"><span class="feature-icon"><svg viewBox="0 0 24 24" aria-hidden="true">${icon}</svg></span><strong>${esc(title)}</strong></div>`).join("");
-    el("loginSub").textContent = PAGE.role != null ? `For role ${PAGE.role} accounts` : "For any role";
-    el("loginRoleField").hidden = PAGE.role != null;
-    if (PAGE.role != null) el("loginRole").value = PAGE.role;
-    el("loginClose").hidden = full;
-    el("loginPassword").value = "";
-    el("loginError").textContent = message;
-    el("loginError").hidden = !message;
-    loginShow();    // no field takes the focus: each label stays inside its field until clicked
-  };
-  const loginSubmit = async event => {
-    event.preventDefault();
-    const role = el("loginRole").value.trim(), username = el("loginUsername").value.trim(), password = el("loginPassword").value;
-    const error = !username || !password ? "Enter your username and password." : role && !/^\d+$/.test(role) ? "Role is a number." : "";
-    el("loginError").textContent = error;
-    el("loginError").hidden = !error;
-    if (error) return;
-    el("loginBtn").disabled = true;
-    try {
-      const response = await fetch("/login", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ ...(role ? { role: Number(role) } : {}), username, password }) });
-      const body = await response.json().catch(() => ({}));
-      if (!response.ok || body.status !== 1) throw new Error(typeof body.message === "string" ? body.message : `HTTP ${response.status}`);
-      await signIn(body.message);
-    } catch (failure) {
-      const refused = ACCOUNT_REFUSED[failure.message] || (BLOCKED_TITLE[failure.message] ? failure.message : "");
-      el("loginError").textContent = refused ? "" : failure.message;
-      el("loginError").hidden = !!refused;
-      if (refused) blockedShow(refused);
-    }
-    finally { el("loginBtn").disabled = false }
+    if (message) toast(message, true);
+    PAGE.login();
   };
 
   /* -- account menu: My profile, Sync, Settings, Logout -- */
@@ -1012,7 +890,7 @@ const Page = (() => {
     el("permissionsDialog").showModal();
   };
   const usernameCell = u => u.username ? `<span class="cell"><span>${esc(u.username)}</span><button type="button" class="kv-btn" data-copy="${esc(u.username)}" aria-label="Copy username">${ICON.copy}</button></span>` : "-";
-  const idCell = u => u.id != null ? `<span class="cell"><span>${esc(String(u.id))}</span><button type="button" class="kv-btn" data-copy="${esc(String(u.id))}" data-copy-label="ID" aria-label="Copy ID">${ICON.copy}</button></span>` : "-";    // the users id, the number User management shows: a user tells an admin this one
+  const idCell = u => u.id != null ? `<span class="cell"><span>${esc(String(u.id))}</span><button type="button" class="kv-btn" data-copy="${esc(String(u.id))}" data-copy-label="ID" aria-label="Copy ID">${ICON.copy}</button></span>` : "-";    // the users id: a user tells an admin this one
   // My profile is the whole user, in the users row's order, in four cards: Account (ID, Created: fixed), Login details (Username, Password), Access (Role, Permissions: set by
   // an admin) and Profile (the columns below). Only two things change, each from the pencil in its own card: the password (Update password) and the Profile columns (Edit profile).
   const profileGroup = (title, rows, action = "") => `<div class="kv-section"><div class="kv-group-head"><p class="kv-group">${title}</p>${action}</div>${kv(rows)}</div>`;    // a caption (and its card's pencil) over its own card
@@ -1020,10 +898,9 @@ const Page = (() => {
     + profileGroup("Access", [["Role", roleText(u.role)], ["Permissions", permissionsCell(u)]])
     + '</div><div class="pf-pane" id="pfLogin">'    // the Login tab
     + profileGroup("Login details", [["Username", usernameCell(u)], ["Password", `<span class="cell"><span>••••••••</span><button type="button" class="kv-btn" id="passwordEdit" aria-label="Change password" data-tip="Change password">${ICON.pencil}</button></span>`]]);
-  // Profile: the users columns a user changes: [card, [[column, label, max length]]]. The card has its own pencil; Save sends only what changed (PUT /my/profile-update, which answers the row as it is now).
-  const PROFILE = [
-    ["Profile", [["name", "Name", 120], ["email", "Email", 254], ["mobile", "Mobile", 20]]],
-  ];
+  // Profile: the users columns a user changes, as the server lists them (the fields of PUT /my/profile-update, from PAGE.profileColumns): [card, [[column, label, max length]]]. The card has its own pencil; Save sends only what changed, and the route answers the row as it is now.
+  const PROFILE_LENGTH_MAX = 200;
+  const profileCards = () => [["Profile", (PAGE.profileColumns?.() || []).map(key => [key, key[0].toUpperCase() + key.slice(1).replace(/_/g, " "), PROFILE_LENGTH_MAX])]];
   const PROFILE_CHECK = { email: [/^[^\s@]+@[^\s@]+\.[^\s@]+$/, "Email must look like name@example.com"], mobile: [/^\+?[0-9][0-9 -]{5,19}$/, "Mobile must be 6-20 digits (spaces, dashes and a leading + allowed)"] };
   const profileValue = (key, kind, u) => dash(u[key]);
   const createdCell = iso => { if (!iso) return "-"; const days = Math.floor((new Date().setHours(0, 0, 0, 0) - new Date(iso).setHours(0, 0, 0, 0)) / 864e5); return `<span title="${esc(new Date(iso).toLocaleString())}">${days <= 0 ? "Today" : days === 1 ? "Yesterday" : `${days} days ago`}</span>` };
@@ -1031,11 +908,11 @@ const Page = (() => {
   // The dialog keeps the Account tab's height on all, so switching never resizes it; a long Profile scrolls inside.
   const profileOpen = (tab = "account") => {
     const u = read().user || {}, on = { passwordEdit: passwordOpen, pfTabAccount: () => profileTab("account"), pfTabLogin: () => profileTab("login"), pfTabProfile: () => profileTab("profile") };
-    const cards = PROFILE.map(([card, fields], i) => { on[`profileEdit${i}`] = () => profileEditOpen(i); return profileGroup(card, fields.map(([key, label, kind]) => [label, profileValue(key, kind, u)]), `<button type="button" class="kv-btn" id="profileEdit${i}" aria-label="Edit ${card.toLowerCase()}" data-tip="Edit ${card.toLowerCase()}">${ICON.pencil}</button>`) }).join("");
+    const cards = profileCards().map(([card, fields], i) => { on[`profileEdit${i}`] = () => profileEditOpen(i); return profileGroup(card, fields.map(([key, label, kind]) => [label, profileValue(key, kind, u)]), `<button type="button" class="kv-btn" id="profileEdit${i}" aria-label="Edit ${card.toLowerCase()}" data-tip="Edit ${card.toLowerCase()}">${ICON.pencil}</button>`) }).join("");
     dialog({ title: "My profile",
       body: `<div class="pf-tabs" role="tablist"><button type="button" role="tab" id="pfTabAccount">Account</button><button type="button" role="tab" id="pfTabLogin">Login</button><button type="button" role="tab" id="pfTabProfile">Profile</button></div><div class="pf-pane" id="pfAccount">${profileHead(u)}</div><div class="pf-pane" id="pfProfile">${cards}</div>`,
       on });
-    profileTab("account"); el("atomDialog").style.height = `${el("atomDialog").offsetHeight}px`;    // the Account tab's height, for all
+    profileTab("account"); el("pageDialog").style.height = `${el("pageDialog").offsetHeight}px`;    // the Account tab's height, for all
     profileTab(tab);
   };
   const profileTab = tab => {
@@ -1046,7 +923,7 @@ const Page = (() => {
   // one card's fields in their own dialog, each value an input (the label stays on the left); Cancel and Save return to the Profile tab
   const profileField = (key, label, kind, value) => `<input class="kv-input" id="pf-${key}" aria-label="${label}" maxlength="${kind}" value="${esc(value ?? "")}"${key === "email" ? ' type="email"' : key === "mobile" ? ' type="tel"' : ""}>`;
   const profileEditOpen = i => {
-    const u = read().user || {}, [card, fields] = PROFILE[i];
+    const u = read().user || {}, [card, fields] = profileCards()[i];
     dialog({ title: `Edit ${card.toLowerCase()}`,
       body: kv(fields.map(([key, label, kind]) => [label, profileField(key, label, kind, u[key])])),
       actions: '<button type="button" id="profileCancel">Cancel</button><button type="button" class="primary" id="profileSave">Save</button>',
@@ -1055,7 +932,7 @@ const Page = (() => {
   };
   const profileSaveRun = async i => {
     const u = read().user || {}, changes = {};
-    for (const [key] of PROFILE[i][1]) { const raw = el(`pf-${key}`).value.trim(), value = raw === "" ? null : raw; if (value !== (u[key] ?? null)) changes[key] = value }
+    for (const [key] of profileCards()[i][1]) { const raw = el(`pf-${key}`).value.trim(), value = raw === "" ? null : raw; if (value !== (u[key] ?? null)) changes[key] = value }
     const failed = Object.entries(changes).find(([key, value]) => value && PROFILE_CHECK[key] && !PROFILE_CHECK[key][0].test(value));
     if (failed) return dialogError(PROFILE_CHECK[failed[0]][1]);
     if (!Object.keys(changes).length) { profileOpen("profile"); return toast("No changes") }
@@ -1063,20 +940,20 @@ const Page = (() => {
     try { save({ user: await api("/my/profile-update", { method: "PUT", body: JSON.stringify(changes) }) }); showIn(); profileOpen("profile"); toast("Profile updated") }
     catch (failure) { dialogError(failure.message); if (el("profileSave")) el("profileSave").disabled = false }
   };
-  // Update password: the current password, then the new one twice, 8-200 characters (PUT /my/password-update, which answers a new token pair: every older refresh token stops working)
+  // Update password: the new one twice, 8-200 characters (PUT /my/password-update, which answers a new token pair: every older refresh token stops working)
   const passwordOpen = () => {
     dialog({ title: "Update password",
-      body: '<div class="field"><label for="pwCurrent">Current password</label><span class="pw-wrap"><input id="pwCurrent" type="password" autocomplete="current-password" maxlength="200"><button type="button" class="pw-eye" id="pwCurrentEye" aria-label="Show password" data-tip="Show password"></button></span></div><div class="field"><label for="pwNew">New password</label><span class="pw-wrap"><input id="pwNew" type="password" autocomplete="new-password" maxlength="200"><button type="button" class="pw-eye" id="pwNewEye" aria-label="Show password" data-tip="Show password"></button></span></div><div class="field"><label for="pwConfirm">Confirm new password</label><span class="pw-wrap"><input id="pwConfirm" type="password" autocomplete="new-password" maxlength="200"><button type="button" class="pw-eye" id="pwConfirmEye" aria-label="Show password" data-tip="Show password"></button></span></div><p class="field-help">8–200 characters.</p>',
+      body: '<div class="field"><label for="pwNew">New password</label><span class="pw-wrap"><input id="pwNew" type="password" autocomplete="new-password" maxlength="200"><button type="button" class="pw-eye" id="pwNewEye" aria-label="Show password" data-tip="Show password"></button></span></div><div class="field"><label for="pwConfirm">Confirm new password</label><span class="pw-wrap"><input id="pwConfirm" type="password" autocomplete="new-password" maxlength="200"><button type="button" class="pw-eye" id="pwConfirmEye" aria-label="Show password" data-tip="Show password"></button></span></div><p class="field-help">8–200 characters.</p>',
       actions: '<button type="button" id="pwCancel">Cancel</button><button type="button" class="primary" id="pwSave">Update password</button>',
       on: { pwCancel: () => profileOpen("login"), pwSave: passwordSave } });
-    eyeToggle(el("pwCurrent"), el("pwCurrentEye")); eyeToggle(el("pwNew"), el("pwNewEye")); eyeToggle(el("pwConfirm"), el("pwConfirmEye"));
-    el("pwCurrent").focus();
+    eyeToggle(el("pwNew"), el("pwNewEye")); eyeToggle(el("pwConfirm"), el("pwConfirmEye"));
+    el("pwNew").focus();
   };
   const passwordSave = async () => {
-    const current = el("pwCurrent").value, value = el("pwNew").value, error = !current ? "Enter your current password" : value.length < 8 || value.length > 200 ? "Use 8–200 characters" : value !== el("pwConfirm").value ? "Passwords don't match" : "";
+    const value = el("pwNew").value, error = value.length < 8 || value.length > 200 ? "Use 8–200 characters" : value !== el("pwConfirm").value ? "Passwords don't match" : "";
     if (error) return dialogError(error);
     el("pwSave").disabled = true;
-    try { const token = await api("/my/password-update", { method: "PUT", body: JSON.stringify({ password_current: current, password: value }) }); if (loginValid(token)) save({ token }); profileOpen("login"); toast("Password updated") }
+    try { const token = await api("/my/password-update", { method: "PUT", body: JSON.stringify({ password: value }) }); if (loginValid(token)) save({ token }); profileOpen("login"); toast("Password updated") }
     catch (failure) { dialogError(failure.message); if (el("pwSave")) el("pwSave").disabled = false }
   };
   const logoutOpen = () => dialog({ title: "Logout?", body: '<p class="confirm-text">Are you sure you want to logout?</p>', actions: '<button type="button" id="logoutCancel">Cancel</button><button type="button" class="primary" id="logoutConfirm">Logout</button>', on: { logoutCancel: dialogClose, logoutConfirm: () => logOut("") } });
@@ -1087,15 +964,15 @@ const Page = (() => {
     { key: "theme", label: "Theme", options: [["dark", "Dark", '<path d="M21 12.8A9 9 0 1 1 11.2 3a7 7 0 0 0 9.8 9.8z"/>'], ["light", "Light", '<circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.9 4.9l1.4 1.4M17.7 17.7l1.4 1.4M2 12h2M20 12h2M4.9 19.1l1.4-1.4M17.7 6.3l1.4-1.4"/>'], ["system", "System", '<rect x="3" y="4" width="18" height="12" rx="2"/><path d="M8 20h8M12 16v4"/>']] },
     { key: "density", label: "Density", options: [["comfortable", "Comfortable", '<path d="M4 6h16M4 12h16M4 18h16"/>'], ["compact", "Compact", '<path d="M4 5h16M4 9h16M4 13h16M4 17h16"/>']] },
   ];
-  const settingValue = setting => window.atomSettings.get(setting.key, setting.options.map(([option]) => option));
-  const settingsDraw = () => { for (const b of el("atomDialog").querySelectorAll("[data-option]")) b.setAttribute("aria-checked", String(settingValue(SETTINGS[b.dataset.setting]) === b.dataset.option)) };
-  const settingChoose = (setting, option) => { window.atomSettings.set(setting.key, option); settingsDraw() };
+  const settingValue = setting => window.pageSettings.get(setting.key, setting.options.map(([option]) => option));
+  const settingsDraw = () => { for (const b of el("pageDialog").querySelectorAll("[data-option]")) b.setAttribute("aria-checked", String(settingValue(SETTINGS[b.dataset.setting]) === b.dataset.option)) };
+  const settingChoose = (setting, option) => { window.pageSettings.set(setting.key, option); settingsDraw() };
   const settingsOpen = () => {
     dialog({ title: "Settings",
       body: SETTINGS.map((setting, index) => `<div class="setting-row"><div><strong id="setting-${setting.key}">${setting.label}</strong></div><div class="choices" role="radiogroup" aria-labelledby="setting-${setting.key}">${setting.options.map(([option, label, icon]) => `<button type="button" role="radio" data-setting="${index}" data-option="${option}"><svg viewBox="0 0 24 24" aria-hidden="true">${icon}</svg>${label}</button>`).join("")}</div></div>`).join(""),
     });
     settingsDraw();
-    el("atomDialog").querySelector('[aria-checked="true"]')?.focus();
+    el("pageDialog").querySelector('[aria-checked="true"]')?.focus();
   };
 
   /* -- Sync dialog: what this page keeps and when it last downloaded; Sync now runs the whole sync -- */
@@ -1117,7 +994,7 @@ const Page = (() => {
     let ok = false;
     try { ok = await syncRun(step) } catch { ok = false }
     dialogLock(false);
-    if (!el("atomDialog").open || el("atomTitle").textContent !== "Sync") return;
+    if (!el("pageDialog").open || el("pageTitle").textContent !== "Sync") return;
     await syncOpen();
     el("syncStatus").textContent = ok ? "Everything is up to date." : "Sync failed. Please try again.";
     el("syncStatus").classList.toggle("error", !ok);
@@ -1134,30 +1011,26 @@ const Page = (() => {
     el("settingsBtn").addEventListener("click", () => { menuToggle(false); settingsOpen() });
     el("syncBtn").addEventListener("click", () => { menuToggle(false); syncOpen() });
     el("loginOpenBtn").addEventListener("click", () => loginOpen());
-    el("loginClose").addEventListener("click", loginHide);
-    el("loginForm").addEventListener("submit", loginSubmit);
-    document.addEventListener("keydown", e => { if (e.key === "Escape" && loginShown() && !PAGE.loginRequired && !document.querySelector("dialog[open]")) loginHide() });    // only the card (API) closes; a page that needs a login keeps it
     el("blockedClose").innerHTML = ICON.x;
     el("blockedClose").addEventListener("click", () => el("blockedDialog").close());
     el("blockedDialog").addEventListener("cancel", e => e.preventDefault());    // only the × closes it
-    eyeToggle(el("loginPassword"), el("loginEye"));
-    el("atomClose").innerHTML = el("loginClose").innerHTML = ICON.x;
-    el("atomClose").addEventListener("click", dialogClose);
+    el("pageClose").innerHTML = ICON.x;
+    el("pageClose").addEventListener("click", dialogClose);
     el("permissionsClose").innerHTML = ICON.x;
     el("permissionsClose").addEventListener("click", () => el("permissionsDialog").close());
     document.addEventListener("click", event => { const button = event.target.closest(".permissions-open"); if (button) permissionsOpen(button) });
-    el("atomDialog").addEventListener("cancel", e => { if (dialogLocked) e.preventDefault() });
+    el("pageDialog").addEventListener("cancel", e => { if (dialogLocked) e.preventDefault() });
     // a setting's choice moves with the arrow keys, as in any radio group
-    el("atomDialog").addEventListener("keydown", e => {
+    el("pageDialog").addEventListener("keydown", e => {
       const step = { ArrowRight: 1, ArrowDown: 1, ArrowLeft: -1, ArrowUp: -1 }[e.key], button = e.target.closest?.("[data-option]");
       if (!step || !button) return;
       e.preventDefault();
       const setting = SETTINGS[button.dataset.setting], options = setting.options.map(([option]) => option), next = options[(options.indexOf(settingValue(setting)) + step + options.length) % options.length];
       settingChoose(setting, next);
-      el("atomDialog").querySelector(`[data-setting="${button.dataset.setting}"][data-option="${next}"]`).focus();
+      el("pageDialog").querySelector(`[data-setting="${button.dataset.setting}"][data-option="${next}"]`).focus();
     });    // Escape does nothing while Sync runs
-    el("atomDialog").addEventListener("close", () => { formResolve?.(false); formResolve = null; dialogOn = {} });
-    el("atomDialog").addEventListener("click", e => {
+    el("pageDialog").addEventListener("close", () => { formResolve?.(false); formResolve = null; dialogOn = {} });
+    el("pageDialog").addEventListener("click", e => {
       const choice = e.target.closest("[data-option]");
       if (choice) return settingChoose(SETTINGS[choice.dataset.setting], choice.dataset.option);
       const copy = e.target.closest("[data-copy]");
@@ -1176,7 +1049,7 @@ const Page = (() => {
 
   return { start, esc, dash, toast, dialog, dialogClose, dialogError, dialogLock, form, confirm, kv, eyeToggle, api, request, read, save, user: () => read().user || null, loggedIn, signIn, logOut, loginOpen, loginValid, tokenRefresh, tokenFresh, syncData, cacheGet, cacheSet, syncOpen, initials, agoText, EXPIRED };
 })();
-/* ==== end atom page: account ==== */
+/* ==== end page: account ==== */
 
 let COMMANDS = [];
 let SPEC = null;
@@ -1207,7 +1080,6 @@ const ICON = {
   downloadCsv: s => SVG(s, '<rect x="4" y="12" width="16" height="8" rx="1"/><line x1="4" y1="16" x2="20" y2="16"/><line x1="12" y1="12" x2="12" y2="20"/><polyline points="8 4 12 8 16 4"/><line x1="12" y1="8" x2="12" y2="1"/>'),
   downloadJson: s => SVG(s, '<polyline points="17 12 21 16 17 20"/><polyline points="7 20 3 16 7 12"/><polyline points="8 4 12 8 16 4"/><line x1="12" y1="8" x2="12" y2="1"/>', "#4299e1"),
   close: s => SVG(s, '<line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/>'),
-  info: s => SVG(s, '<circle cx="12" cy="12" r="10"/><line x1="12" y1="16" x2="12" y2="12"/><line x1="12" y1="8" x2="12.01" y2="8"/>'),
   copyCurl: s => SVG(s, '<rect x="9" y="9" width="11" height="11" rx="2" ry="2" stroke="var(--accent)"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/><polyline points="11 16 14 13 11 10" stroke="var(--accent)"/><line x1="16" y1="17" x2="19" y2="17" stroke="var(--accent)"/>'),
   edit: s => SVG(s, '<path d="M11 4H4a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2v-7"/><path d="M18.5 2.5a2.121 2.121 0 0 1 3 3L12 15l-4 1 1-4 9.5-9.5z"/>'),
   upload: s => SVG(s, '<path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="17 8 12 3 7 8"/><line x1="12" y1="3" x2="12" y2="15"/>')
@@ -1317,7 +1189,7 @@ const isTyped = x => x.filled !== undefined && (x.filled === null || x.v !== x.f
 const userName = user => user ? String(user.username || user.email || user.mobile || `User ${user.id ?? ""}`).trim() : "";
 
 /* ==== OpenAPI spec to commands ==== */
-// OpenAPI spec to commands: {p path, m method, h/q/u/f/j rows {k,v,t,e enum,r pattern,d description,req}, flags}
+// OpenAPI spec to commands: {p path, m method, h/q/u/f/j rows {k,v,t,e enum,req}, flags}
 const resolveSchema = s => {
   if (!s) return s;
   if (s.$ref) {
@@ -1351,7 +1223,7 @@ const getBodyRows = (bodyContent, mediaType, rowType) => {
   return Object.entries(schema.properties || {}).map(([key, propSchema]) => {
     const s = resolveSchema(propSchema) || {};
     const def = s.default;
-    return { k: key, v: def == null ? "" : typeof def === "object" ? JSON.stringify(def) : String(def), t: rowType(s), e: getSchemaEnum(s), r: s.pattern || null, d: s.description || null, req: required.includes(key) };
+    return { k: key, v: def == null ? "" : typeof def === "object" ? JSON.stringify(def) : String(def), t: rowType(s), e: getSchemaEnum(s), req: required.includes(key) };
   });
 };
 // what api.json checks for a route (Electron adds the entry's keys to /openapi.json as x-id, x-active, x-rate-limit; x-auth-required, x-roles-allowed, x-permission and x-cache come with their features):
@@ -1371,7 +1243,7 @@ const createCommandFromOperation = (path, method, op) => {
   const command = { p: path, m: method.toUpperCase(), h: [], q: [], f: [], u: [], j: [], ...routeAccess(op) };
   (op.parameters || []).forEach(param => {
     const schema = resolveSchema(param.schema) || {};
-    const item = { k: param.name, v: schema.default != null ? String(schema.default) : "", e: getSchemaEnum(schema) || param.enum || null, r: schema.pattern || null, d: param.description || schema.description || null, req: !!param.required };
+    const item = { k: param.name, v: schema.default != null ? String(schema.default) : "", e: getSchemaEnum(schema) || param.enum || null, req: !!param.required };
     ({ header: command.h, query: command.q, path: command.u })[param.in]?.push(item);
   });
   const bodyContent = op.requestBody?.content;
@@ -1381,7 +1253,7 @@ const createCommandFromOperation = (path, method, op) => {
   command._hf = command.f.length > 0 || !!bodyContent?.["multipart/form-data"];
   const security = op.security !== undefined ? op.security : SPEC.security || [];
   command._needsAuth = security.length > 0;
-  if (command._needsAuth && !command.h.some(x => x.k.toLowerCase() === "authorization")) command.h.push({ k: "Authorization", v: "", req: true, d: "Bearer token" });
+  if (command._needsAuth && !command.h.some(x => x.k.toLowerCase() === "authorization")) command.h.push({ k: "Authorization", v: "", req: true });
   return command;
 };
 
@@ -1678,12 +1550,6 @@ const openApiCurlModal = command => {
   box.querySelectorAll("[data-curl-dl]").forEach(btn => { btn.onclick = () => downloadCurlCommand(command, { placeholders: btn.dataset.curlDl === "placeholderCurl" }) });
   showModal("apiDetailModal");
 };
-const showInfoModal = (k, pattern, desc) => {
-  UI("paramInfoTitle").innerHTML = `Parameter <span class="param-key">${esc(k)}</span>`;
-  const card = (title, html) => `<div class="modal-card"><div class="modal-card-header"><h4>${title}</h4></div><div class="modal-card-body">${html}</div></div>`;
-  UI("paramInfoBody").innerHTML = `<div class="param-info">${pattern ? card("Regex Pattern", `<div class="param-regex">${esc(pattern)}</div>`) : ""}${desc ? card("Description", `<div class="param-desc">${esc(desc)}</div>`) : ""}${!pattern && !desc ? '<div class="param-empty">No data</div>' : ""}</div>`;
-  showModal("paramInfoModal");
-};
 
 /* ==== API catalog: search, path tags and the table ==== */
 const getNamespacePrefix = path => {
@@ -1815,13 +1681,12 @@ const valHtml = (ct, v, t, e) => {
   if (ct.id === "formList") return wrapper + `<select class="form-type-selector json-type-selector" aria-label="Field type"><option value="string"${t !== "file" ? " selected" : ""}>Text</option><option value="file"${t === "file" ? " selected" : ""}>File</option></select>`;
   return wrapper;
 };
-// a runner row, from a command row {k key, v value, t type, e enum, r pattern, d description, req}; fixed: the key comes from the spec; filled: the token the page put in an Authorization row
-const mkRow = (ct, { k = "", v = "", t = "string", e = null, r: pattern = null, d: desc = null, req = false, fixed = false, filled = null } = {}) => {
+// a runner row, from a command row {k key, v value, t type, e enum, req}; fixed: the key comes from the spec; filled: the token the page put in an Authorization row
+const mkRow = (ct, { k = "", v = "", t = "string", e = null, req = false, fixed = false, filled = null } = {}) => {
   const row = d.createElement("div");
   row.className = "input-row";
-  const info = (pattern || desc) ? `<button type="button" class="info-icon-btn" data-key="${esc(k)}" data-regex="${esc(pattern || "")}" data-desc="${esc(desc || "")}" ${tipAttrs("Parameter details")}>${ICON.info(13)}</button>` : "";
   const key = req
-    ? `<div class="row-key-fixed"><span class="req-star">*</span>${esc(k)}${info}</div><input type="hidden" class="row-key" value="${esc(k)}">`
+    ? `<div class="row-key-fixed"><span class="req-star">*</span>${esc(k)}</div><input type="hidden" class="row-key" value="${esc(k)}">`
     : `<div class="row-key-box"><input type="text" class="row-key" value="${esc(k)}"${fixed ? ' readonly tabindex="-1"' : ""} aria-label="Name">${info ? `<div class="row-info">${info}</div>` : ""}</div>`;
   row.innerHTML = `${key}${valHtml(ct, v, t, e)}<button type="button" class="remove-btn" ${tipAttrs(req ? "Required parameter" : "Delete row")}${req ? " disabled" : ""}>${ICON.trash(16)}</button>`;
   const value = row.querySelector(".row-val");
@@ -2176,7 +2041,7 @@ const setupEventListeners = () => {
     modal.addEventListener("click", e => { if (e.target === modal && downOnModal) hideModal(modal.id) });
   });
   UI("apiRunnerModal").addEventListener("close", () => cancelCurrentRequest("closed"));
-  const closeButtons = { runnerCloseBtn: "apiRunnerModal", apiDetailCloseBtn: "apiDetailModal", paramInfoCloseBtn: "paramInfoModal", pasteCurlCloseBtn: "pasteCurlModal" };
+  const closeButtons = { runnerCloseBtn: "apiRunnerModal", apiDetailCloseBtn: "apiDetailModal", pasteCurlCloseBtn: "pasteCurlModal" };
   Object.entries(closeButtons).forEach(([btnId, modalId]) => UI(btnId).addEventListener("click", () => hideModal(modalId)));
   // paste cURL
   const curlInput = UI("pasteCurlInput");
@@ -2212,10 +2077,6 @@ const setupEventListeners = () => {
     UI(cont).addEventListener("change", syncParams);
     UI(cont).addEventListener("click", e => { if (e.target.closest(".remove-btn")) setTimeout(syncParams, 0) });
   });
-  UI("paramInfoCopyBtn").addEventListener("click", () => {
-    const txt = UI("paramInfoBody").innerText;
-    if (txt) copyWithFeedback(UI("paramInfoCopyBtn"), txt, 20, "Details copied");
-  });
   // response card
   UI("responseCopy").addEventListener("click", () => {
     const { data } = ResponseView.state;
@@ -2237,8 +2098,6 @@ const setupEventListeners = () => {
     const t = e.target;
     const view = t.closest(".view-btn");
     if (view) return ResponseView.switchTo(view.dataset.view);
-    const info = t.closest(".info-icon-btn");
-    if (info) { e.stopPropagation(); return showInfoModal(info.dataset.key, info.dataset.regex, info.dataset.desc) }
     if (t.closest(".endpoint-curl-btn")) return openApiCurlModal(curr);
     const copyEndpoint = t.closest(".copy-endpoint-btn");
     if (copyEndpoint) return copyWithFeedback(copyEndpoint, copyEndpoint.dataset.copy, 14, "Path copied");
@@ -2324,7 +2183,7 @@ const specApply = spec => {
   SPEC = spec;
   COMMANDS = Object.entries(spec.paths).flatMap(([path, methods]) => Object.entries(methods).map(([method, op]) => createCommandFromOperation(path, method, op)));
   // the Electron version, small after the page title, and the Log in button only when the server has a login
-  if (spec.info?.version) d.querySelectorAll(".atom-ver").forEach(e => { e.textContent = "v" + spec.info.version });
+  if (spec.info?.version) d.querySelectorAll(".page-ver").forEach(e => { e.textContent = "v" + spec.info.version });
   PAGE.hasLogin = loginIndex() !== -1;
   if (!specShown) catalogTab = Page.read().tab;
   if (!catalogTabs().includes(catalogTab)) catalogTab = TAB_ALL;    // a remembered group the list no longer has
