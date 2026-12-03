@@ -14,7 +14,7 @@ use axum::response::{IntoResponse, Response};
 use futures_util::FutureExt;
 use serde::{Deserialize, Serialize};
 
-use crate::constant::{PROXY_ADDRESS_HEADER, RATE_LIMIT_CLEANUP_SEC};
+use crate::constant::{PROXY_ADDRESS_HEADER, RATE_LIMIT_CLEANUP_SEC, REQUEST_BODY_BYTES_MAX};
 use crate::load::written;
 use crate::log;
 use crate::response::{method_not_allowed, route_not_found, Failure, FailureMessage};
@@ -89,6 +89,8 @@ pub async fn check(State(app): State<App>, ConnectInfo(address): ConnectInfo<Soc
     // 2 to 4. the checks and the route
     let mut user_id = None;
     let response = answer(&app, entry, address, request, next, &mut user_id).await;
+    // a body over the limit is refused before the route reads it: answered in Electron's shape
+    let response = if response.status() == StatusCode::PAYLOAD_TOO_LARGE { Failure::new(StatusCode::PAYLOAD_TOO_LARGE, format!("the body is larger than {REQUEST_BODY_BYTES_MAX} bytes")).into_response() } else { response };
 
     // 5. the log: never on a read replica, where nothing can be written
     if entry.is_log && !app.config.config_is_read_only {

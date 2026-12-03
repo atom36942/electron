@@ -833,10 +833,26 @@ fn an_admin_changes_another_users_profile_and_password() {
     assert_eq!((code, &row["message"]["parent_id"], &row["message"]["username"]), (200, &json!(1), &json!(format!("{username}_renamed"))), "{row}");
     call(PORT, "PUT", "/admin/user-update", Some(&admin), json!({"id": id, "parent_id": null, "username": username}));
     // what a user may do is its own action: the role, the permissions, or both
-    let (code, row) = call(PORT, "PUT", "/admin/access-update", Some(&admin), json!({"id": id, "role": 3, "permissions": [9, 10]}));
-    assert_eq!((code, &row["message"]["role"], &row["message"]["permissions"]), (200, &json!(3), &json!([9, 10])), "{row}");
+    let (code, row) = call(PORT, "PUT", "/admin/access-update", Some(&admin), json!({"id": id, "role": 3, "permissions": [15, 16]}));
+    assert_eq!((code, &row["message"]["role"], &row["message"]["permissions"]), (200, &json!(3), &json!([15, 16])), "{row}");
     let (_, row) = call(PORT, "PUT", "/admin/access-update", Some(&admin), json!({"id": id, "role": 2}));
-    assert_eq!((&row["message"]["role"], &row["message"]["permissions"]), (&json!(2), &json!([9, 10])));
+    assert_eq!((&row["message"]["role"], &row["message"]["permissions"]), (&json!(2), &json!([15, 16])));
+    // a permission is the id of a route that asks for one, a whole number, once; no list is not null
+    for (permissions, message) in [
+        (json!(["15"]), "'permissions' must hold whole numbers, not \"15\""),
+        (json!([15.5]), "'permissions' must hold whole numbers, not 15.5"),
+        (json!([null]), "'permissions' must hold whole numbers, not null"),
+        (json!([999]), "'permissions' has an unknown id: 999 (no route with is_permission true has it)"),
+        (json!([9]), "'permissions' has an unknown id: 9 (no route with is_permission true has it)"),
+        (json!([15, 15]), "'permissions' has 15 more than once"),
+        (json!(""), "'permissions' must be a list"),
+        (json!(null), "'permissions' cannot be null"),
+    ] {
+        assert_eq!(refused(PORT, "PUT", "/admin/access-update", Some(&admin), json!({"id": id, "permissions": permissions})), (400, message.to_string()));
+    }
+    let (_, row) = call(PORT, "PUT", "/admin/access-update", Some(&admin), json!({"id": id, "permissions": []}));
+    assert_eq!(row["message"]["permissions"], json!([]));
+    call(PORT, "PUT", "/admin/access-update", Some(&admin), json!({"id": id, "permissions": [15, 16]}));
     assert_eq!(refused(PORT, "PUT", "/admin/user-update", Some(&admin), json!({"id": id, "role": 3})), (400, "'role' is not accepted".to_string()));
     assert_eq!(refused(PORT, "PUT", "/admin/access-update", Some(&admin), json!({"id": id})), (400, "send at least one column to change".to_string()));
     assert_eq!(refused(PORT, "PUT", "/admin/access-update", Some(&admin), json!({"id": id, "name": "x"})), (400, "'name' is not accepted".to_string()));
@@ -856,8 +872,17 @@ fn an_admin_changes_another_users_profile_and_password() {
     assert_eq!(refused(PORT, "PUT", "/admin/user-update", Some(&admin), json!({"id": id, "created_at": "2026-01-01", "password": "x", "nothing": 1})), (400, "'created_at' is not accepted; 'password' is not accepted; 'nothing' is not accepted".to_string()));
     assert_eq!(refused(PORT, "PUT", "/admin/access-update", Some(&admin), json!({"id": id, "role": "three"})), (400, "'role' must be a whole number".to_string()));
     assert_eq!(refused(PORT, "PUT", "/admin/access-update", Some(&admin), json!({"id": id, "role": null})), (400, "'role' cannot be null".to_string()));
-    assert_eq!(refused(PORT, "PUT", "/admin/access-update", Some(&admin), json!({"id": id, "role": 0})), (400, "check failed: users_role_min".to_string()));
-    assert_eq!(refused(PORT, "PUT", "/admin/access-update", Some(&admin), json!({"id": id, "permissions": ["x"]})).0, 400);
+    for role in [0, -1, 99999] {
+        assert_eq!(refused(PORT, "PUT", "/admin/access-update", Some(&admin), json!({"id": id, "role": role})), (400, "'role' must be from 1 to 32767".to_string()));
+        assert_eq!(refused(PORT, "POST", "/admin/user-create", Some(&admin), json!({"username": format!("{username}_never"), "password": "password-1", "role": role})), (400, "'role' must be from 1 to 32767".to_string()));
+    }
+    // on every route: a text is never empty or only spaces, nothing holds \u0000, and a body over the limit is refused in the same shape
+    assert_eq!(refused(PORT, "PUT", "/admin/user-update", Some(&admin), json!({"id": id, "name": "  "})), (400, "'name' cannot be empty or only spaces".to_string()));
+    assert_eq!(refused(PORT, "PUT", "/my/user-update", Some(&user), json!({"name": ""})), (400, "'name' cannot be empty or only spaces".to_string()));
+    assert_eq!(refused(PORT, "PUT", "/admin/password-update", Some(&admin), json!({"id": id, "password": "         "})), (400, "'password' cannot be empty or only spaces".to_string()));
+    assert_eq!(refused(PORT, "PUT", "/admin/deactivate", Some(&admin), json!({"id": id, "reason": " "})), (400, "'reason' cannot be empty or only spaces".to_string()));
+    assert_eq!(refused(PORT, "POST", "/login", None, json!({"username": "ad\u{0}min", "password": "password-1", "role": 1})), (400, "the body has a character that cannot be stored (\\u0000)".to_string()));
+    assert_eq!(call(PORT, "PUT", "/admin/user-update", Some(&admin), json!({"id": id, "name": null})).0, 200);
     // role 1 is the root user's: no route gives it to anyone
     assert_eq!(refused(PORT, "PUT", "/admin/access-update", Some(&admin), json!({"id": id, "role": 1})), (403, "role 1 is the root user's and cannot be given".to_string()));
     // the root user keeps its login name, role and state

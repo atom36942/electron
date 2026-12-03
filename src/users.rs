@@ -119,6 +119,15 @@ async fn kept(client: &deadpool_postgres::Object, sql: &str) -> Result<tokio_pos
     client.prepare_cached(sql).await.map_err(refused)
 }
 
+// A role an admin gives: a number the column holds, and never the root user's.
+fn role_given(role: i64) -> Result<i16, Failure> {
+    match i16::try_from(role) {
+        Ok(ROOT_USER_ROLE) => Err(Failure::new(StatusCode::FORBIDDEN, format!("role {ROOT_USER_ROLE} is the root user's and cannot be given"))),
+        Ok(role) if role >= 1 => Ok(role),
+        _ => Err(Failure::new(StatusCode::BAD_REQUEST, format!("'role' must be from 1 to {}", i16::MAX))),
+    }
+}
+
 fn password_check(password: &str) -> Result<(), Failure> {
     let length = password.chars().count();
     if (PASSWORD_LENGTH_MIN..=PASSWORD_LENGTH_MAX).contains(&length) { Ok(()) } else { Err(Failure::new(StatusCode::BAD_REQUEST, format!("password must be {PASSWORD_LENGTH_MIN} to {PASSWORD_LENGTH_MAX} characters"))) }
@@ -142,9 +151,7 @@ pub async fn signup(app: &AppState, username: &str, password: &str, role: i64) -
 // `POST /admin/user-create`: a user of any role but the root user's, made by an admin. Only what
 // a login needs is given here; the rest of the row is changed by its own routes.
 pub async fn create(app: &AppState, admin: i64, username: &str, password: &str, role: i64) -> Result<Vec<u8>, Failure> {
-    let Some(role) = i16::try_from(role).ok().filter(|role| *role != ROOT_USER_ROLE) else {
-        return Err(Failure::new(StatusCode::FORBIDDEN, format!("role {ROOT_USER_ROLE} is the root user's and cannot be given")));
-    };
+    let role = role_given(role)?;
     password_check(password)?;
     let client = client(&app.pool).await?;
     let statement = format!("INSERT INTO users AS u (username, password, role, password_changed_at, created_by_id) VALUES ($1, $2, $3, now(), $4) RETURNING {PROFILE}");
@@ -273,8 +280,8 @@ pub async fn update(app: &AppState, id: i64, changer: Changer, given: &serde_jso
     if let Some(column) = given.keys().find(|column| id == ROOT_USER_ID && !USERS_PROFILE_COLUMN.contains(&column.as_str())) {
         return Err(Failure::new(StatusCode::FORBIDDEN, format!("the root user's '{column}' cannot be changed")));
     }
-    if given.get("role").and_then(serde_json::Value::as_i64) == Some(i64::from(ROOT_USER_ROLE)) {
-        return Err(Failure::new(StatusCode::FORBIDDEN, format!("role {ROOT_USER_ROLE} is the root user's and cannot be given")));
+    if let Some(role) = given.get("role").and_then(serde_json::Value::as_i64) {
+        role_given(role)?;
     }
     let sets: Vec<String> = given.keys().map(|column| format!("\"{column}\" = r.\"{column}\"")).collect();
     let statement = format!("UPDATE users u SET {}, updated_by_id = $2::bigint FROM jsonb_populate_record(NULL::users, $3::text::jsonb) r WHERE u.id = $1{} RETURNING {PROFILE}", sets.join(", "), changer.only());

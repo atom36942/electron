@@ -82,7 +82,8 @@ pub struct Values(Map<String, Value>);
 
 impl Input {
     // The body as declared: a JSON object, no key that is not declared, every required key
-    // there, every value of its kind. A key that is not required may be left out or null.
+    // there, every value of its kind. A key that is not required may be left out or null. A text
+    // is never empty or only spaces (nothing is said with null), and nothing holds \u0000.
     pub fn read(&self, body: &str) -> Result<Values, Failure> {
         let refuse = |message: String| Failure::new(StatusCode::BAD_REQUEST, message);
         let declared = self.body.as_ref().map_or(&[][..], |body| body.field);
@@ -98,11 +99,25 @@ impl Input {
             match given.get(field.name) {
                 None | Some(Value::Null) if field.is_required => problems.push(format!("'{}' is required", field.name)),
                 None | Some(Value::Null) => {}
+                Some(Value::String(text)) if field.kind == Kind::Text && text.trim().is_empty() => problems.push(format!("'{}' cannot be empty or only spaces", field.name)),
                 Some(value) if field.kind.accepts(value) => {}
                 Some(_) => problems.push(format!("'{}' must be {}", field.name, field.kind.words())),
             }
         }
+        if given.iter().any(|(key, value)| key.contains('\0') || has_nul(value)) {
+            problems.push("the body has a character that cannot be stored (\\u0000)".to_string());
+        }
         if problems.is_empty() { Ok(Values(given)) } else { Err(refuse(problems.join("; "))) }
+    }
+}
+
+// The one character Postgres stores in no text: found anywhere in a value, however deep.
+fn has_nul(value: &Value) -> bool {
+    match value {
+        Value::String(text) => text.contains('\0'),
+        Value::Array(items) => items.iter().any(has_nul),
+        Value::Object(object) => object.iter().any(|(key, value)| key.contains('\0') || has_nul(value)),
+        _ => false,
     }
 }
 
@@ -135,6 +150,8 @@ mod tests {
         is_bearer: false,
     };
 
+    const PGWEB_LIKE: Input = Input { path: &[], query: &[], body: Some(Body { field: &[Field { name: "action", kind: Kind::Text, is_required: true }], is_open: true }), is_bearer: false };
+
     fn refused(body: &str) -> String {
         TAKES.read(body).err().expect("the body is refused").1
     }
@@ -154,6 +171,9 @@ mod tests {
         assert_eq!(refused("not json"), "the body must be a JSON object");
         assert_eq!(refused(r#"{"username": 5, "role": "2", "name": 1, "extra": true}"#), "'extra' is not accepted; 'username' must be text; 'role' must be a whole number; 'name' must be text");
         assert_eq!(refused(r#"{"username": null, "role": 2.5}"#), "'username' is required; 'role' must be a whole number");
+        assert_eq!(refused(r#"{"username": "", "role": 2, "name": "   "}"#), "'username' cannot be empty or only spaces; 'name' cannot be empty or only spaces");
+        assert_eq!(refused(r#"{"username": "ra\u0000vi", "role": 2}"#), "the body has a character that cannot be stored (\\u0000)");
+        assert_eq!(PGWEB_LIKE.read(r#"{"action": "run", "more": {"deep": ["a\u0000"]}}"#).err().unwrap().1, "the body has a character that cannot be stored (\\u0000)");
     }
 
     #[test]

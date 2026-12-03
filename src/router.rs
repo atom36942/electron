@@ -233,7 +233,11 @@ async fn my_deactivate(State(app): State<App>, Extension(user): Extension<User>,
 async fn admin_user_update(State(app): State<App>, Extension(user): Extension<User>, body: String) -> Answer {
     let input = admin_user_update_input().read(&body)?;
     let id = input.int("id");
-    Ok(ok_raw(users::update(&app, id, Changer::Admin(user.id), &input.object("id")).await?))
+    let given = input.object("id");
+    if let Some(permissions) = given.get("permissions") {
+        permissions_check(permissions, &crate::middleware::permission_ids(&app.api))?;
+    }
+    Ok(ok_raw(users::update(&app, id, Changer::Admin(user.id), &given).await?))
 }
 
 // Another user's password. They log in again: their refresh tokens made before stop working.
@@ -261,7 +265,31 @@ async fn admin_user_create(State(app): State<App>, Extension(user): Extension<Us
 async fn admin_access_update(State(app): State<App>, Extension(user): Extension<User>, body: String) -> Answer {
     let input = ADMIN_ACCESS_UPDATE.read(&body)?;
     let id = input.int("id");
-    Ok(ok_raw(users::update(&app, id, Changer::Admin(user.id), &input.object("id")).await?))
+    let given = input.object("id");
+    if let Some(permissions) = given.get("permissions") {
+        permissions_check(permissions, &crate::middleware::permission_ids(&app.api))?;
+    }
+    Ok(ok_raw(users::update(&app, id, Changer::Admin(user.id), &given).await?))
+}
+
+// A permission list is the ids of routes that ask for a permission, each a whole number, each
+// once: anything else (a text, a fraction, an id no such route has) is a mistake, refused here.
+fn permissions_check(permissions: &serde_json::Value, known: &[i32]) -> Result<(), Failure> {
+    let refused = |message: String| Err(Failure::new(StatusCode::BAD_REQUEST, message));
+    let mut seen = Vec::new();
+    for item in permissions.as_array().into_iter().flatten() {
+        let Some(id) = item.as_i64().filter(|_| item.is_i64() || item.is_u64()) else {
+            return refused(format!("'permissions' must hold whole numbers, not {item}"));
+        };
+        if !i32::try_from(id).is_ok_and(|id| known.contains(&id)) {
+            return refused(format!("'permissions' has an unknown id: {id} (no route with is_permission true has it)"));
+        }
+        if seen.contains(&id) {
+            return refused(format!("'permissions' has {id} more than once"));
+        }
+        seen.push(id);
+    }
+    Ok(())
 }
 
 // Another user's account, switched off, with the reason.
