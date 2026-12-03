@@ -313,7 +313,7 @@ pub async fn password_update(app: &AppState, id: i64, changer: Changer, password
     }
 }
 
-// `PUT /my/account-deactivate` and `PUT /admin/deactivate`: the account is switched off, with who did it
+// `PUT /my/account-deactivate` and `PUT /admin/account-deactivate`: the account is switched off, with who did it
 // and why. A deactivated user cannot log in, renew a token or change their own row; only an admin
 // brings them back.
 pub async fn deactivate(app: &AppState, id: i64, changer: Changer, reason: &str) -> Result<(), Failure> {
@@ -328,7 +328,7 @@ pub async fn deactivate(app: &AppState, id: i64, changer: Changer, reason: &str)
     }
 }
 
-// `PUT /admin/activate`: a deactivated account is switched on again; who deactivated it and why
+// `PUT /admin/account-activate`: a deactivated account is switched on again; who deactivated it and why
 // are cleared with it.
 pub async fn activate(app: &AppState, id: i64, admin: i64) -> Result<(), Failure> {
     let client = client(&app.pool).await?;

@@ -880,7 +880,7 @@ fn an_admin_changes_another_users_profile_and_password() {
     assert_eq!(refused(PORT, "PUT", "/admin/user-update", Some(&admin), json!({"id": id, "name": "  "})), (400, "'name' cannot be empty or only spaces".to_string()));
     assert_eq!(refused(PORT, "PUT", "/my/profile-update", Some(&user), json!({"name": ""})), (400, "'name' cannot be empty or only spaces".to_string()));
     assert_eq!(refused(PORT, "PUT", "/admin/password-update", Some(&admin), json!({"id": id, "password": "         "})), (400, "'password' cannot be empty or only spaces".to_string()));
-    assert_eq!(refused(PORT, "PUT", "/admin/deactivate", Some(&admin), json!({"id": id, "reason": " "})), (400, "'reason' cannot be empty or only spaces".to_string()));
+    assert_eq!(refused(PORT, "PUT", "/admin/account-deactivate", Some(&admin), json!({"id": id, "reason": " "})), (400, "'reason' cannot be empty or only spaces".to_string()));
     assert_eq!(refused(PORT, "POST", "/login", None, json!({"username": "ad\u{0}min", "password": "password-1", "role": 1})), (400, "the body has a character that cannot be stored (\\u0000)".to_string()));
     assert_eq!(call(PORT, "PUT", "/admin/user-update", Some(&admin), json!({"id": id, "name": null})).0, 200);
     // what schema.json says about a value holds on every route: format and length name their check
@@ -889,7 +889,7 @@ fn an_admin_changes_another_users_profile_and_password() {
         ("/my/profile-update", &user, json!({"mobile": "abc"}), "users_mobile_format"),
         ("/my/profile-update", &user, json!({"name": "x".repeat(201)}), "users_name_length"),
         ("/admin/user-update", &admin, json!({"id": id, "email": format!("{}@example.com", "x".repeat(200))}), "users_email_length"),
-        ("/admin/deactivate", &admin, json!({"id": id, "reason": "x".repeat(501)}), "users_deactivated_reason_length"),
+        ("/admin/account-deactivate", &admin, json!({"id": id, "reason": "x".repeat(501)}), "users_deactivated_reason_length"),
     ] {
         assert_eq!(refused(PORT, "PUT", route, Some(token), body), (400, format!("check failed: {check}")));
     }
@@ -918,22 +918,22 @@ fn an_admin_changes_another_users_profile_and_password() {
     assert_eq!(sql(&format!("SELECT (permissions @> '{{{}}}')::text FROM users WHERE id = 1", asked.join(","))), ["true"]);
     // deactivating is its own action, with who did it and why; user-update no longer touches it
     assert_eq!(refused(PORT, "PUT", "/admin/user-update", Some(&admin), json!({"id": id, "deactivated_at": "2026-01-02T03:04:05Z"})), (400, "'deactivated_at' is not accepted".to_string()));
-    assert_eq!(refused(PORT, "PUT", "/admin/deactivate", Some(&admin), json!({"id": id})), (400, "'reason' is required".to_string()));
-    assert_eq!(refused(PORT, "PUT", "/admin/deactivate", Some(&user), json!({"id": id, "reason": "x"})), (403, "permission missing".to_string()));
-    assert_eq!(call(PORT, "PUT", "/admin/deactivate", Some(&admin), json!({"id": id, "reason": "left the company"})), (200, json!({"status": 1, "message": "deactivated"})));
+    assert_eq!(refused(PORT, "PUT", "/admin/account-deactivate", Some(&admin), json!({"id": id})), (400, "'reason' is required".to_string()));
+    assert_eq!(refused(PORT, "PUT", "/admin/account-deactivate", Some(&user), json!({"id": id, "reason": "x"})), (403, "permission missing".to_string()));
+    assert_eq!(call(PORT, "PUT", "/admin/account-deactivate", Some(&admin), json!({"id": id, "reason": "left the company"})), (200, json!({"status": 1, "message": "deactivated"})));
     assert_eq!(sql(&format!("SELECT (deactivated_at IS NOT NULL)::text || ' ' || deactivated_by_id || ' ' || deactivated_reason FROM users WHERE id = {id}")), ["true 1 left the company"]);
-    assert_eq!(refused(PORT, "PUT", "/admin/deactivate", Some(&admin), json!({"id": id, "reason": "again"})), (409, "user is already deactivated".to_string()));
-    assert_eq!(refused(PORT, "PUT", "/admin/deactivate", Some(&admin), json!({"id": 1, "reason": "x"})), (403, "the root user cannot be deactivated".to_string()));
-    assert_eq!(refused(PORT, "PUT", "/admin/deactivate", Some(&admin), json!({"id": 999999999, "reason": "x"})), (404, "user not found".to_string()));
+    assert_eq!(refused(PORT, "PUT", "/admin/account-deactivate", Some(&admin), json!({"id": id, "reason": "again"})), (409, "user is already deactivated".to_string()));
+    assert_eq!(refused(PORT, "PUT", "/admin/account-deactivate", Some(&admin), json!({"id": 1, "reason": "x"})), (403, "the root user cannot be deactivated".to_string()));
+    assert_eq!(refused(PORT, "PUT", "/admin/account-deactivate", Some(&admin), json!({"id": 999999999, "reason": "x"})), (404, "user not found".to_string()));
     // the deactivated user cannot log in or change their own row; an admin still reaches them
     assert_eq!(login(&username, "password-2", 2), (403, json!({"status": 0, "message": "account deactivated"})));
     assert_eq!(refused(PORT, "PUT", "/my/profile-update", Some(&user), json!({"name": "x"})), (403, "account deactivated".to_string()));
     assert_eq!(call(PORT, "PUT", "/admin/user-update", Some(&admin), json!({"id": id, "name": "Still Reachable"})).0, 200);
     // activating clears who and why; it is refused for a user who is not deactivated
-    assert_eq!(call(PORT, "PUT", "/admin/activate", Some(&admin), json!({"id": id})), (200, json!({"status": 1, "message": "activated"})));
+    assert_eq!(call(PORT, "PUT", "/admin/account-activate", Some(&admin), json!({"id": id})), (200, json!({"status": 1, "message": "activated"})));
     assert_eq!(sql(&format!("SELECT (deactivated_at IS NULL AND deactivated_by_id IS NULL AND deactivated_reason IS NULL)::text FROM users WHERE id = {id}")), ["true"]);
-    assert_eq!(refused(PORT, "PUT", "/admin/activate", Some(&admin), json!({"id": id})), (409, "user is not deactivated".to_string()));
-    assert_eq!(refused(PORT, "PUT", "/admin/activate", Some(&admin), json!({"id": 999999999})), (404, "user not found".to_string()));
+    assert_eq!(refused(PORT, "PUT", "/admin/account-activate", Some(&admin), json!({"id": id})), (409, "user is not deactivated".to_string()));
+    assert_eq!(refused(PORT, "PUT", "/admin/account-activate", Some(&admin), json!({"id": 999999999})), (404, "user not found".to_string()));
     // the owner deactivates their own account, with a reason, and cannot do anything after
     let user = token(&login(&username, "password-2", 2));
     assert_eq!(refused(PORT, "PUT", "/my/account-deactivate", Some(&user), json!({})), (400, "'reason' is required".to_string()));

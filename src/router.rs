@@ -43,8 +43,8 @@ fn routes() -> Routes {
         .add(Method::PUT, "/admin/user-update", admin_user_update, admin_user_update_input())
         .add(Method::PUT, "/admin/password-update", admin_password_update, ADMIN_PASSWORD_UPDATE)
         .add(Method::PUT, "/admin/access-update", admin_access_update, ADMIN_ACCESS_UPDATE)
-        .add(Method::PUT, "/admin/deactivate", admin_deactivate, ADMIN_DEACTIVATE)
-        .add(Method::PUT, "/admin/activate", admin_activate, ADMIN_ACTIVATE)
+        .add(Method::PUT, "/admin/account-deactivate", admin_account_deactivate, ADMIN_ACCOUNT_DEACTIVATE)
+        .add(Method::PUT, "/admin/account-activate", admin_account_activate, ADMIN_ACCOUNT_ACTIVATE)
 }
 
 // What the routes take; a route that takes nothing has `NONE`.
@@ -101,8 +101,8 @@ const ADMIN_USER_CREATE: Input = body(&[USERNAME, text("password", true), ROLE])
 // what a user may do: either or both, each as it should be from now on
 const ADMIN_ACCESS_UPDATE: Input = body(&[USER_ID, Field { name: "role", kind: Kind::Int, is_required: false }, Field { name: "permissions", kind: Kind::List, is_required: false }]);
 const MY_ACCOUNT_DEACTIVATE: Input = body(&[text("reason", true)]);
-const ADMIN_DEACTIVATE: Input = body(&[USER_ID, text("reason", true)]);
-const ADMIN_ACTIVATE: Input = body(&[USER_ID]);
+const ADMIN_ACCOUNT_DEACTIVATE: Input = body(&[USER_ID, text("reason", true)]);
+const ADMIN_ACCOUNT_ACTIVATE: Input = body(&[USER_ID]);
 const MY_PASSWORD_UPDATE: Input = body(&[text("password", true)]);
 
 // Every route with what it takes, in the order listed.
@@ -293,15 +293,15 @@ fn permissions_check(permissions: &serde_json::Value, known: &[i32]) -> Result<(
 }
 
 // Another user's account, switched off, with the reason.
-async fn admin_deactivate(State(app): State<App>, Extension(user): Extension<User>, body: String) -> Answer {
-    let input = ADMIN_DEACTIVATE.read(&body)?;
+async fn admin_account_deactivate(State(app): State<App>, Extension(user): Extension<User>, body: String) -> Answer {
+    let input = ADMIN_ACCOUNT_DEACTIVATE.read(&body)?;
     users::deactivate(&app, input.int("id"), Changer::Admin(user.id), input.text("reason")).await?;
     Ok(ok("deactivated"))
 }
 
 // A deactivated account, switched on again.
-async fn admin_activate(State(app): State<App>, Extension(user): Extension<User>, body: String) -> Answer {
-    let input = ADMIN_ACTIVATE.read(&body)?;
+async fn admin_account_activate(State(app): State<App>, Extension(user): Extension<User>, body: String) -> Answer {
+    let input = ADMIN_ACCOUNT_ACTIVATE.read(&body)?;
     users::activate(&app, input.int("id"), user.id).await?;
     Ok(ok("activated"))
 }
