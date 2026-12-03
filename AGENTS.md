@@ -90,7 +90,7 @@ One entry per route, keyed `"METHOD /path"` exactly as `router.rs` lists it. Eve
 5. Serve, with the timers of the rate limit and the log. Asked to stop, finish the requests in progress and write the waiting log lines.
 
 ## Routes (`src/router.rs`)
-Every route is listed there once with what it takes (`.add(Method::GET, "/page/{name}", page, PAGE)`; `NONE` when it takes nothing), with its function below the list, in sections in this order: index, page, pgweb, my. What a route takes (`src/input.rs`, `Input`: path names, JSON body fields) is written once, there: the route reads its body through it (`LOGIN.read(&body)?`: a key not declared, a required key missing or a value of the wrong kind is 400, all named), and the API list is made from it. A test fails when a path's `{name}` is not declared. The same list gives the server its routes and `api.json` its keys. A route function is thin: it reads the request, calls one function of the subject's file and returns its answer. The logic lives in the subject's file (`postgres.rs`, `pgweb.rs`), which knows nothing about routes.
+Every route is listed there once with what it takes (`.add(Method::GET, "/page/{name}", page, PAGE)`; `NONE` when it takes nothing), with its function below the list, in sections in this order: index, page, pgweb, my, admin. What a route takes (`src/input.rs`, `Input`: path names, JSON body fields) is written once, there: the route reads its body through it (`LOGIN.read(&body)?`: a key not declared, a required key missing or a value of the wrong kind is 400, all named), and the API list is made from it. A test fails when a path's `{name}` is not declared. The same list gives the server its routes and `api.json` its keys. A route function is thin: it reads the request, calls one function of the subject's file and returns its answer. The logic lives in the subject's file (`postgres.rs`, `pgweb.rs`), which knows nothing about routes.
 | Route | Answer |
 |---|---|
 | `GET /` | The server is running; touches nothing else. |
@@ -104,6 +104,8 @@ Every route is listed there once with what it takes (`.add(Method::GET, "/page/{
 | `GET /my/profile` | The user's own row. |
 | `PUT /my/profile-update` | The user's own `name`, `email`, `mobile`. |
 | `PUT /my/password-update` | The user's own password. |
+| `PUT /admin/user-profile-update` | Another user's `name`, `email`, `mobile`. |
+| `PUT /admin/user-password-update` | Another user's password. |
 
 Every answer has one shape (`src/response.rs`): `{"status": 1, "message": ...}` when it worked, `{"status": 0, "message": ...}` when it did not, with the HTTP code saying why. An unknown path is 404 `route not found`; a wrong method is 405 `method not allowed`. A route returns `Answer`: `Ok(ok(...))` or `Err(Failure(code, message))`.
 
@@ -127,6 +129,18 @@ Username and password only. The names are fixed: `/signup`, `/login` and `/token
 - A write on the user's own row (`/my/profile-update`, `/my/password-update`) carries `deactivated_at IS NULL` in its `UPDATE`, so a deactivated user is stopped at once in the same trip (403 `account deactivated`) and these routes need only `user_check_mode: token`. `postgres` is for a route where the role or a permission decides access and must stop at once.
 - One trip to the database per call wherever it can be: a route's statement is prepared once on each connection and kept (`users::kept`, `prepare_cached`), a write answers its row with `RETURNING`, and a check that can ride inside the statement does.
 - `/my/profile` answers every column but `password`, and is the one place `last_active_at` is written (a page calls it when the user opens it), in the same trip as the read; on a read replica (`config_is_read_only`) it only reads. `/my/profile-update` takes the columns of `USERS_PROFILE_COLUMN` (`constant.rs`), an allow list: the route's check and its `UPDATE` are built from it, and a column not in it is refused. A key left out is unchanged, `null` clears it. To let users edit another text column, add it to `users` in `schema.json` and its name to the constant (a test fails when it is not a text column of `users`). `/my/password-update` takes the new password and answers a new pair (every refresh token made before stops working); the root user is refused (its password is `config_root_user_password`).
+
+### Tiers
+A route's first path part says whose data it touches. Routes are written for a use, one by one; there is no generic "update any row" route.
+| Tier | Token | Touches |
+|---|---|---|
+| index (`/login`, `/signup`, `/token-refresh`) | None; each takes a credential and answers tokens | |
+| `/my` | Always (`is_token: true`) | The caller's own row, from the token |
+| `/admin` | Always, with `role` and/or `is_permission` in `api.json`, and `user_check_mode: postgres` so a role or permission taken away stops at once | Another user's row, named by `id` in the body |
+| `/public`, `/private` | To come | Shared data, never a user's account |
+
+- A user's row changes in two places only: its owner through `/my`, an admin through `/admin`. Both run the same code (`users::profile_update`, `users::password_update`, told apart by `Changer`): the same allow list (`USERS_PROFILE_COLUMN`) and the same password rules. The owner is stopped once deactivated; an admin reaches any user, and `updated_by_id` is the admin.
+- `/admin/user-profile-update` and `/admin/user-password-update` ship for role 1 only (`"role": [1]`). An unknown `id` answers 404 `user not found`. The root user's password is never set by a route.
 
 ## API page (`src/openapi.rs`, `src/api.html`)
 The list of every route and a runner for them, at `/page/api`.

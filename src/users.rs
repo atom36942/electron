@@ -188,45 +188,73 @@ pub async fn profile(app: &AppState, id: i64) -> Result<Vec<u8>, Failure> {
     profile_row(client.query_opt(&kept(&client, &statement).await?, &[&id]).await.map_err(refused)?)
 }
 
-// A write on the user's own row carries `deactivated_at IS NULL`, so a deactivated user is stopped
-// at once in the same trip. When it changed no row, this says why.
-async fn not_written(client: &deadpool_postgres::Object, id: i64) -> Failure {
-    match client.query_opt("SELECT 1 FROM users WHERE id = $1", &[&id]).await {
-        Ok(Some(_)) => Failure::new(StatusCode::FORBIDDEN, "account deactivated"),
-        Ok(None) => Failure::new(StatusCode::UNAUTHORIZED, "token invalid"),
-        Err(error) => refused(error),
+// Who a user's row is changed for. The owner, through /my: a deactivated owner is stopped, in the
+// same trip. An admin, through /admin: any user, whatever their state.
+#[derive(Clone, Copy, PartialEq)]
+pub enum Changer {
+    Owner,
+    Admin(i64),
+}
+
+impl Changer {
+    // the user written into `updated_by_id`
+    fn by(self, id: i64) -> i64 {
+        match self {
+            Changer::Owner => id,
+            Changer::Admin(admin) => admin,
+        }
+    }
+
+    // what the UPDATE asks of the row besides its id
+    fn only(self) -> &'static str {
+        match self {
+            Changer::Owner => " AND deactivated_at IS NULL",
+            Changer::Admin(_) => "",
+        }
     }
 }
 
-// `PUT /my/profile-update`: the columns of `USERS_PROFILE_COLUMN` the body gave, each with its
-// new text or `None` to clear it. The names come from the constant, never from the request.
-pub async fn profile_update(app: &AppState, id: i64, given: &[(&'static str, Option<&str>)]) -> Result<Vec<u8>, Failure> {
+// The UPDATE changed no row: this says why.
+async fn not_written(client: &deadpool_postgres::Object, id: i64, changer: Changer) -> Failure {
+    match (client.query_opt("SELECT 1 FROM users WHERE id = $1", &[&id]).await, changer) {
+        (Ok(Some(_)), _) => Failure::new(StatusCode::FORBIDDEN, "account deactivated"),
+        (Ok(None), Changer::Owner) => Failure::new(StatusCode::UNAUTHORIZED, "token invalid"),
+        (Ok(None), Changer::Admin(_)) => Failure::new(StatusCode::NOT_FOUND, "user not found"),
+        (Err(error), _) => refused(error),
+    }
+}
+
+// `PUT /my/profile-update` and `PUT /admin/user-profile-update`: the columns of
+// `USERS_PROFILE_COLUMN` the body gave, each with its new text or `None` to clear it. The names
+// come from the constant, never from the request. Answers the row as it is now.
+pub async fn profile_update(app: &AppState, id: i64, changer: Changer, given: &[(&'static str, Option<&str>)]) -> Result<Vec<u8>, Failure> {
     if given.is_empty() {
         return Err(Failure::new(StatusCode::BAD_REQUEST, format!("send at least one of {}", crate::constant::USERS_PROFILE_COLUMN.join(", "))));
     }
-    let sets: Vec<String> = given.iter().enumerate().map(|(position, (column, _))| format!("\"{column}\" = ${}", position + 2)).collect();
-    let mut values: Vec<&(dyn tokio_postgres::types::ToSql + Sync)> = vec![&id];
+    let by = changer.by(id);
+    let sets: Vec<String> = given.iter().enumerate().map(|(position, (column, _))| format!("\"{column}\" = ${}", position + 3)).collect();
+    let mut values: Vec<&(dyn tokio_postgres::types::ToSql + Sync)> = vec![&id, &by];
     values.extend(given.iter().map(|(_, value)| value as &(dyn tokio_postgres::types::ToSql + Sync)));
     let client = client(&app.pool).await?;
-    let statement = format!("UPDATE users u SET {}, updated_by_id = $1 WHERE id = $1 AND deactivated_at IS NULL RETURNING {PROFILE}", sets.join(", "));
+    let statement = format!("UPDATE users u SET {}, updated_by_id = $2 WHERE id = $1{} RETURNING {PROFILE}", sets.join(", "), changer.only());
     match client.query_opt(&kept(&client, &statement).await?, &values).await.map_err(refused)? {
         Some(row) => profile_row(Some(row)),
-        None => Err(not_written(&client, id).await),
+        None => Err(not_written(&client, id, changer).await),
     }
 }
 
-// `PUT /my/password-update`: a new password for the token's user. Every refresh token made
-// before stops working, so it answers a new pair.
-pub async fn password_update(app: &AppState, id: i64, password: &str) -> Result<Pair, Failure> {
+// `PUT /my/password-update` and `PUT /admin/user-password-update`: a new password for the user.
+// Every refresh token made before stops working; the owner gets a new pair from this.
+pub async fn password_update(app: &AppState, id: i64, changer: Changer, password: &str) -> Result<Pair, Failure> {
     if id == ROOT_USER_ID {
         return Err(Failure::new(StatusCode::FORBIDDEN, "the root user's password is config_root_user_password"));
     }
     password_check(password)?;
     let client = client(&app.pool).await?;
-    let statement = "UPDATE users SET password = $2, password_changed_at = now(), updated_by_id = $1 WHERE id = $1 AND deactivated_at IS NULL RETURNING role, permissions";
-    match client.query_opt(&kept(&client, statement).await?, &[&id, &hash(password).await?]).await.map_err(refused)? {
+    let statement = format!("UPDATE users SET password = $3, password_changed_at = now(), updated_by_id = $2 WHERE id = $1{} RETURNING role, permissions", changer.only());
+    match client.query_opt(&kept(&client, &statement).await?, &[&id, &changer.by(id), &hash(password).await?]).await.map_err(refused)? {
         Some(row) => Ok(pair_for(app, id, row.get(0), &row.get::<_, Vec<i32>>(1))),
-        None => Err(not_written(&client, id).await),
+        None => Err(not_written(&client, id, changer).await),
     }
 }
 

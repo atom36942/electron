@@ -11,7 +11,6 @@ use serde_json::{json, Value};
 
 const START_TIMEOUT_SEC: u64 = 10;
 const TOKEN_SECRET_KEY: &str = "0123456789abcdef0123456789abcdef";
-const ROOT_USER_PASSWORD: &str = "password-1";
 
 struct Server(Child);
 
@@ -78,6 +77,13 @@ fn pgweb(port: u16, body: Value) -> (u16, Value) {
 fn postgres_url() -> String {
     let text = std::fs::read_to_string(".env").expect("the project's .env");
     text.lines().find_map(|line| line.strip_prefix("config_postgres_url=")).expect("config_postgres_url in .env").trim().to_string()
+}
+
+// Every server a test starts sets the root user's password, so they all use the one of the
+// project's .env: with different ones they would keep changing it under each other.
+fn root_password() -> String {
+    let text = std::fs::read_to_string(".env").expect("the project's .env");
+    text.lines().find_map(|line| line.strip_prefix("config_root_user_password=")).expect("config_root_user_password in .env").trim().to_string()
 }
 
 // Runs SQL on the test database and returns the first column of each row as text.
@@ -156,7 +162,7 @@ impl Deployment {
             .env_clear()
             .env("config_postgres_url", postgres_url)
             .env("config_token_secret_key", TOKEN_SECRET_KEY)
-            .env("config_root_user_password", ROOT_USER_PASSWORD)
+            .env("config_root_user_password", root_password())
             .env("config_is_read_only", self.is_read_only.to_string())
             .env("config_signup_role", "2")
             .env("config_is_behind_proxy", "false");
@@ -798,4 +804,44 @@ fn postgres_mode_reads_the_user_on_every_request() {
     assert_eq!(refused(PORT, "GET", "/my/profile", Some(&access), Value::Null), (403, "account deactivated".to_string()));
 
     sql(&format!("BEGIN; ALTER TABLE users DISABLE TRIGGER electron_delete_disabled; DELETE FROM users WHERE username = '{username}'; ALTER TABLE users ENABLE TRIGGER electron_delete_disabled; COMMIT"));
+}
+
+// The /admin routes change another user's row, and only role 1 may call them.
+#[test]
+fn an_admin_changes_another_users_profile_and_password() {
+    const PORT: u16 = 8061;
+    let deployment = Deployment::new("admin");
+    deployment.schema(include_str!("../schema.json"));
+    let _server = deployment.serve(PORT);
+    let username = format!("electron_test_admin_{}", std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos());
+    let login = |name: &str, password: &str, role: i64| call(PORT, "POST", "/login", None, json!({"username": name, "password": password, "role": role}));
+    let token = |answer: &(u16, Value)| answer.1["message"]["access_token"].as_str().expect("a token").to_string();
+
+    let user = token(&call(PORT, "POST", "/signup", None, json!({"username": username, "password": "password-1", "role": 2})));
+    let id: i64 = sql(&format!("SELECT id FROM users WHERE username = '{username}'"))[0].parse().unwrap();
+    let admin = token(&login("admin", &root_password(), 1));
+
+    // only role 1: the user's own token is refused, and so is no token
+    assert_eq!(refused(PORT, "PUT", "/admin/user-profile-update", Some(&user), json!({"id": id, "name": "x"})), (403, "role not allowed".to_string()));
+    assert_eq!(refused(PORT, "PUT", "/admin/user-profile-update", None, json!({"id": id, "name": "x"})), (401, "token missing".to_string()));
+
+    // the profile: the same columns as /my, written for the user named by id, by the admin
+    let (code, profile) = call(PORT, "PUT", "/admin/user-profile-update", Some(&admin), json!({"id": id, "name": "Set By Admin", "mobile": "9876543210"}));
+    assert_eq!((code, &profile["message"]["id"], &profile["message"]["name"], &profile["message"]["updated_by_id"]), (200, &json!(id), &json!("Set By Admin"), &json!(1)));
+    assert_eq!(refused(PORT, "PUT", "/admin/user-profile-update", Some(&admin), json!({"id": id, "role": 1})), (400, "'role' is not accepted".to_string()));
+    assert_eq!(refused(PORT, "PUT", "/admin/user-profile-update", Some(&admin), json!({"name": "x"})), (400, "'id' is required".to_string()));
+    assert_eq!(refused(PORT, "PUT", "/admin/user-profile-update", Some(&admin), json!({"id": 999999999, "name": "x"})), (404, "user not found".to_string()));
+
+    // the password: the user logs in with the new one; the root user's is never set here
+    assert_eq!(call(PORT, "PUT", "/admin/user-password-update", Some(&admin), json!({"id": id, "password": "password-2"})), (200, json!({"status": 1, "message": "password updated"})));
+    assert_eq!(login(&username, "password-1", 2).0, 401);
+    assert_eq!(login(&username, "password-2", 2).0, 200);
+    assert_eq!(refused(PORT, "PUT", "/admin/user-password-update", Some(&admin), json!({"id": 1, "password": "password-9"})), (403, "the root user's password is config_root_user_password".to_string()));
+
+    // an admin still reaches a deactivated user, who cannot change their own row
+    sql(&format!("UPDATE users SET deactivated_at = now() WHERE id = {id}"));
+    assert_eq!(refused(PORT, "PUT", "/my/profile-update", Some(&user), json!({"name": "x"})), (403, "account deactivated".to_string()));
+    assert_eq!(call(PORT, "PUT", "/admin/user-profile-update", Some(&admin), json!({"id": id, "name": "Still Reachable"})).0, 200);
+
+    sql(&format!("BEGIN; ALTER TABLE users DISABLE TRIGGER electron_delete_disabled; DELETE FROM users WHERE id = {id}; ALTER TABLE users ENABLE TRIGGER electron_delete_disabled; COMMIT"));
 }

@@ -16,6 +16,7 @@ use crate::input::{Body, Field, Input, Kind, NONE};
 use crate::middleware::{bearer, User};
 use crate::openapi::Route;
 use crate::response::{method_not_allowed, ok, ok_raw, route_not_found, Answer, Failure};
+use crate::users::Changer;
 use crate::{middleware, pgweb, postgres, users, App};
 
 fn routes() -> Routes {
@@ -35,6 +36,9 @@ fn routes() -> Routes {
         .add(Method::GET, "/my/profile", my_profile, NONE)
         .add(Method::PUT, "/my/profile-update", my_profile_update, MY_PROFILE_UPDATE)
         .add(Method::PUT, "/my/password-update", my_password_update, MY_PASSWORD_UPDATE)
+        // admin: another user's row, named by `id` in the body; who may call is in api.json
+        .add(Method::PUT, "/admin/user-profile-update", admin_user_profile_update, ADMIN_USER_PROFILE_UPDATE)
+        .add(Method::PUT, "/admin/user-password-update", admin_user_password_update, ADMIN_USER_PASSWORD_UPDATE)
 }
 
 // What the routes take; a route that takes nothing has `NONE`.
@@ -62,6 +66,19 @@ const MY_PROFILE_FIELD: [Field; USERS_PROFILE_COLUMN.len()] = {
     fields
 };
 const MY_PROFILE_UPDATE: Input = body(&MY_PROFILE_FIELD);
+const USER_ID: Field = Field { name: "id", kind: Kind::Int, is_required: true };
+// the user's id, then the same profile fields
+const ADMIN_USER_PROFILE_FIELD: [Field; USERS_PROFILE_COLUMN.len() + 1] = {
+    let mut fields = [USER_ID; USERS_PROFILE_COLUMN.len() + 1];
+    let mut position = 0;
+    while position < MY_PROFILE_FIELD.len() {
+        fields[position + 1] = MY_PROFILE_FIELD[position];
+        position += 1;
+    }
+    fields
+};
+const ADMIN_USER_PROFILE_UPDATE: Input = body(&ADMIN_USER_PROFILE_FIELD);
+const ADMIN_USER_PASSWORD_UPDATE: Input = body(&[USER_ID, text("password", true)]);
 const MY_PASSWORD_UPDATE: Input = body(&[text("password", true)]);
 
 // Every route with what it takes, in the order listed.
@@ -170,14 +187,33 @@ async fn my_profile(State(app): State<App>, Extension(user): Extension<User>) ->
 // The user's own profile columns; answers the row as it is now.
 async fn my_profile_update(State(app): State<App>, Extension(user): Extension<User>, body: String) -> Answer {
     let input = MY_PROFILE_UPDATE.read(&body)?;
-    let given: Vec<(&str, Option<&str>)> = USERS_PROFILE_COLUMN.iter().filter_map(|column| input.text_given(column).map(|value| (*column, value))).collect();
-    Ok(ok_raw(users::profile_update(&app, user.id, &given).await?))
+    Ok(ok_raw(users::profile_update(&app, user.id, Changer::Owner, &profile_given(&input)).await?))
 }
 
 // The user's own password; answers a new token pair.
 async fn my_password_update(State(app): State<App>, Extension(user): Extension<User>, body: String) -> Answer {
     let input = MY_PASSWORD_UPDATE.read(&body)?;
-    Ok(ok(users::password_update(&app, user.id, input.text("password")).await?))
+    Ok(ok(users::password_update(&app, user.id, Changer::Owner, input.text("password")).await?))
+}
+
+// The profile columns a body gave, each with its new text or `None` to clear it.
+fn profile_given(input: &crate::input::Values) -> Vec<(&'static str, Option<&str>)> {
+    USERS_PROFILE_COLUMN.iter().filter_map(|column| input.text_given(column).map(|value| (*column, value))).collect()
+}
+
+// admin
+
+// Another user's profile columns; answers their row as it is now.
+async fn admin_user_profile_update(State(app): State<App>, Extension(user): Extension<User>, body: String) -> Answer {
+    let input = ADMIN_USER_PROFILE_UPDATE.read(&body)?;
+    Ok(ok_raw(users::profile_update(&app, input.int("id"), Changer::Admin(user.id), &profile_given(&input)).await?))
+}
+
+// Another user's password. They log in again: their refresh tokens made before stop working.
+async fn admin_user_password_update(State(app): State<App>, Extension(user): Extension<User>, body: String) -> Answer {
+    let input = ADMIN_USER_PASSWORD_UPDATE.read(&body)?;
+    users::password_update(&app, input.int("id"), Changer::Admin(user.id), input.text("password")).await?;
+    Ok(ok("password updated"))
 }
 
 #[cfg(test)]
