@@ -31,9 +31,12 @@ pub fn ok_raw(message: Vec<u8>) -> Response {
 }
 
 // An answer that is the same for every caller until the server starts again: a page, the API
-// list. It is made once, and a browser that already holds it is told so (304) and gets no body.
+// list. It is made once, compressed once, and a browser that already holds it is told so (304)
+// and gets no body.
 pub struct Kept {
     body: Bytes,
+    // the same body compressed, kept only when that is smaller; sent to a caller that accepts it
+    compressed: Option<Bytes>,
     content_type: HeaderValue,
     mark: HeaderValue,
 }
@@ -44,16 +47,33 @@ impl Kept {
         // the mark changes whenever the body does: its length and a sum over its bytes
         let sum = body.iter().fold(0xcbf2_9ce4_8422_2325_u64, |sum, byte| (sum ^ u64::from(*byte)).wrapping_mul(0x0100_0000_01b3));
         let mark = HeaderValue::from_str(&format!("\"{:x}-{sum:x}\"", body.len())).expect("a mark is plain text");
-        Kept { body, content_type: HeaderValue::from_static(content_type), mark }
+        let compressed = compress(&body).filter(|compressed| compressed.len() < body.len());
+        Kept { body, compressed, content_type: HeaderValue::from_static(content_type), mark }
     }
 
     pub fn answer(&self, request: &HeaderMap) -> Response {
-        let head = [(header::ETAG, self.mark.clone()), (header::CACHE_CONTROL, HeaderValue::from_static("no-cache"))];
+        // the answer depends on what the caller accepts, which anything storing it must know
+        let head = [(header::ETAG, self.mark.clone()), (header::CACHE_CONTROL, HeaderValue::from_static("no-cache")), (header::VARY, HeaderValue::from_static("accept-encoding"))];
         if request.get(header::IF_NONE_MATCH) == Some(&self.mark) {
             return (StatusCode::NOT_MODIFIED, head).into_response();
         }
-        (head, [(header::CONTENT_TYPE, self.content_type.clone())], self.body.clone()).into_response()
+        let accepts = request.get(header::ACCEPT_ENCODING).and_then(|value| value.to_str().ok()).is_some_and(|value| value.split(',').any(|part| part.trim().split(';').next() == Some(COMPRESSION)));
+        let content_type = [(header::CONTENT_TYPE, self.content_type.clone())];
+        match &self.compressed {
+            Some(compressed) if accepts => (head, content_type, [(header::CONTENT_ENCODING, HeaderValue::from_static(COMPRESSION))], compressed.clone()).into_response(),
+            _ => (head, content_type, self.body.clone()).into_response(),
+        }
     }
+}
+
+const COMPRESSION: &str = "gzip";
+
+// Done once per kept answer at startup, so the strongest level costs nothing per request.
+fn compress(body: &[u8]) -> Option<Bytes> {
+    use std::io::Write;
+    let mut encoder = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::best());
+    encoder.write_all(body).ok()?;
+    encoder.finish().ok().map(Bytes::from)
 }
 
 pub struct Failure(pub StatusCode, pub String);
@@ -96,5 +116,24 @@ mod tests {
         // another body has another mark
         again.insert(header::IF_NONE_MATCH, Kept::new("<p>other</p>", "text/html; charset=utf-8").mark);
         assert_eq!(kept.answer(&again).status(), StatusCode::OK);
+    }
+
+    #[test]
+    fn a_kept_answer_is_sent_compressed_to_a_caller_that_accepts_it() {
+        use std::io::Read;
+        let page = "<p>the same words again and again</p>".repeat(200);
+        let kept = Kept::new(page.clone(), "text/html; charset=utf-8");
+        let compressed = kept.compressed.clone().expect("a long page compresses");
+        assert!(compressed.len() * 10 < page.len());
+        let mut read = String::new();
+        flate2::read::GzDecoder::new(&compressed[..]).read_to_string(&mut read).unwrap();
+        assert_eq!(read, page);
+        // only a caller that says it accepts gzip gets it
+        let mut accepts = HeaderMap::new();
+        accepts.insert(header::ACCEPT_ENCODING, HeaderValue::from_static("br;q=1.0, gzip;q=0.8"));
+        assert_eq!(kept.answer(&accepts).headers().get(header::CONTENT_ENCODING), Some(&HeaderValue::from_static("gzip")));
+        assert_eq!(kept.answer(&HeaderMap::new()).headers().get(header::CONTENT_ENCODING), None);
+        // something too small to gain from it is kept as it is
+        assert!(Kept::new("ok", "text/plain").compressed.is_none());
     }
 }

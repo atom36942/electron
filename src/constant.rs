@@ -46,6 +46,9 @@ pub const SIGNUP_ROLE_NONE: &str = "none";
 pub const PASSWORD_HASH_MEMORY_KB: u32 = 19 * 1024;
 pub const PASSWORD_HASH_ITERATIONS: u32 = 2;
 pub const PASSWORD_HASH_PARALLELISM: u32 = 1;
+// Each hash being made holds PASSWORD_HASH_MEMORY_KB, so the number made at once is the most memory
+// logins can take: 4 x 19 MB. A login beyond that waits its turn.
+pub const PASSWORD_HASH_CONCURRENT_MAX: usize = 4;
 // The `users` columns a user changes themself through /my/profile-update, all text. An allow
 // list: a column not here is refused. Add the column to `schema.json` and its name here.
 pub const USERS_PROFILE_COLUMN: [&str; 3] = ["name", "email", "mobile"];

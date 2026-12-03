@@ -8,7 +8,7 @@ use axum::http::StatusCode;
 use deadpool_postgres::Pool;
 use tokio_postgres::error::SqlState;
 
-use crate::constant::{PASSWORD_HASH_ITERATIONS, PASSWORD_HASH_MEMORY_KB, PASSWORD_HASH_PARALLELISM, PASSWORD_LENGTH_MAX, PASSWORD_LENGTH_MIN, ROOT_USER_ID, ROOT_USER_ROLE, ROOT_USER_USERNAME, TOKEN_CLOCK_TOLERANCE_SEC};
+use crate::constant::{PASSWORD_HASH_CONCURRENT_MAX, PASSWORD_HASH_ITERATIONS, PASSWORD_HASH_MEMORY_KB, PASSWORD_HASH_PARALLELISM, PASSWORD_LENGTH_MAX, PASSWORD_LENGTH_MIN, ROOT_USER_ID, ROOT_USER_ROLE, ROOT_USER_USERNAME, TOKEN_CLOCK_TOLERANCE_SEC};
 use crate::response::Failure;
 use crate::token::{self, Pair};
 use crate::AppState;
@@ -64,9 +64,13 @@ pub async fn root_set(pool: &Pool, password: &str) -> Result<&'static str, Strin
     }
 }
 
-// Hashing is slow on purpose, so it runs beside the requests, never in their way.
+// Hashing is slow and memory-hungry on purpose. It runs beside the requests, never in their way,
+// and only so many at once: without that limit a burst of logins could take all the memory.
+static HASHING: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(PASSWORD_HASH_CONCURRENT_MAX);
+
 async fn hash(password: &str) -> Result<String, Failure> {
     let password = password.to_string();
+    let _turn = HASHING.acquire().await.map_err(internal)?;
     match tokio::task::spawn_blocking(move || password_hash(&password)).await {
         Ok(Ok(hash)) => Ok(hash),
         Ok(Err(error)) => Err(internal(error)),
@@ -76,6 +80,7 @@ async fn hash(password: &str) -> Result<String, Failure> {
 
 async fn matches(password: &str, stored: String) -> bool {
     let password = password.to_string();
+    let Ok(_turn) = HASHING.acquire().await else { return false };
     tokio::task::spawn_blocking(move || password_is(&password, &stored)).await.unwrap_or(false)
 }
 
