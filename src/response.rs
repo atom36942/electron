@@ -42,6 +42,11 @@ pub struct Kept {
 }
 
 impl Kept {
+    // What it takes in memory: the body, and the compressed one where kept.
+    pub fn bytes(&self) -> usize {
+        self.body.len() + self.compressed.as_ref().map_or(0, Bytes::len)
+    }
+
     pub fn new(body: impl Into<Bytes>, content_type: &'static str) -> Kept {
         let body = body.into();
         // the mark changes whenever the body does: its length and a sum over its bytes

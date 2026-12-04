@@ -322,6 +322,11 @@ impl RateLimitCounters {
         Ok(())
     }
 
+    // How many callers are being counted.
+    pub fn len(&self) -> usize {
+        self.0.lock().expect("no code panics while holding this lock").len()
+    }
+
     fn cleanup(&self, now: Instant) {
         self.0.lock().expect("no code panics while holding this lock").retain(|_, window| window.end > now);
     }

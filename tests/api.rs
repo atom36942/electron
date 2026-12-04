@@ -1983,21 +1983,45 @@ fn the_log_is_read_by_its_user_and_by_the_monitor() {
     }
     assert_eq!(refused(PORT, "GET", "/my/api-usage", None, Value::Null), (401, "token missing".to_string()));
 
-    // admin: the monitor, for the root role alone
-    assert_eq!(refused(PORT, "GET", "/admin/monitor", Some(&first), Value::Null), (403, "role not allowed".to_string()));
+    // admin: the monitor, for the root role alone, one view a call
+    assert_eq!(refused(PORT, "GET", "/admin/monitor?view=app", Some(&first), Value::Null), (403, "role not allowed".to_string()));
     let admin = root_token(PORT);
-    let (code, report) = call(PORT, "GET", "/admin/monitor", Some(&admin), Value::Null);
-    assert_eq!(code, 200, "{report}");
-    let report = &report["message"];
-    assert!(report["server"]["version"].is_string() && report["server"]["uptime_sec"].is_u64() && report["server"]["pool"]["size_max"] == json!(20) && report["server"]["cache"]["bytes_max"].is_u64(), "{}", report["server"]);
-    assert!(report["server"]["route_count"].as_u64().unwrap() > report["server"]["route_active_count"].as_u64().unwrap());
-    assert!(report["postgres"]["bytes"].as_u64().unwrap() > 0 && report["postgres"]["table"].as_array().unwrap().iter().any(|table| table["name"] == "log_api"), "{}", report["postgres"]);
-    let log = &report["log"];
-    assert!(log["hour"] == json!(24) && log["total"]["count"].as_i64().unwrap() >= 5 && log["total"]["failed_count"].as_i64().unwrap() >= 1 && log["total"]["p95_ms"].is_i64(), "{}", log["total"]);
-    assert!(log["by_api"].as_array().unwrap().iter().any(|line| line["api"] == "GET /my/profile" && line["count"].as_i64().unwrap() >= 4 && line["avg_ms"].is_i64()));
-    assert!(log["by_status_code"].as_array().unwrap().iter().any(|line| line["status_code"] == json!(400)) && log["by_hour"].as_array().unwrap().iter().all(|line| line["at"].is_string()) && log["error"].is_array());
-    assert_eq!(call(PORT, "GET", "/admin/monitor?hour=720", Some(&admin), Value::Null).1["message"]["log"]["hour"], json!(720));
-    assert_eq!(refused(PORT, "GET", "/admin/monitor?hour=721", Some(&admin), Value::Null), (400, "hour is a number from 1 to 720".to_string()));
+    let view = |query: &str| {
+        let (code, report) = call(PORT, "GET", &format!("/admin/monitor?view={query}"), Some(&admin), Value::Null);
+        assert_eq!(code, 200, "{query}: {report}");
+        report["message"].clone()
+    };
+    let users = view("users");
+    assert!(users["unit"] == "day" && users["totals"]["users"].as_i64().unwrap() >= 3 && users["totals"]["active"].as_i64().unwrap() >= 3 && users["totals"]["new"].as_i64().unwrap() >= 2, "{}", users["totals"]);
+    assert!(users["roles"].as_array().unwrap().iter().any(|role| role["role"] == json!(1) && role["users"] == json!(1)) && users["permissions"].as_array().unwrap().iter().any(|line| line["api"] == "GET /admin/monitor" && line["users"].as_i64().unwrap() >= 1));
+    // a step for each of the last 7 days, 12 weeks or 24 months, with or without users
+    assert_eq!((users["created"].as_array().unwrap().len(), users["seen"].as_array().unwrap().len()), (7, 7));
+    assert!(users["created"][6]["users"].as_i64().unwrap() >= 2 && users["seen"][6]["users"].as_i64().unwrap() >= 2, "{}", users["created"]);
+    assert_eq!((view("users&group=week")["created"].as_array().unwrap().len(), view("users&group=month")["seen"].as_array().unwrap().len()), (12, 24));
+    let log = view("log_api");
+    let counted = &log["counted"];
+    assert!(log["hours"] == json!(24) && counted["totals"]["requests"].as_i64().unwrap() >= 5 && counted["totals"]["errors_4xx"].as_i64().unwrap() >= 1 && counted["totals"]["p95_ms"].is_i64(), "{}", counted["totals"]);
+    assert!(counted["paths"].as_array().unwrap().iter().any(|line| line["api"].is_string() && line["requests"].as_i64().unwrap() >= 4 && line["avg_ms"].is_i64()));
+    assert!(counted["statuses"].as_array().unwrap().iter().any(|line| line["status_code"] == json!(400)) && counted["methods"].as_array().unwrap().iter().any(|line| line["method"] == "GET") && counted["slowest"].is_array());
+    // the lists hold the most of each; the database is shared with other runs, so only their shape is known here
+    assert!(counted["failing"].as_array().unwrap().iter().any(|line| line["api"].is_string() && line["status_code"].as_i64().unwrap() >= 400 && line["last_at"].is_string()));
+    assert!(log["callers"]["count"].as_i64().unwrap() >= 2 && log["callers"]["top"].as_array().unwrap().iter().all(|line| line["user_id"].is_i64() && line["username"].is_string() && line["requests"].as_i64().unwrap() >= 1), "{}", log["callers"]);
+    assert!(log["timeline"].as_array().unwrap().len() == 7 && log["timeline"][6]["requests"].as_i64().unwrap() >= 5);
+    assert!(log["latest"].as_array().unwrap().iter().any(|line| line["status_code"].as_i64().unwrap() >= 400 && line["error"].is_string() && line["api"].is_string()));
+    let database = view("database");
+    assert!(database["info"]["size_bytes"].as_u64().unwrap() > 0 && database["info"]["max_connections"].is_u64() && database["pool"]["max"] == json!(20) && database["long_queries"].is_array() && database["statements"].is_array(), "{}", database["info"]);
+    assert!(database["tables"].as_array().unwrap().iter().any(|table| table["name"] == "log_api" && table["size_bytes"].as_u64().unwrap() > 0));
+    let memory = view("memory");
+    assert!(memory["process"]["uptime_sec"].is_u64() && memory["history"].is_array() && memory["held"].as_array().unwrap().iter().any(|held| held["name"] == "pages" && held["bytes"].as_u64().unwrap() > 0), "{memory}");
+    let server = view("app");
+    assert!(server["server"]["version"].is_string() && server["server"]["routes"].as_u64().unwrap() > server["server"]["routes_active"].as_u64().unwrap() && server["tasks"].as_array().unwrap().iter().any(|task| task["name"] == "Log write" && task["status"] == "running"));
+    assert!(server["routes"].as_array().unwrap().iter().any(|route| route["api"] == "GET /admin/monitor" && route["role"] == json!([1]) && route["is_log"] == json!(false)));
+    // a secret is said only as set, never shown
+    let text = server.to_string();
+    assert!(server["config"].as_array().unwrap().iter().any(|line| line["name"] == "config_token_secret_key" && line["value"] == "set") && !text.contains(TOKEN_SECRET_KEY) && !text.contains(&root_password()));
+    for (query, message) in [("", "'view' is required"), ("?view=all", "view is one of users, log_api, database, memory, app"), ("?view=app&group=day", "'group' is only for view users"), ("?view=users&group=year", "group is one of day, week, month"), ("?view=app&hour=1", "'hour' is not accepted")] {
+        assert_eq!(refused(PORT, "GET", &format!("/admin/monitor{query}"), Some(&admin), Value::Null), (400, message.to_string()));
+    }
     // the page that shows it is a page like the others; what it shows needs the login
     let (code, page) = request(PORT, "GET", "/page/monitor");
     assert!(code == 200 && page.contains("<title>Monitor</title>"));

@@ -57,6 +57,10 @@ impl Query {
         Ok(Query(pairs))
     }
 
+    pub fn text(&self, key: &str) -> Option<&str> {
+        self.0.iter().find(|(name, _)| name == key).map(|(_, text)| text.as_str())
+    }
+
     pub fn number(&self, key: &str) -> Result<Option<i64>, Failure> {
         match self.0.iter().find(|(name, _)| name == key) {
             None => Ok(None),

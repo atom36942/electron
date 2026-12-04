@@ -138,13 +138,23 @@ pub const EXPORT_TIMEOUT_SEC: u64 = 300;
 // export), and the name of the file sent.
 pub const QUERY_TIMEOUT_SEC: u64 = 30;
 pub const QUERY_FILE_NAME: &str = "query";
-// monitor: the reads of the API log (`monitor.rs`). The days a user's usage covers and the hours
-// the monitor covers when none is named (the most is what the log keeps: LOG_RETENTION_DAY), how
-// many of the last server errors are listed, and how long one read may run.
+// monitor: the reads of the API log (`monitor.rs`). The days a user's usage covers
+// when none is named (the most is what the log keeps: LOG_RETENTION_DAY), and how long one read
+// of the log or the database may run.
 pub const USAGE_DAY_DEFAULT: i32 = 7;
-pub const MONITOR_HOUR_DEFAULT: i32 = 24;
-pub const MONITOR_ERROR_ROWS: usize = 20;
 pub const MONITOR_TIMEOUT_SEC: u64 = 10;
+// the monitor's views, one a call; the traffic it counts (the last hours) and draws (the last
+// days); the most rows a list of it holds; from how long a running query is listed
+pub const MONITOR_VIEW: [&str; 5] = ["users", "log_api", "database", "memory", "app"];
+pub const MONITOR_LOG_HOUR: i32 = 24;
+pub const MONITOR_TIMELINE_DAY: i32 = 7;
+pub const MONITOR_ROWS: usize = 20;
+pub const MONITOR_LONG_QUERY_SEC: u64 = 5;
+// how the users view counts over time (`group`): the step, how far back, and one step
+pub const MONITOR_GROUP: [(&str, &str, &str); 3] = [("day", "6 days", "1 day"), ("week", "11 weeks", "1 week"), ("month", "23 months", "1 month")];
+// the memory held is written down this often, and this many times are kept (a day)
+pub const MEMORY_SAMPLE_SEC: u64 = 60;
+pub const MEMORY_HISTORY_MAX: usize = 1440;
 // what `access.json` must block on `users` for every route that reads it
 pub const USERS_READ_BLOCKED_COLUMN: [&str; 1] = ["password"];
 // what /public/user-read and /private/user-read read of `users`: never a deactivated user

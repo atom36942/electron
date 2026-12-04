@@ -160,7 +160,7 @@ const MESSAGE_MARK_READ: Input = body(&[OTHER_USER]);
 const MESSAGE_THREAD_DELETE: Input = Input { file: None, path: &[], query: &[OTHER_USER], body: None, is_bearer: false };
 // The caller's calls of the last `day` days; the server's traffic of the last `hour` hours.
 const API_USAGE: Input = Input { file: None, path: &[], query: &[Field { name: "day", kind: Kind::Int, is_required: false, default: Some("7") }], body: None, is_bearer: false };
-const MONITOR: Input = Input { file: None, path: &[], query: &[Field { name: "hour", kind: Kind::Int, is_required: false, default: Some("24") }], body: None, is_bearer: false };
+const MONITOR: Input = Input { file: None, path: &[], query: &[text("view", true), Field { name: "group", kind: Kind::Text, is_required: false, default: None }], body: None, is_bearer: false };
 // One SQL statement that answers rows.
 const QUERY: Input = body(&[text("query", true)]);
 // A table's rows counted by the values of columns: `group` names them; `sum`, `avg`, `min` and

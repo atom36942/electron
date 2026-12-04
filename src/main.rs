@@ -47,6 +47,8 @@ pub struct AppState {
     pub cors: middleware::Cors,
     // when the server started, for the monitor
     pub started: std::time::Instant,
+    // the memory held over time, where the system says it
+    pub memory: monitor::MemoryHistory,
 }
 
 pub type App = Arc<AppState>;
@@ -112,7 +114,8 @@ async fn main() {
     let write = object::writables(&access, &postgres_schema, &access::WRITE_ROUTE);
     let openapi = response::Kept::new(openapi::document(&router::list(), &api, &openapi::tables(&read, &write)), "application/json");
     let page = [(pgweb::PAGE_NAME, response::Kept::new(pgweb::PAGE, HTML)), (openapi::PAGE_NAME, response::Kept::new(openapi::PAGE, HTML)), (monitor::PAGE_NAME, response::Kept::new(monitor::PAGE, HTML))];
-    let app: App = Arc::new(AppState { config, pool, pgweb: pgweb::Pgweb::new(), api, signup_role, openapi, page, rate_limit_counters: middleware::RateLimitCounters::new(), log: log::Buffer::new(), read, users: access::Users::new(&access, &postgres_schema), write, cache: cache::Store::new(constant::CACHE_BYTES_MAX, constant::CACHE_ANSWER_BYTES_MAX), cors, started: std::time::Instant::now() });
+    let app: App = Arc::new(AppState { config, pool, pgweb: pgweb::Pgweb::new(), api, signup_role, openapi, page, rate_limit_counters: middleware::RateLimitCounters::new(), log: log::Buffer::new(), read, users: access::Users::new(&access, &postgres_schema), write, cache: cache::Store::new(constant::CACHE_BYTES_MAX, constant::CACHE_ANSWER_BYTES_MAX), cors, started: std::time::Instant::now(), memory: monitor::MemoryHistory::default() });
+    monitor::memory_sample_start(app.clone());
     middleware::rate_limit_cleanup_start(app.clone());
     // the log is written and cleaned only where the database can be written
     if !app.config.config_is_read_only && app.api.values().any(|entry| entry.is_log) {
