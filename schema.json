@@ -64,7 +64,7 @@
       "primary_key": ["id"],
       "unique": [],
       "index": [
-        {"method": "brin", "on": "created_at"},
+        {"method": "btree", "on": "created_at"},
         {"method": "btree", "on": "created_by_id, created_at"}
       ],
       "check": [

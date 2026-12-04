@@ -8,7 +8,7 @@ use std::time::{Duration, SystemTime};
 use deadpool_postgres::Pool;
 use tokio::sync::Notify;
 
-use crate::constant::{LOG_BUFFER_ROWS_MAX, LOG_ERROR_LENGTH_MAX, LOG_FLUSH_ROWS, LOG_FLUSH_SEC, LOG_METHOD, LOG_RETENTION_CHECK_SEC, LOG_RETENTION_DAY};
+use crate::constant::{LOG_RETENTION_BATCH_ROWS, LOG_BUFFER_ROWS_MAX, LOG_ERROR_LENGTH_MAX, LOG_FLUSH_ROWS, LOG_FLUSH_SEC, LOG_METHOD, LOG_RETENTION_CHECK_SEC, LOG_RETENTION_DAY};
 use crate::App;
 
 // A request's name, as its two numbers: the text (on the answer, and in the log) is made when it is sent or written.
@@ -166,12 +166,19 @@ pub fn retention_start(app: App) {
             timer.tick().await;
             let deleted = async {
                 let client = app.pool.get().await.map_err(|error| error.to_string())?;
-                let mut client = client;
-                // many rows may go at once: this has no time limit of the connection's
-                let transaction = client.transaction().await.map_err(|error| error.to_string())?;
-                transaction.batch_execute("SET LOCAL statement_timeout = 0").await.map_err(|error| error.to_string())?;
-                let deleted = transaction.execute("DELETE FROM log_api WHERE created_at < now() - make_interval(days => $1)", &[&LOG_RETENTION_DAY]).await.map_err(|error| error.to_string())?;
-                transaction.commit().await.map_err(|error| error.to_string())?;
+                // a day of a busy server is millions of rows: they go LOG_RETENTION_BATCH_ROWS at a
+                // time, the oldest first, each batch its own short transaction. One long delete
+                // would hold back the cleanup of every table for as long as it ran, and send a
+                // read replica all of it at once
+                let statement = crate::postgres::kept(&client, "DELETE FROM log_api WHERE id IN (SELECT id FROM log_api WHERE created_at < now() - make_interval(days => $1) ORDER BY created_at LIMIT $2)", &[]).await.map_err(|error| error.to_string())?;
+                let mut deleted = 0;
+                loop {
+                    let batch = client.execute(&statement, &[&LOG_RETENTION_DAY, &LOG_RETENTION_BATCH_ROWS]).await.map_err(|error| error.to_string())?;
+                    deleted += batch;
+                    if batch < u64::try_from(LOG_RETENTION_BATCH_ROWS).unwrap_or(u64::MAX) {
+                        break;
+                    }
+                }
                 Ok::<u64, String>(deleted)
             };
             match deleted.await {

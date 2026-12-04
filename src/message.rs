@@ -167,7 +167,15 @@ const THREAD: &str = "((m.created_by_id = $1 AND m.received_by_id = $2 AND NOT m
 // mark it read: that is its own route.
 pub async fn thread(app: &AppState, caller: i64, query: &Query) -> Result<Vec<u8>, Failure> {
     let (user, limit, after) = (query.user(caller)?, query.limit()?, query.number("after")?);
-    let sql = format!("SELECT row_to_json(x)::text, x.id FROM (SELECT m.id, m.created_at, m.created_by_id, m.received_by_id, m.description, m.read_at FROM message m WHERE {THREAD} AND ($3::bigint IS NULL OR m.id < $3) ORDER BY m.id DESC LIMIT $4) x");
+    // each direction is read from its own index, newest first, only as far as the page goes, and
+    // the two are joined: asked as one condition with an OR, Postgres would read the whole
+    // conversation for every page of it
+    const COLUMNS: &str = "m.id, m.created_at, m.created_by_id, m.received_by_id, m.description, m.read_at";
+    const PAGE: &str = "m.id < coalesce($3::bigint, 9223372036854775807) ORDER BY m.id DESC LIMIT $4";
+    let sql = format!(
+        "SELECT row_to_json(x)::text, x.id FROM (SELECT * FROM ((SELECT {COLUMNS} FROM message m WHERE m.created_by_id = $1 AND m.received_by_id = $2 AND NOT m.is_creator_deleted AND {PAGE}) \
+         UNION ALL (SELECT {COLUMNS} FROM message m WHERE m.created_by_id = $2 AND m.received_by_id = $1 AND NOT m.is_receiver_deleted AND {PAGE})) both_ways ORDER BY id DESC LIMIT $4) x"
+    );
     rows(app, &sql, &[&caller, &user, &after, &(limit + 1)], limit).await
 }
 

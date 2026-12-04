@@ -150,6 +150,8 @@ pub const LOG_ERROR_LENGTH_MAX: usize = 500;
 // rows older than this are deleted, once at start and then every LOG_RETENTION_CHECK_SEC
 pub const LOG_RETENTION_DAY: i32 = 30;
 pub const LOG_RETENTION_CHECK_SEC: u64 = 24 * 3600;
+// how many old rows one statement of the cleanup deletes
+pub const LOG_RETENTION_BATCH_ROWS: i64 = 10_000;
 pub const LOG_TABLE: &str = "log_api";
 // the code of each method in `log_api.method`; HEAD is logged as the GET it is answered by
 pub const LOG_METHOD: [(&str, i16); 5] = [("GET", 1), ("POST", 2), ("PUT", 3), ("PATCH", 4), ("DELETE", 5)];
