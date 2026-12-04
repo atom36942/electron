@@ -1,0 +1,39 @@
+# Every push and pull request: build, then every test against a throwaway Postgres.
+name: test
+on:
+  push:
+  pull_request:
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:18
+        env:
+          POSTGRES_PASSWORD: postgres
+          POSTGRES_DB: electron_agent
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      # the tests read the database and the root password from .env, as a project's server does; these are test values
+      - name: Write the test settings
+        run: |
+          cat > .env <<'SETTINGS'
+          config_postgres_url=postgres://postgres:postgres@localhost:5432/electron_agent?sslmode=disable
+          config_token_secret_key=0123456789abcdef0123456789abcdef
+          config_root_user_password=password-for-tests
+          config_is_read_only=false
+          config_signup_role=2
+          config_is_behind_proxy=false
+          config_cors_origin=none
+          SETTINGS
+      - run: cargo build --release
+      - run: cargo test --release

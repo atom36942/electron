@@ -26,6 +26,12 @@ You need Rust and a Postgres database.
 cargo run --release
 ```
 
+To see what a start would change in the database, without changing anything:
+
+```bash
+cargo run --release -- schema-plan
+```
+
 It listens on port 3000 (set `PORT` for another). Every setting is mandatory, and anything wrong stops the start with a message that names the problem.
 
 ## What you get
@@ -71,7 +77,7 @@ relation=[{"table":"users","from":"parent_id","to":"id","take":"row"},{"table":"
 
 ## The log
 
-A route with `"is_log": true` in `api.json` writes one row per request to the table `log_api`: who called, which route, the answer's code, how long it took and the error if any. Never a body, so no password reaches it. Rows are written in batches every few seconds, and kept 30 days.
+A route with `"is_log": true` in `api.json` writes one row per request to the table `log_api`: who called, which route, the answer's code, how long it took and the error if any. Never a body, so no password reaches it. Rows are written in batches every few seconds, and kept 30 days. Every answer carries `x-request-id`, which is also in its log row, so a call someone reports can be found.
 
 ## A database in the cloud
 

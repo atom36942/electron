@@ -153,7 +153,7 @@ async fn log_api(app: &AppState) -> Result<Vec<u8>, Failure> {
          LEFT JOIN (SELECT date_trunc('day', created_at AT TIME ZONE 'UTC') AS bucket, count(*) AS requests, count(*) FILTER (WHERE status_code >= 400) AS errors, round(avg(response_time_ms))::integer AS avg_ms \
          FROM log_api WHERE created_at >= (date_trunc('day', now() AT TIME ZONE 'UTC') - make_interval(days => $1 - 1)) AT TIME ZONE 'UTC' GROUP BY 1) c ON c.bucket = s.bucket";
     let latest = format!(
-        "SELECT coalesce(json_agg(e), '[]')::text FROM (SELECT l.created_at, coalesce(a.key, l.api_id::text) AS api, l.status_code, l.response_time_ms, l.created_by_id AS user_id, u.username, l.error \
+        "SELECT coalesce(json_agg(e), '[]')::text FROM (SELECT l.created_at, coalesce(a.key, l.api_id::text) AS api, l.status_code, l.response_time_ms, l.created_by_id AS user_id, u.username, l.error, l.request_id \
          FROM (SELECT * FROM log_api WHERE created_at >= now() - make_interval(hours => $1) AND status_code >= 400 ORDER BY created_at DESC LIMIT {MONITOR_ROWS}) l {ROUTE_JOIN} LEFT JOIN users u ON u.id = l.created_by_id ORDER BY l.created_at DESC) e"
     );
     let mut found = texts(app, &[(&counted, &[&MONITOR_LOG_HOUR, &ids, &keys]), (&callers, &[&MONITOR_LOG_HOUR]), (TIMELINE, &[&MONITOR_TIMELINE_DAY]), (&latest, &[&MONITOR_LOG_HOUR, &ids, &keys])]).await?.into_iter();

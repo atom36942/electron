@@ -214,6 +214,7 @@ pub fn create(app: App) -> Router {
         .method_not_allowed_fallback(async || method_not_allowed())
         // last, so it is around everything: the answers above for no route and no method too
         .layer(axum::middleware::from_fn_with_state(app.clone(), middleware::cors))
+        .layer(axum::middleware::from_fn(middleware::outer))
         .with_state(app)
 }
 

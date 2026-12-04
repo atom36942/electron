@@ -1010,7 +1010,7 @@ const renderLogApi = r => {
   + `<div class="two">${table("Busiest APIs", [...API_COLS, ["Failed", x => formatNumber(x.errors), "num"], ["Avg", x => formatMs(x.avg_ms), "num"], ["p95", x => formatMs(x.p95_ms), "num"]], c.paths)}`
   + `${table("Slowest APIs", [...API_COLS, ["Avg", x => formatMs(x.avg_ms), "num"], ["p95", x => formatMs(x.p95_ms), "num"], ["Max", x => formatMs(x.max_ms), "num"]], c.slowest)}</div>`
   + table("Failing APIs", [["API", g => apiPath(g.api)], ["Status", g => statusPill(g.status_code)], ["Count", g => formatNumber(g.requests), "num"], ["Last seen", g => esc(formatTime(g.last_at))]], c.failing)
-  + table("Latest failed requests", [["Time", x => esc(formatTime(x.created_at))], ["API", x => apiPath(x.api)], ["Status", x => statusPill(x.status_code)], ["User", userCell], ["Time taken", x => formatMs(x.response_time_ms), "num"], ["Error", x => esc(x.error || "—"), "wrap-text muted"]], r.latest);
+  + table("Latest failed requests", [["Time", x => esc(formatTime(x.created_at))], ["API", x => apiPath(x.api)], ["Status", x => statusPill(x.status_code)], ["User", userCell], ["Time taken", x => formatMs(x.response_time_ms), "num"], ["Error", x => esc(x.error || "—"), "wrap-text muted"], ["Request", x => `<span class="mono">${esc(x.request_id || "—")}</span>`]], r.latest);
 };
 
 /* ==== view: database ==== */

@@ -55,6 +55,12 @@ pub type App = Arc<AppState>;
 
 #[tokio::main]
 async fn main() {
+    // `electron` serves; `electron schema-plan` shows what a start would change in the database and ends
+    let is_schema_plan = match std::env::args().nth(1).as_deref() {
+        None => false,
+        Some(constant::COMMAND_SCHEMA_PLAN) => true,
+        Some(other) => stop(&[format!("'{other}' is not a command: start with no word to serve, or with '{}' to see what a start would change in the database", constant::COMMAND_SCHEMA_PLAN)]),
+    };
     // 1. the settings
     let load::Loaded { config, source, postgres_schema, api, access, signup_role } = match load::read(&router::keys()) {
         Ok(loaded) => loaded,
@@ -84,6 +90,19 @@ async fn main() {
         stop(&[error]);
     }
     println!("electron: postgres connected");
+    if is_schema_plan {
+        match migrate::preview(&pool, &postgres_schema).await {
+            Ok((changed, _)) if changed.is_empty() => println!("electron: schema plan: nothing to change"),
+            Ok((changed, statements)) => {
+                println!("electron: schema plan: a start would change {} (nothing is applied now):", changed.len());
+                changed.iter().for_each(|change| println!("  {change}"));
+                println!("electron: schema plan: the SQL it would run:");
+                statements.iter().for_each(|statement| println!("  {statement};"));
+            }
+            Err(errors) => stop(&errors),
+        }
+        return;
+    }
 
     // 3. the schema: applied, or on a read replica only checked
     if config.config_is_read_only {

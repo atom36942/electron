@@ -2098,3 +2098,59 @@ fn an_admin_runs_sql_that_only_reads() {
     sql(&format!("DELETE FROM test WHERE code = '{mark}'"));
     sql(&format!("BEGIN; ALTER TABLE users DISABLE TRIGGER electron_delete_disabled; DELETE FROM users WHERE id = {user_id}; ALTER TABLE users ENABLE TRIGGER electron_delete_disabled; COMMIT"));
 }
+
+// Every answer carries the browser protections and its request's name; a large JSON answer is
+// sent compressed to a caller that reads gzip; the name is in the request's log line.
+#[test]
+fn every_answer_is_protected_named_and_a_large_one_compressed() {
+    const PORT: u16 = 8078;
+    let deployment = Deployment::new("outer");
+    deployment.schema(include_str!("../schema.json"));
+    deployment.access(include_str!("../access.json"));
+    deployment.api(include_str!("../api.json"));
+    let _server = deployment.serve(PORT);
+    let gzip = [("Accept-Encoding", "gzip")];
+    for path in ["/health", "/nothing", "/page/api", "/openapi.json"] {
+        let head = head_of(PORT, path, &[]).to_lowercase();
+        assert!(head.contains("x-content-type-options: nosniff") && head.contains("x-frame-options: deny") && head.contains("referrer-policy: no-referrer"), "{path}: {head}");
+        // only a page says what it may load
+        assert_eq!(head.contains("content-security-policy: default-src 'self'"), path == "/page/api", "{path}: {head}");
+    }
+    // small: as it is; large: compressed, and only for a caller that reads it; a file never
+    let small = head_of(PORT, "/health", &gzip).to_lowercase();
+    assert!(!small.contains("content-encoding") && small.contains("vary: accept-encoding"), "{small}");
+    let mark = format!("electron_test_outer_{}", std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos());
+    sql(&format!("INSERT INTO test (title, code, type) SELECT 'a row long enough to make the answer large when twenty are read', '{mark}', g FROM generate_series(1, 20) g"));
+    let large = with_query("/public/object-read/test", &[("filter", &format!(r#"[["code","=","{mark}"]]"#))]);
+    assert!(head_of(PORT, &large, &gzip).to_lowercase().contains("content-encoding: gzip"));
+    assert!(!head_of(PORT, &large, &[]).to_lowercase().contains("content-encoding"));
+    assert_eq!(call(PORT, "GET", &large, None, Value::Null).1["message"]["rows"].as_array().unwrap().len(), 20);
+
+    // the name on the answer is the one in the log, and no two requests share one
+    let name = |head: &str| head.lines().find_map(|line| line.to_lowercase().strip_prefix("x-request-id: ").map(str::to_string)).expect("the answer names its request");
+    let (first, second) = (name(&head_of(PORT, "/public/object-read/test?limit=1", &[])), name(&head_of(PORT, "/public/object-read/test?limit=1", &[])));
+    assert!(first != second && first.len() > 10);
+    let logged = |id: &str| (0..100).any(|_| sql(&format!("SELECT count(*) FROM log_api WHERE request_id = '{id}'")) == ["1"] || { std::thread::sleep(Duration::from_millis(100)); false });
+    assert!(logged(&first) && logged(&second), "the log lines carry the names");
+
+    sql(&format!("DELETE FROM test WHERE code = '{mark}'"));
+}
+
+// `electron schema-plan` shows what a start would change and changes nothing.
+#[test]
+fn the_schema_plan_shows_what_a_start_would_change() {
+    let name = format!("electron_test_plan_{}", std::process::id());
+    let deployment = Deployment::new("plan");
+    deployment.schema(&schema_plain(&name));
+    deployment.access(ACCESS_EMPTY);
+    deployment.api(&api_unlogged());
+    let run = |word: &str| {
+        let output = deployment.command(&postgres_url()).arg(word).output().expect("the server binary starts");
+        (output.status.code(), String::from_utf8_lossy(&output.stdout).to_string(), String::from_utf8_lossy(&output.stderr).to_string())
+    };
+    let (code, out, _) = run("schema-plan");
+    assert!(code == Some(0) && out.contains("schema plan: a start would change 1 (nothing is applied now):") && out.contains(&format!("CREATE TABLE \"{name}\"")), "{out}");
+    assert_eq!(sql(&format!("SELECT count(*) FROM information_schema.tables WHERE table_name = '{name}'")), ["0"]);
+    let (code, _, error) = run("plan");
+    assert!(code == Some(1) && error.contains("'plan' is not a command"), "{error}");
+}

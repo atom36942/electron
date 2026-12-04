@@ -58,7 +58,8 @@
         {"name": "status_code", "datatype": "smallint", "is_not_null": true, "default": null, "identity": null, "old_name": null},
         {"name": "response_time_ms", "datatype": "integer", "is_not_null": true, "default": null, "identity": null, "old_name": null},
         {"name": "ip_address", "datatype": "text", "is_not_null": false, "default": null, "identity": null, "old_name": null},
-        {"name": "error", "datatype": "text", "is_not_null": false, "default": null, "identity": null, "old_name": null}
+        {"name": "error", "datatype": "text", "is_not_null": false, "default": null, "identity": null, "old_name": null},
+        {"name": "request_id", "datatype": "text", "is_not_null": false, "default": null, "identity": null, "old_name": null}
       ],
       "primary_key": ["id"],
       "unique": [],

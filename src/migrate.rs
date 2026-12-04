@@ -394,6 +394,20 @@ async fn apply_locked(client: &mut Object, schema: &Schema) -> Result<Vec<String
     Ok(plan.changed)
 }
 
+// The dry run (`electron schema-plan`): what `apply` would change and the SQL it would run, read
+// from the database as it is now. Nothing is applied. What `apply` would refuse is the error.
+pub async fn preview(pool: &Pool, schema: &Schema) -> Result<(Vec<String>, Vec<String>), Vec<String>> {
+    let client = pool.get().await.map_err(|error| vec![format!("postgres cannot be reached: {error}")])?;
+    let state = state_read(&client, schema).await.map_err(failed)?;
+    let plan = plan(&client, schema, &state).await.map_err(failed)?;
+    if !plan.errors.is_empty() {
+        return Err(plan.errors);
+    }
+    // the functions every start writes again are not a change
+    let statements = plan.statements.into_iter().filter(|statement| statement != FUNCTIONS).chain(plan.indexes.into_iter().map(|(_, statement)| statement)).map(|statement| statement.trim().to_string()).collect();
+    Ok((plan.changed, statements))
+}
+
 // Read-only mode changes nothing, so it checks instead: every table and column of the schema is
 // in the database as written.
 pub async fn verify(pool: &Pool, schema: &Schema) -> Result<(), Vec<String>> {

@@ -1,5 +1,7 @@
 // Electron's built-in values. Not settings: changing one means a new build.
 
+// the one word Electron may be started with: it shows what a start would change in the database, and ends
+pub const COMMAND_SCHEMA_PLAN: &str = "schema-plan";
 pub const PORT: u16 = 3000;
 // The host sets the port through this environment variable (Azure and others do).
 pub const PORT_ENV: &str = "PORT";
@@ -98,7 +100,7 @@ pub const LOG_TABLE: &str = "log_api";
 // the code of each method in `log_api.method`; HEAD is logged as the GET it is answered by
 pub const LOG_METHOD: [(&str, i16); 5] = [("GET", 1), ("POST", 2), ("PUT", 3), ("PATCH", 4), ("DELETE", 5)];
 // what a line holds, as `schema.json` must list it
-pub const LOG_COLUMN: [(&str, &str); 8] = [("created_at", "timestamptz"), ("created_by_id", "bigint"), ("api_id", "smallint"), ("method", "smallint"), ("status_code", "smallint"), ("response_time_ms", "integer"), ("ip_address", "text"), ("error", "text")];
+pub const LOG_COLUMN: [(&str, &str); 9] = [("request_id", "text"), ("created_at", "timestamptz"), ("created_by_id", "bigint"), ("api_id", "smallint"), ("method", "smallint"), ("status_code", "smallint"), ("response_time_ms", "integer"), ("ip_address", "text"), ("error", "text")];
 
 // the routes that read the log: each needs the table while it is on
 pub const LOG_READ_ROUTE: [&str; 2] = ["GET /my/api-usage", "GET /admin/monitor"];
@@ -172,7 +174,17 @@ pub const CORS_ORIGIN_NONE: &str = "none";
 pub const CORS_ORIGIN_ANY: &str = "*";
 pub const CORS_MAX_AGE_SEC: u64 = 600;
 pub const CORS_ALLOW_HEADER: &str = "authorization, content-type";
-pub const CORS_EXPOSE_HEADER: &str = "retry-after, x-cache";
+pub const CORS_EXPOSE_HEADER: &str = "retry-after, x-cache, x-request-id";
+// every answer carries these, so a browser does not guess a type, show the answer inside another
+// site's page, or pass its address on
+pub const SECURITY_HEADER: [(&str, &str); 3] = [("x-content-type-options", "nosniff"), ("x-frame-options", "DENY"), ("referrer-policy", "no-referrer")];
+// what a page packed in the program may load: its own code and style (written inside it), images
+// of its own, and calls to any address (the API page's runner sends a pasted request anywhere)
+pub const PAGE_CONTENT_POLICY: &str = "default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; connect-src *; frame-ancestors 'none'; base-uri 'none'; object-src 'none'";
+// a JSON answer of this size or more is sent compressed to a caller that reads gzip
+pub const COMPRESS_BYTES_MIN: usize = 1024;
+// the name of one request, on its answer and in its log line
+pub const REQUEST_ID_HEADER: &str = "x-request-id";
 // cache: the answers kept in memory. All of them together, one alone (a larger one is not kept),
 // and the longest a route may keep one.
 pub const CACHE_BYTES_MAX: usize = 64 * 1024 * 1024;

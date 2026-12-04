@@ -14,7 +14,7 @@ use axum::response::{IntoResponse, Response};
 use futures_util::FutureExt;
 use serde::{Deserialize, Serialize};
 
-use crate::constant::{IMPORT_BODY_BYTES_MAX, API_METHOD, CACHE_HEADER, CACHE_HEADER_HIT, CORS_ALLOW_HEADER, CORS_EXPOSE_HEADER, CORS_MAX_AGE_SEC, CORS_ORIGIN_ANY, CORS_ORIGIN_NONE, PROXY_ADDRESS_HEADER, RATE_LIMIT_CLEANUP_SEC, REQUEST_BODY_BYTES_MAX};
+use crate::constant::{IMPORT_BODY_BYTES_MAX, API_METHOD, CACHE_HEADER, CACHE_HEADER_HIT, CORS_ALLOW_HEADER, CORS_EXPOSE_HEADER, CORS_MAX_AGE_SEC, CORS_ORIGIN_ANY, CORS_ORIGIN_NONE, PROXY_ADDRESS_HEADER, RATE_LIMIT_CLEANUP_SEC, REQUEST_BODY_BYTES_MAX, COMPRESS_BYTES_MIN, PAGE_CONTENT_POLICY, REQUEST_ID_HEADER, SECURITY_HEADER};
 use crate::load::written;
 use crate::log;
 use crate::response::{method_not_allowed, route_not_found, Failure, FailureMessage};
@@ -153,8 +153,57 @@ pub async fn cors(State(app): State<App>, request: Request, next: Next) -> Respo
     response
 }
 
+// Around everything, the answers for no route and no method too. Every answer tells a browser
+// not to guess its type, not to show it inside another site's page and not to pass its address
+// on; a page also says what it may load (`PAGE_CONTENT_POLICY`). A JSON answer of
+// COMPRESS_BYTES_MIN or more is sent compressed to a caller that reads gzip; a file (an export)
+// and an answer already compressed are passed on as they are.
+pub async fn outer(request: Request, next: Next) -> Response {
+    let is_gzip_read = crate::response::accepts_gzip(request.headers());
+    let mut response = next.run(request).await;
+    let headers = response.headers_mut();
+    for (name, value) in SECURITY_HEADER {
+        headers.insert(header::HeaderName::from_static(name), header::HeaderValue::from_static(value));
+    }
+    let content_type = headers.get(header::CONTENT_TYPE).and_then(|value| value.to_str().ok()).unwrap_or_default().to_string();
+    if content_type.starts_with("text/html") {
+        headers.insert(header::CONTENT_SECURITY_POLICY, header::HeaderValue::from_static(PAGE_CONTENT_POLICY));
+    }
+    if !content_type.starts_with("application/json") || headers.contains_key(header::CONTENT_ENCODING) {
+        return response;
+    }
+    // what is sent depends on what the caller reads, which anything keeping the answer must know
+    headers.append(header::VARY, header::HeaderValue::from_static("accept-encoding"));
+    if !is_gzip_read {
+        return response;
+    }
+    let (mut parts, body) = response.into_parts();
+    let Ok(bytes) = axum::body::to_bytes(body, usize::MAX).await else {
+        return Failure::new(StatusCode::INTERNAL_SERVER_ERROR, "something went wrong").into_response();
+    };
+    match Some(&bytes).filter(|bytes| bytes.len() >= COMPRESS_BYTES_MIN).and_then(|bytes| crate::response::compress_fast(bytes)).filter(|compressed| compressed.len() < bytes.len()) {
+        Some(compressed) => {
+            parts.headers.remove(header::CONTENT_LENGTH);
+            parts.headers.insert(header::CONTENT_ENCODING, header::HeaderValue::from_static(crate::response::COMPRESSION));
+            Response::from_parts(parts, axum::body::Body::from(compressed))
+        }
+        None => Response::from_parts(parts, axum::body::Body::from(bytes)),
+    }
+}
+
+// A name for one request, unlike any other's: when this server started (to the second, with its
+// process) and the request's number since. It is on the answer (`REQUEST_ID_HEADER`) and in the
+// request's log line, so a call someone reports is found in the log.
+fn request_id() -> String {
+    static START: std::sync::OnceLock<u64> = std::sync::OnceLock::new();
+    static NUMBER: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let start = START.get_or_init(|| (SystemTime::now().duration_since(SystemTime::UNIX_EPOCH).map_or(0, |since| since.as_secs()) << 24) ^ u64::from(std::process::id()));
+    format!("{start:014x}-{:x}", NUMBER.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1)
+}
+
 pub async fn check(State(app): State<App>, ConnectInfo(address): ConnectInfo<SocketAddr>, request: Request, next: Next) -> Response {
     let (created_at, started) = (SystemTime::now(), Instant::now());
+    let request_id = request_id();
     // 1. the entry: a HEAD request is answered by its GET route
     let Some(path) = request.extensions().get::<MatchedPath>() else { return route_not_found().into_response() };
     let method = if request.method() == Method::HEAD { Method::GET } else { request.method().clone() };
@@ -167,7 +216,10 @@ pub async fn check(State(app): State<App>, ConnectInfo(address): ConnectInfo<Soc
     let mut user_id = None;
     let response = answer(&app, entry, address, request, next, &mut user_id).await;
     // a body over the limit is refused before the route reads it: answered in Electron's shape
-    let response = if response.status() == StatusCode::PAYLOAD_TOO_LARGE { Failure::new(StatusCode::PAYLOAD_TOO_LARGE, format!("the body is larger than {body_bytes_max} bytes")).into_response() } else { response };
+    let mut response = if response.status() == StatusCode::PAYLOAD_TOO_LARGE { Failure::new(StatusCode::PAYLOAD_TOO_LARGE, format!("the body is larger than {body_bytes_max} bytes")).into_response() } else { response };
+    if let Ok(value) = header::HeaderValue::from_str(&request_id) {
+        response.headers_mut().insert(REQUEST_ID_HEADER, value);
+    }
 
     // 6. the log: never on a read replica, where nothing can be written
     if entry.is_log && !app.config.config_is_read_only {
@@ -180,6 +232,7 @@ pub async fn check(State(app): State<App>, ConnectInfo(address): ConnectInfo<Soc
             response_time_ms: i32::try_from(started.elapsed().as_millis()).unwrap_or(i32::MAX),
             ip_address: address.to_string(),
             error: response.extensions().get::<FailureMessage>().map(|message| message.0.clone()),
+            request_id,
         });
     }
     response

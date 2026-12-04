@@ -62,7 +62,7 @@ impl Kept {
         if request.get(header::IF_NONE_MATCH) == Some(&self.mark) {
             return (StatusCode::NOT_MODIFIED, head).into_response();
         }
-        let accepts = request.get(header::ACCEPT_ENCODING).and_then(|value| value.to_str().ok()).is_some_and(|value| value.split(',').any(|part| part.trim().split(';').next() == Some(COMPRESSION)));
+        let accepts = accepts_gzip(request);
         let content_type = [(header::CONTENT_TYPE, self.content_type.clone())];
         match &self.compressed {
             Some(compressed) if accepts => (head, content_type, [(header::CONTENT_ENCODING, HeaderValue::from_static(COMPRESSION))], compressed.clone()).into_response(),
@@ -71,7 +71,20 @@ impl Kept {
     }
 }
 
-const COMPRESSION: &str = "gzip";
+pub const COMPRESSION: &str = "gzip";
+
+// The caller says it reads a gzip body.
+pub fn accepts_gzip(request: &HeaderMap) -> bool {
+    request.get(header::ACCEPT_ENCODING).and_then(|value| value.to_str().ok()).is_some_and(|value| value.split(',').any(|part| part.trim().split(';').next() == Some(COMPRESSION)))
+}
+
+// A body compressed for one answer: quickly, since it is done on each request.
+pub fn compress_fast(body: &[u8]) -> Option<Bytes> {
+    use std::io::Write;
+    let mut encoder = flate2::write::GzEncoder::new(Vec::with_capacity(body.len() / 4), flate2::Compression::fast());
+    encoder.write_all(body).ok()?;
+    encoder.finish().ok().map(Bytes::from)
+}
 
 // Done once per kept answer at startup, so the strongest level costs nothing per request.
 fn compress(body: &[u8]) -> Option<Bytes> {

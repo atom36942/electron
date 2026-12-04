@@ -128,10 +128,16 @@ The rows of any table but `users` and the log, written through the object routes
 - `users` and the log table are never written here: startup refuses them under an object write route (`'POST /my/object-create/{table}': table 'users' is never written through an object route`).
 - The write routes ship with the table `test` under each, like the read routes (`owner_column`: `created_by_id` on `/my`).
 
+## Every answer (`middleware::outer`, around everything)
+The outermost layer, so it also covers the answers for no route and no method. It needs no setting.
+- Browser protections on every answer (`SECURITY_HEADER`): `x-content-type-options: nosniff`, `x-frame-options: DENY`, `referrer-policy: no-referrer`. A page (`text/html`) also carries `content-security-policy` (`PAGE_CONTENT_POLICY`): its own code and style, written inside it, images of its own, calls to any address (the API page's runner sends a pasted request anywhere), and no framing.
+- Compression: a JSON answer of `COMPRESS_BYTES_MIN` (1024) bytes or more is sent as gzip to a caller that says it reads gzip (`accept-encoding`), with `vary: accept-encoding`. Done quickly on each request, after the cache, which keeps the plain answer. A file (an export) is passed on as it is; a page and the API list are compressed once at startup (`response::Kept`). Measured: 200 rows of `test`, 100 KB, sent as 14 KB.
+- Request id: every request that reaches a route gets a name (`x-request-id`, `middleware::request_id`: when the server started, with its process, and the request's number since), on its answer and in its `log_api` line (`request_id`), so a call someone reports is found in the log. A browser page on another origin may read it (`CORS_EXPOSE_HEADER`). The monitor lists it beside each failed request.
+
 ## Startup (`src/main.rs`, only startup, in this order)
 1. Read and check the settings, `schema.json`, `api.json` and `access.json` (`src/load.rs`, `src/schema.rs`, `src/access.rs`), and that `api.json` matches the routes and `access.json` the schema.
 2. Open the Postgres pool and run one query (`src/postgres.rs`); stop if it does not answer.
-3. Apply the schema (`src/migrate.rs`); read-only: only check it against the database.
+3. Apply the schema (`src/migrate.rs`); read-only: only check it against the database. Started as `electron schema-plan` (`COMMAND_SCHEMA_PLAN`), it stops here instead: it prints what a start would change and the SQL it would run (`migrate::preview`), applies nothing, and ends; what a start would refuse is printed as the error. Any other word is refused.
 4. Set the root user (`src/users.rs`), when `is_root_user_set` and not read-only.
 5. Serve, with the timers of the rate limit and the log. Asked to stop, finish the requests in progress and write the waiting log lines.
 
@@ -263,7 +269,7 @@ The API log read back. Both routes only read, inside a read-only transaction sto
 
 ## API log (`src/log.rs`, table `log_api`)
 One row per request to a route whose entry has `is_log: true`, whatever its answer (also 401, 403, 429 and a route switched off).
-- A row holds: `created_at` (when the request arrived), `created_by_id` (the token's user, or null), `api_id` (the route's id), `method` (1 GET, 2 POST, 3 PUT, 4 PATCH, 5 DELETE), `status_code`, `response_time_ms`, `ip_address` (the caller, as the rate limit sees it), `error` (the failure's message, cut at `LOG_ERROR_LENGTH_MAX`). Never a body or a query string, so no password or personal data reaches the log.
+- A row holds: `request_id` (the name on the answer, `x-request-id`), `created_at` (when the request arrived), `created_by_id` (the token's user, or null), `api_id` (the route's id), `method` (1 GET, 2 POST, 3 PUT, 4 PATCH, 5 DELETE), `status_code`, `response_time_ms`, `ip_address` (the caller, as the rate limit sees it), `error` (the failure's message, cut at `LOG_ERROR_LENGTH_MAX`). Never a body or a query string, so no password or personal data reaches the log.
 - A request never waits for it: its line goes into memory (`log::Buffer`) and the lines are written together in one statement, every `LOG_FLUSH_SEC` (5) or as soon as `LOG_FLUSH_ROWS` (5000) wait: few big writes, not many small ones. Lines that could not be written wait for the next try, up to `LOG_BUFFER_ROWS_MAX`; beyond it the oldest are dropped.
 - Asked to stop (Ctrl+C, or the host's terminate signal), the server finishes the requests in progress, writes the waiting lines and ends. Killed outright, it loses at most the last `LOG_FLUSH_SEC` of lines.
 - `log_api` is set for fast writes and little storage: its indexes besides the primary key are a `btree` on `created_by_id, created_at` (a user's own usage, `monitor.rs`) and a `brin` on `created_at` (kilobytes for millions of rows, since rows arrive in time order), which is also what the cleanup and a search by time use. Add a btree in `schema.json` only when a real query needs one; each costs write speed and about as much space as the rows.
@@ -334,8 +340,9 @@ A database tool beside Electron, separate from Electron's own database: it conne
 - Where it differs from Atom's PgWeb: a type the writer does not know (interval, range, geometry) shows as Postgres writes it; a script of several statements answers the rows of its last statement (as text) or `OK: N statements`; a statement without rows answers its status rebuilt from its first words (`UPDATE 3`).
 
 ## Run and test
-- Run: `cargo run --release` (port 3000, or `PORT`). The release build is optimised as one piece and stripped (`[profile.release]` in `Cargo.toml`): a 4 MB program that holds about 4 MB of memory when idle, plus 19 MB for each password being hashed at that moment.
+- Run: `cargo run --release` (port 3000, or `PORT`). Dry run of the schema: `cargo run --release -- schema-plan`. The release build is optimised as one piece and stripped (`[profile.release]` in `Cargo.toml`): a 4 MB program that holds about 4 MB of memory when idle, plus 19 MB for each password being hashed at that moment.
 - Test: `cargo test --release`. `tests/api.rs` starts the real server against the database of `.env`, which must be a throwaway local one, never a real one; its tables are named `electron_test_*`.
+- `.github/workflows/test.yml` runs the build and every test on each push and pull request, against a throwaway Postgres with test settings it writes itself. It runs once the repo is on GitHub.
 - `README.md` is the short page for a person: what Electron is, the settings, how to run it. Keep it in step with this file.
 - Never print `.env` values (key names only). Commit and push only when asked.
 

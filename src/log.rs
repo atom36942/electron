@@ -19,6 +19,7 @@ pub struct Line {
     pub response_time_ms: i32,
     pub ip_address: String,
     pub error: Option<String>,
+    pub request_id: String,
 }
 
 // The code of a method in `log_api.method` (`LOG_METHOD`); HEAD is the GET it is answered by.
@@ -84,8 +85,8 @@ pub async fn flush(pool: &Pool, buffer: &Buffer) {
         let client = pool.get().await.map_err(|error| error.to_string())?;
         let statement = client
             .prepare_cached(
-                "INSERT INTO log_api (created_at, created_by_id, api_id, method, status_code, response_time_ms, ip_address, error)
-                 SELECT * FROM unnest($1::timestamptz[], $2::bigint[], $3::smallint[], $4::smallint[], $5::smallint[], $6::integer[], $7::text[], $8::text[])",
+                "INSERT INTO log_api (created_at, created_by_id, api_id, method, status_code, response_time_ms, ip_address, error, request_id)
+                 SELECT * FROM unnest($1::timestamptz[], $2::bigint[], $3::smallint[], $4::smallint[], $5::smallint[], $6::integer[], $7::text[], $8::text[], $9::text[])",
             )
             .await
             .map_err(|error| error.to_string())?;
@@ -97,7 +98,8 @@ pub async fn flush(pool: &Pool, buffer: &Buffer) {
         let response_time_ms: Vec<i32> = lines.iter().map(|line| line.response_time_ms).collect();
         let ip_address: Vec<&str> = lines.iter().map(|line| line.ip_address.as_str()).collect();
         let error: Vec<Option<&str>> = lines.iter().map(|line| line.error.as_deref()).collect();
-        client.execute(&statement, &[&created_at, &created_by_id, &api_id, &method, &status_code, &response_time_ms, &ip_address, &error]).await.map_err(|error| error.to_string())
+        let request_id: Vec<&str> = lines.iter().map(|line| line.request_id.as_str()).collect();
+        client.execute(&statement, &[&created_at, &created_by_id, &api_id, &method, &status_code, &response_time_ms, &ip_address, &error, &request_id]).await.map_err(|error| error.to_string())
     };
     if let Err(error) = written.await {
         eprintln!("electron: log: {} lines wait for the next try: {error}", lines.len());
@@ -143,7 +145,7 @@ mod tests {
     use super::*;
 
     fn line(api_id: i16, error: Option<&str>) -> Line {
-        Line { created_at: SystemTime::now(), created_by_id: None, api_id, method: 1, status_code: 200, response_time_ms: 1, ip_address: "127.0.0.1".to_string(), error: error.map(str::to_string) }
+        Line { created_at: SystemTime::now(), created_by_id: None, api_id, method: 1, status_code: 200, response_time_ms: 1, ip_address: "127.0.0.1".to_string(), error: error.map(str::to_string), request_id: String::new() }
     }
 
     #[test]
