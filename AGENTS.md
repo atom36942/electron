@@ -156,9 +156,9 @@ Every route is listed there once with what it takes (`.add(Method::GET, "/page/{
 | `PUT /my/object-update/{table}` | A row of the caller's own, changed (`owner`: which column says so). |
 | `DELETE /my/object-delete/{table}` | Rows of the caller's own, removed (`id`: one or several). |
 | `POST /my/message-send` | A message from the caller to another user. |
-| `GET /my/message-inbox-read` | The caller's conversations, each with its last message and what is unread. |
-| `GET /my/message-thread-read` | One conversation, a page at a time. |
-| `PUT /my/message-read-mark` | A conversation, marked read. |
+| `GET /my/message-inbox` | The caller's conversations, each with its last message and what is unread. |
+| `GET /my/message-thread` | One conversation, a page at a time. |
+| `PUT /my/message-mark-read` | A conversation, marked read. |
 | `DELETE /my/message-thread-delete` | A conversation, deleted for the caller alone. |
 | `GET /admin/user-read` | The users, a page at a time (see Read). |
 | `POST /admin/user-create` | A new user: `username`, `password`, `role`. |
@@ -203,8 +203,8 @@ One engine for every route that reads rows of a table. A route says which table 
 ## Messages (`src/message.rs`, table `message`)
 Messages between two users, the one module written for a use, not for any table. A conversation is every message between the caller and one other user, who is `user_id` on every route (in the body of a write, in the query string of a read and of the delete). All five are `/my` routes; they have no entry in `access.json`, their fields being fixed.
 - `POST /my/message-send` (`user_id`, `description`): one message, answered. The caller and the other user must both be there and not deactivated, checked in the same statement (404 `user not found`; a deactivated caller 403); never to oneself. The text is at most 5000 characters (`message_description_length` in `schema.json`).
-- `GET /my/message-inbox-read`: one row a conversation, the one with the newest message first: the other user (`user_id`, `name`), the last message (`id`, `description`, `created_at`), `is_mine` (the caller wrote it), `unread_count` (messages of the other user the caller has not read). `GET /my/message-thread-read?user_id=`: the messages of one conversation, the newest first. Both answer `{"rows", "after"}` like a read, with `limit` (100, at most 1000) and `after`, which here is the id of the last message of the page before.
-- `PUT /my/message-read-mark` (`user_id`): what the other user wrote to the caller is read now (`read_at`); answers `{"marked": 2}`. Reading a conversation does not mark it: a GET writes nothing.
+- `GET /my/message-inbox`: one row a conversation, the one with the newest message first: the other user (`user_id`, `name`), the last message (`id`, `description`, `created_at`), `is_mine` (the caller wrote it), `unread_count` (messages of the other user the caller has not read). `GET /my/message-thread?user_id=`: the messages of one conversation, the newest first. Both answer `{"rows", "after"}` like a read, with `limit` (100, at most 1000) and `after`, which here is the id of the last message of the page before.
+- `PUT /my/message-mark-read` (`user_id`): what the other user wrote to the caller is read now (`read_at`); answers `{"marked": 2}`. Reading a conversation does not mark it: a GET writes nothing.
 - `DELETE /my/message-thread-delete?user_id=`: the conversation is gone for the caller and stays for the other user. Each side hides it for itself (`is_creator_deleted`, `is_receiver_deleted`); a message both have deleted is removed for good, in the same statement. A message sent afterwards starts the conversation again. Answers `{"deleted": 3}`.
 - Every statement is fixed, kept on its connection, and one trip. A conversation is found by two indexes (`created_by_id, received_by_id, id` and the reverse).
 - A message route that is on needs the table with the columns the routes use (`MESSAGE_COLUMN`), checked at startup like the log table; a project without messages switches the five routes off in `api.json`.

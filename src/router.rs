@@ -51,9 +51,9 @@ fn routes() -> Routes {
         .add(Method::DELETE, "/my/object-delete/{table}", my_object_delete, MY_OBJECT_DELETE)
         // messages between the caller and another user, named `user_id`
         .add(Method::POST, "/my/message-send", my_message_send, MESSAGE_SEND)
-        .add(Method::GET, "/my/message-inbox-read", my_message_inbox_read, MESSAGE_INBOX_READ)
-        .add(Method::GET, "/my/message-thread-read", my_message_thread_read, MESSAGE_THREAD_READ)
-        .add(Method::PUT, "/my/message-read-mark", my_message_read_mark, MESSAGE_READ_MARK)
+        .add(Method::GET, "/my/message-inbox", my_message_inbox, MESSAGE_INBOX)
+        .add(Method::GET, "/my/message-thread", my_message_thread, MESSAGE_THREAD)
+        .add(Method::PUT, "/my/message-mark-read", my_message_mark_read, MESSAGE_MARK_READ)
         .add(Method::DELETE, "/my/message-thread-delete", my_message_thread_delete, MESSAGE_THREAD_DELETE)
         // admin: another user's row, named by `id` in the body; who may call is in api.json
         .add(Method::GET, "/admin/user-read", admin_user_read, READ)
@@ -150,9 +150,9 @@ const OTHER_USER: Field = Field { name: "user_id", kind: Kind::Int, is_required:
 const PAGE_LIMIT: Field = Field { name: "limit", kind: Kind::Int, is_required: false, default: Some("100") };
 const PAGE_AFTER: Field = Field { name: "after", kind: Kind::Int, is_required: false, default: None };
 const MESSAGE_SEND: Input = body(&[OTHER_USER, text("description", true)]);
-const MESSAGE_INBOX_READ: Input = Input { path: &[], query: &[PAGE_LIMIT, PAGE_AFTER], body: None, is_bearer: false };
-const MESSAGE_THREAD_READ: Input = Input { path: &[], query: &[OTHER_USER, PAGE_LIMIT, PAGE_AFTER], body: None, is_bearer: false };
-const MESSAGE_READ_MARK: Input = body(&[OTHER_USER]);
+const MESSAGE_INBOX: Input = Input { path: &[], query: &[PAGE_LIMIT, PAGE_AFTER], body: None, is_bearer: false };
+const MESSAGE_THREAD: Input = Input { path: &[], query: &[OTHER_USER, PAGE_LIMIT, PAGE_AFTER], body: None, is_bearer: false };
+const MESSAGE_MARK_READ: Input = body(&[OTHER_USER]);
 const MESSAGE_THREAD_DELETE: Input = Input { path: &[], query: &[OTHER_USER], body: None, is_bearer: false };
 // A table's rows as a CSV file: a read without pages or relations; `limit` is every row unless sent.
 const OBJECT_EXPORT: Input = Input { path: &[text("table", true)], query: &[Field { name: "column", kind: Kind::Text, is_required: false, default: Some(crate::read::COLUMN_ALL) }, text("filter", false), text("order", false), Field { name: "limit", kind: Kind::Int, is_required: false, default: None }], body: None, is_bearer: false };
@@ -413,17 +413,17 @@ async fn my_message_send(State(app): State<App>, Extension(user): Extension<User
     Ok(ok_raw(crate::message::send(&app, user.id, input.int("user_id"), input.text("description")).await?))
 }
 
-async fn my_message_inbox_read(State(app): State<App>, Extension(user): Extension<User>, Query(query): Query<Vec<(String, String)>>) -> Answer {
+async fn my_message_inbox(State(app): State<App>, Extension(user): Extension<User>, Query(query): Query<Vec<(String, String)>>) -> Answer {
     Ok(ok_raw(crate::message::inbox(&app, user.id, &crate::message::Query::read(query, &["limit", "after"])?).await?))
 }
 
-async fn my_message_thread_read(State(app): State<App>, Extension(user): Extension<User>, Query(query): Query<Vec<(String, String)>>) -> Answer {
+async fn my_message_thread(State(app): State<App>, Extension(user): Extension<User>, Query(query): Query<Vec<(String, String)>>) -> Answer {
     Ok(ok_raw(crate::message::thread(&app, user.id, &crate::message::Query::read(query, &["user_id", "limit", "after"])?).await?))
 }
 
-async fn my_message_read_mark(State(app): State<App>, Extension(user): Extension<User>, body: String) -> Answer {
-    let input = MESSAGE_READ_MARK.read(&body)?;
-    Ok(ok(crate::message::read_mark(&app, user.id, input.int("user_id")).await?))
+async fn my_message_mark_read(State(app): State<App>, Extension(user): Extension<User>, body: String) -> Answer {
+    let input = MESSAGE_MARK_READ.read(&body)?;
+    Ok(ok(crate::message::mark_read(&app, user.id, input.int("user_id")).await?))
 }
 
 async fn my_message_thread_delete(State(app): State<App>, Extension(user): Extension<User>, Query(query): Query<Vec<(String, String)>>) -> Answer {

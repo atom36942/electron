@@ -1665,34 +1665,34 @@ fn users_message_each_other() {
     assert_eq!(refused(PORT, "POST", "/my/message-send", None, json!({"user_id": b_id, "description": "x"})), (401, "token missing".to_string()));
 
     // the inbox: one row a conversation, the newest first, with the other user, who wrote the last message, and what is unread
-    let (inbox, after) = rows("/my/message-inbox-read", &a);
+    let (inbox, after) = rows("/my/message-inbox", &a);
     assert_eq!(after, Value::Null);
     let seen: Vec<Value> = inbox.iter().map(|row| json!([row["user_id"], row["name"], row["description"], row["is_mine"], row["unread_count"]])).collect();
     assert_eq!(seen, [json!([c_id, "User c", "from c", false, 1]), json!([b_id, "User b", "three", false, 1])]);
-    let (inbox, _) = rows("/my/message-inbox-read", &b);
+    let (inbox, _) = rows("/my/message-inbox", &b);
     assert_eq!(json!([inbox[0]["user_id"], inbox[0]["description"], inbox[0]["is_mine"], inbox[0]["unread_count"]]), json!([a_id, "three", true, 2]));
-    let (page, after) = rows("/my/message-inbox-read?limit=1", &a);
+    let (page, after) = rows("/my/message-inbox?limit=1", &a);
     assert!(page.len() == 1 && page[0]["user_id"] == json!(c_id) && after.is_i64(), "{page:?} {after}");
-    assert_eq!(rows(&format!("/my/message-inbox-read?limit=1&after={after}"), &a).0[0]["user_id"], json!(b_id));
+    assert_eq!(rows(&format!("/my/message-inbox?limit=1&after={after}"), &a).0[0]["user_id"], json!(b_id));
 
     // one conversation, the newest first, a page at a time; both sides read the same messages
-    let thread = format!("/my/message-thread-read?user_id={b_id}");
+    let thread = format!("/my/message-thread?user_id={b_id}");
     let texts = |found: &[Value]| found.iter().map(|row| row["description"].as_str().unwrap().to_string()).collect::<Vec<_>>();
     assert_eq!(texts(&rows(&thread, &a).0), ["three", "two", "one"]);
-    assert_eq!(texts(&rows(&format!("/my/message-thread-read?user_id={a_id}"), &b).0), ["three", "two", "one"]);
+    assert_eq!(texts(&rows(&format!("/my/message-thread?user_id={a_id}"), &b).0), ["three", "two", "one"]);
     let (page, after) = rows(&format!("{thread}&limit=2"), &a);
     assert_eq!((texts(&page), after.is_i64()), (vec!["three".to_string(), "two".to_string()], true));
     let (page, last) = rows(&format!("{thread}&limit=2&after={after}"), &a);
     assert_eq!((texts(&page), last), (vec!["one".to_string()], Value::Null));
-    assert!(rows(&format!("/my/message-thread-read?user_id={c_id}"), &b).0.is_empty());
-    for (path, message) in [("/my/message-thread-read", "'user_id' is required"), ("/my/message-thread-read?user_id=x", "'user_id' must be a whole number"), ("/my/message-thread-read?user_id=5&limit=0", "limit is a number from 1 to 1000"), ("/my/message-thread-read?user_id=5&order=id", "'order' is not accepted"), ("/my/message-inbox-read?limit=1&limit=2", "'limit' is sent twice")] {
+    assert!(rows(&format!("/my/message-thread?user_id={c_id}"), &b).0.is_empty());
+    for (path, message) in [("/my/message-thread", "'user_id' is required"), ("/my/message-thread?user_id=x", "'user_id' must be a whole number"), ("/my/message-thread?user_id=5&limit=0", "limit is a number from 1 to 1000"), ("/my/message-thread?user_id=5&order=id", "'order' is not accepted"), ("/my/message-inbox?limit=1&limit=2", "'limit' is sent twice")] {
         assert_eq!(refused(PORT, "GET", path, Some(&a), Value::Null), (400, message.to_string()), "{path}");
     }
 
     // marking read: what the other user wrote to the caller, once
-    assert_eq!(call(PORT, "PUT", "/my/message-read-mark", Some(&b), json!({"user_id": a_id})), (200, json!({"status": 1, "message": {"marked": 2}})));
-    assert_eq!(call(PORT, "PUT", "/my/message-read-mark", Some(&b), json!({"user_id": a_id})).1["message"]["marked"], json!(0));
-    assert_eq!(rows("/my/message-inbox-read", &b).0[0]["unread_count"], json!(0));
+    assert_eq!(call(PORT, "PUT", "/my/message-mark-read", Some(&b), json!({"user_id": a_id})), (200, json!({"status": 1, "message": {"marked": 2}})));
+    assert_eq!(call(PORT, "PUT", "/my/message-mark-read", Some(&b), json!({"user_id": a_id})).1["message"]["marked"], json!(0));
+    assert_eq!(rows("/my/message-inbox", &b).0[0]["unread_count"], json!(0));
     let (found, _) = rows(&thread, &a);
     assert_eq!(found.iter().map(|row| row["read_at"].is_string()).collect::<Vec<_>>(), [false, true, true]);
 
@@ -1700,8 +1700,8 @@ fn users_message_each_other() {
     let delete = |token: &str, other: i64| call(PORT, "DELETE", &format!("/my/message-thread-delete?user_id={other}"), Some(token), Value::Null);
     assert_eq!(delete(&a, b_id), (200, json!({"status": 1, "message": {"deleted": 3}})));
     assert!(rows(&thread, &a).0.is_empty());
-    assert_eq!(rows("/my/message-inbox-read", &a).0.iter().map(|row| row["user_id"].clone()).collect::<Vec<_>>(), [json!(c_id)]);
-    assert_eq!(texts(&rows(&format!("/my/message-thread-read?user_id={a_id}"), &b).0), ["three", "two", "one"]);
+    assert_eq!(rows("/my/message-inbox", &a).0.iter().map(|row| row["user_id"].clone()).collect::<Vec<_>>(), [json!(c_id)]);
+    assert_eq!(texts(&rows(&format!("/my/message-thread?user_id={a_id}"), &b).0), ["three", "two", "one"]);
     assert_eq!(delete(&a, b_id).1["message"]["deleted"], json!(0));
     // a message sent after the delete starts the conversation again for the one who deleted
     assert_eq!(send(&b, a_id, "four").0, 200);

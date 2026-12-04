@@ -130,7 +130,7 @@ pub async fn send(app: &AppState, caller: i64, user: i64, description: &str) -> 
 // for them that they did not delete.
 const MINE: &str = "((m.created_by_id = $1 AND NOT m.is_creator_deleted) OR (m.received_by_id = $1 AND NOT m.is_receiver_deleted))";
 
-// `GET /my/message-inbox-read`: the caller's conversations, the one with the newest message
+// `GET /my/message-inbox`: the caller's conversations, the one with the newest message
 // first. Each is its last message, the other user (`user_id`, `name`), whether the caller wrote
 // it, and how many messages from that user the caller has not read.
 pub async fn inbox(app: &AppState, caller: i64, query: &Query) -> Result<Vec<u8>, Failure> {
@@ -147,7 +147,7 @@ pub async fn inbox(app: &AppState, caller: i64, query: &Query) -> Result<Vec<u8>
 // The messages between the caller ($1) and the other user ($2), as the caller still sees them.
 const THREAD: &str = "((m.created_by_id = $1 AND m.received_by_id = $2 AND NOT m.is_creator_deleted) OR (m.created_by_id = $2 AND m.received_by_id = $1 AND NOT m.is_receiver_deleted))";
 
-// `GET /my/message-thread-read`: one conversation, the newest message first. Reading does not
+// `GET /my/message-thread`: one conversation, the newest message first. Reading does not
 // mark it read: that is its own route.
 pub async fn thread(app: &AppState, caller: i64, query: &Query) -> Result<Vec<u8>, Failure> {
     let (user, limit, after) = (query.user(caller)?, query.limit()?, query.number("after")?);
@@ -155,9 +155,9 @@ pub async fn thread(app: &AppState, caller: i64, query: &Query) -> Result<Vec<u8
     rows(app, &sql, &[&caller, &user, &after, &(limit + 1)], limit).await
 }
 
-// `PUT /my/message-read-mark`: every message of the other user to the caller that is not read
+// `PUT /my/message-mark-read`: every message of the other user to the caller that is not read
 // yet is read now. Answers how many were.
-pub async fn read_mark(app: &AppState, caller: i64, user: i64) -> Result<Value, Failure> {
+pub async fn mark_read(app: &AppState, caller: i64, user: i64) -> Result<Value, Failure> {
     writable(app)?;
     let user = other(user, caller)?;
     const SQL: &str = "UPDATE message SET read_at = now(), updated_by_id = $1 WHERE created_by_id = $2 AND received_by_id = $1 AND read_at IS NULL AND NOT is_receiver_deleted";
