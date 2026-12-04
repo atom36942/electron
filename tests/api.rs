@@ -130,7 +130,7 @@ fn api_unlogged() -> String {
     api.to_string()
 }
 
-const ACCESS_EMPTY: &str = r#"{"GET /public/user-read": {}, "GET /private/user-read": {}, "GET /my/profile": {}, "PUT /my/profile-update": {}, "GET /admin/user-read": {}, "PUT /admin/user-update": {}}"#;
+const ACCESS_EMPTY: &str = r#"{"GET /public/object-read/{table}": {}, "GET /private/object-read/{table}": {}, "GET /my/object-read/{table}": {}, "GET /admin/object-read/{table}": {}, "GET /public/user-read": {}, "GET /private/user-read": {}, "GET /my/profile": {}, "PUT /my/profile-update": {}, "GET /admin/user-read": {}, "PUT /admin/user-update": {}}"#;
 
 // A deployment in its own empty folder: no .env there, so the settings come from the environment.
 struct Deployment {
@@ -1144,4 +1144,75 @@ fn users_are_shown_to_others_only_when_switched_on() {
     sql(&format!("UPDATE users SET deactivated_at = now() WHERE id = {id}"));
     assert_eq!(call(PORT, "GET", &public, None, Value::Null).1["message"]["rows"], json!([]));
     sql(&format!("BEGIN; ALTER TABLE users DISABLE TRIGGER electron_delete_disabled; DELETE FROM users WHERE id = {id}; ALTER TABLE users ENABLE TRIGGER electron_delete_disabled; COMMIT"));
+}
+
+// The object routes: a table is read only where access.json writes it under the route, without
+// its blocked columns; /my answers the caller's own rows; `users` is never the table read.
+#[test]
+fn a_table_is_read_where_the_access_file_writes_it() {
+    const PORT: u16 = 8065;
+    let deployment = Deployment::new("object_read");
+    deployment.schema(include_str!("../schema.json"));
+    let mut access: Value = serde_json::from_str(include_str!("../access.json")).unwrap();
+    access["GET /public/object-read/{table}"] = json!({"test": {"blocked_column": ["email"]}});
+    access["GET /private/object-read/{table}"] = json!({"test": {"blocked_column": []}, "users": access["GET /private/user-read"]["users"].clone()});
+    access["GET /my/object-read/{table}"] = json!({"message": {"blocked_column": ["read_at"]}});
+    access["GET /admin/object-read/{table}"] = json!({"message": {"blocked_column": []}});
+    deployment.access(&access.to_string());
+    let mut api: Value = serde_json::from_str(&api_unlogged()).unwrap();
+    api["GET /public/object-read/{table}"]["rate_limit"] = Value::Null;
+    deployment.api(&api.to_string());
+    let _server = deployment.serve(PORT);
+
+    // two users; a row of `test` made by the first; three messages between them
+    let mark = format!("electron_test_object_{}", std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos());
+    let signup = |name: &str| {
+        let (code, pair) = call(PORT, "POST", "/signup", None, json!({"username": format!("{mark}_{name}"), "password": "password-1", "role": 2}));
+        assert_eq!(code, 200, "{pair}");
+        let token = pair["message"]["access_token"].as_str().unwrap().to_string();
+        let id = call(PORT, "PUT", "/my/profile-update", Some(&token), json!({"name": format!("Name {name}")})).1["message"]["id"].as_i64().unwrap();
+        (token, id)
+    };
+    let ((first, first_id), (second, second_id)) = (signup("a"), signup("b"));
+    sql(&format!("INSERT INTO test (title, email, created_by_id) VALUES ('{mark}', 'kept@example.com', {first_id})"));
+    sql(&format!("INSERT INTO message (description, created_by_id, received_by_id) VALUES ('{mark} 1', {first_id}, {second_id}), ('{mark} 2', {first_id}, {second_id}), ('{mark} 3', {second_id}, {first_id})"));
+    let marked = |path: &str, column: &str, more: &[(&str, &str)]| with_query(path, &[&[("filter", format!(r#"[["{column}","like","{mark}%"]]"#).as_str())], more].concat());
+    let rows = |answer: (u16, Value)| answer.1["message"]["rows"].as_array().unwrap_or_else(|| panic!("no rows: {}", answer.1)).clone();
+
+    // public: no token; the blocked column is not answered and cannot be asked for
+    let found = rows(call(PORT, "GET", &marked("/public/object-read/test", "title", &[]), None, Value::Null));
+    assert!(found.len() == 1 && found[0]["title"] == json!(mark) && found[0].get("email").is_none(), "{found:?}");
+    assert_eq!(refused(PORT, "GET", "/public/object-read/test?column=id,email", None, Value::Null), (400, "column 'email' cannot be read".to_string()));
+    // a table not written under the route, and `users`, are not read
+    assert_eq!(refused(PORT, "GET", "/public/object-read/message", None, Value::Null), (400, "table 'message' cannot be read".to_string()));
+    assert_eq!(refused(PORT, "GET", "/private/object-read/users", Some(&first), Value::Null), (400, "table 'users' has its own routes (user-read)".to_string()));
+    assert_eq!(refused(PORT, "GET", "/admin/object-read/users", Some(&first), Value::Null).0, 403);
+    // private: a token; here the email is read, and who made the row comes as a relation, as others may see a user
+    assert_eq!(refused(PORT, "GET", "/private/object-read/test", None, Value::Null), (401, "token missing".to_string()));
+    let relation = r#"[{"table":"users","from":"created_by_id","to":"id","take":"row"}]"#;
+    let found = rows(call(PORT, "GET", &marked("/private/object-read/test", "title", &[("column", "title,email"), ("relation", relation)]), Some(&second), Value::Null));
+    assert_eq!(found, [json!({"title": mark, "email": "kept@example.com", "users": {"id": first_id, "name": "Name a"}})]);
+
+    // my: the caller's own rows, by the column the caller names; a filter cannot reach another's
+    let mine = |token: &str, more: &[(&str, &str)]| rows(call(PORT, "GET", &marked("/my/object-read/message", "description", &[&[("column", "description"), ("order", "id asc")], more].concat()), Some(token), Value::Null));
+    assert_eq!(mine(&first, &[]), [json!({"description": format!("{mark} 1")}), json!({"description": format!("{mark} 2")})]);
+    assert_eq!(mine(&first, &[("owner", "received_by_id")]), [json!({"description": format!("{mark} 3")})]);
+    assert_eq!(mine(&second, &[]), [json!({"description": format!("{mark} 3")})]);
+    let others = with_query("/my/object-read/message", &[("filter", &format!(r#"[["created_by_id","=",{first_id}]]"#))]);
+    assert_eq!(rows(call(PORT, "GET", &others, Some(&second), Value::Null)), Vec::<Value>::new());
+    assert_eq!(refused(PORT, "GET", "/my/object-read/message?owner=user_id", Some(&first), Value::Null), (400, "table 'message' has no owner column 'user_id'".to_string()));
+    assert_eq!(refused(PORT, "GET", "/my/object-read/message?owner=description", Some(&first), Value::Null), (400, "owner is one of created_by_id, user_id, received_by_id, assigned_to_id".to_string()));
+    assert_eq!(refused(PORT, "GET", "/my/object-read/message?owner=created_by_id&owner=received_by_id", Some(&first), Value::Null), (400, "'owner' is sent twice".to_string()));
+    assert_eq!(refused(PORT, "GET", "/my/object-read/message?column=read_at", Some(&first), Value::Null), (400, "column 'read_at' cannot be read".to_string()));
+    assert_eq!(refused(PORT, "GET", "/my/object-read/test", Some(&first), Value::Null), (400, "table 'test' cannot be read".to_string()));
+
+    // admin: by permission, every row
+    assert_eq!(refused(PORT, "GET", "/admin/object-read/message", Some(&first), Value::Null), (403, "permission missing".to_string()));
+    let (_, root) = call(PORT, "POST", "/login", None, json!({"username": "admin", "password": root_password(), "role": 1}));
+    let admin = root["message"]["access_token"].as_str().expect("a token").to_string();
+    assert_eq!(rows(call(PORT, "GET", &marked("/admin/object-read/message", "description", &[]), Some(&admin), Value::Null)).len(), 3);
+
+    sql(&format!("DELETE FROM message WHERE description LIKE '{mark}%'"));
+    sql(&format!("DELETE FROM test WHERE title = '{mark}'"));
+    sql(&format!("BEGIN; ALTER TABLE users DISABLE TRIGGER electron_delete_disabled; DELETE FROM users WHERE id IN ({first_id}, {second_id}); ALTER TABLE users ENABLE TRIGGER electron_delete_disabled; COMMIT"));
 }

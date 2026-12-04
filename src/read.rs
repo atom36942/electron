@@ -27,6 +27,9 @@ pub struct Table {
     // a condition every row read must meet, whatever the caller asks, written with `{t}` where the
     // table's name in the statement goes (`{t}."deactivated_at" IS NULL`); none: every row
     pub only: Option<&'static str>,
+    // the columns that say whose row it is, the one used by default first (`OWNER_COLUMN`, as the
+    // table has them); none: the table has no owner, and is read whole where rows are owned
+    pub owner: Vec<String>,
 }
 
 // What the caller sent, each as its text in the query string.
@@ -38,6 +41,9 @@ pub struct Request {
     pub limit: Option<String>,
     pub after: Option<String>,
     pub relation: Option<String>,
+    // not from the query string, set by a /my route: only the rows where this column is this
+    // user are read, and of a relation only the rows that user owns
+    pub owner: Option<(String, i64)>,
 }
 
 impl Request {
@@ -173,7 +179,7 @@ impl Build<'_> {
 //   {"table": "comment", "from": "id", "to": "post_id", "take": "rows", "limit": 5}  -> "comment": [...]
 //   {"table": "like", "from": "id", "to": "post_id", "take": "count"}                 -> "like_count": 12
 //   {"table": "order", "from": "id", "to": "user_id", "take": "sum", "of": "amount"} -> "order_sum": 99.5
-fn relation(table: &Table, tables: &Tables, entry: &Value) -> Result<(String, String), String> {
+fn relation(table: &Table, tables: &Tables, entry: &Value, owner_place: Option<&str>) -> Result<(String, String), String> {
     const FORM: &str = r#"a relation is {"table", "from", "to", "take"}, with "of" for sum, avg, min and max, and "limit" and "column" for rows"#;
     let Value::Object(given) = entry else { return Err(FORM.to_string()) };
     if let Some(key) = given.keys().find(|key| !["table", "from", "to", "take", "of", "limit", "column"].contains(&key.as_str())) {
@@ -186,7 +192,11 @@ fn relation(table: &Table, tables: &Tables, entry: &Value) -> Result<(String, St
     if datatype_of(table, from)? != datatype_of(other, to)? {
         return Err(format!("relation: '{from}' and '{other_name}.{to}' are not of the same datatype"));
     }
-    let only = other.only.map(|only| format!(" AND {}", only.replace("{t}", "o"))).unwrap_or_default();
+    let mut only = other.only.map(|only| format!(" AND {}", only.replace("{t}", "o"))).unwrap_or_default();
+    // where rows are owned, a relation brings only the caller's own rows of the other table
+    if let (Some(place), Some(column)) = (owner_place, other.owner.first()) {
+        only.push_str(&format!(" AND o.\"{column}\" = {place}"));
+    }
     let joined = format!("FROM \"{other_name}\" o WHERE o.\"{to}\" = t.\"{from}\"{only}");
     let columns = || -> Result<String, String> {
         let names: Vec<&str> = match text("column") {
@@ -242,6 +252,12 @@ pub const COLUMN_ALL: &str = "*";
 
 fn plan(table: &Table, tables: &Tables, request: &Request) -> Result<Plan, String> {
     let mut build = Build { table, values: Vec::new(), conditions: 0 };
+    // whose rows: the place of the owner's id in the SQL, used by the rows and by every relation
+    let owner = match &request.owner {
+        None => None,
+        Some((column, _)) if !table.owner.contains(column) => return Err(format!("table '{}' has no owner column '{column}'", table.name)),
+        Some((column, id)) => Some((column.as_str(), build.value(id.to_string(), "bigint"))),
+    };
 
     // 1. the columns: the ones named, or every one that may be read
     let columns: Vec<&str> = match request.column.as_deref() {
@@ -264,7 +280,7 @@ fn plan(table: &Table, tables: &Tables, request: &Request) -> Result<Plan, Strin
         }
         let mut names: Vec<String> = columns.iter().map(|column| column.to_string()).collect();
         for entry in &entries {
-            let (name, sql) = relation(table, tables, entry)?;
+            let (name, sql) = relation(table, tables, entry, owner.as_ref().map(|(_, place)| place.as_str()))?;
             if names.contains(&name) {
                 return Err(format!("relation: the row already has '{name}'"));
             }
@@ -275,6 +291,9 @@ fn plan(table: &Table, tables: &Tables, request: &Request) -> Result<Plan, Strin
 
     // 2. the rows: the table's own condition, and every entry of the filter, must hold
     let mut conditions: Vec<String> = table.only.iter().map(|only| only.replace("{t}", "t")).collect();
+    if let Some((column, place)) = &owner {
+        conditions.push(format!("t.\"{column}\" = {place}"));
+    }
     if let Some(filter) = request.filter.as_deref() {
         let Ok(Value::Array(entries)) = serde_json::from_str::<Value>(filter) else { return Err("filter is a JSON list of entries".to_string()) };
         for entry in &entries {
@@ -397,7 +416,7 @@ mod tests {
 
     fn table() -> Table {
         let column = [("id", "bigint"), ("name", "text"), ("role", "smallint"), ("created_at", "timestamptz"), ("tags", "text[]"), ("data", "jsonb")];
-        Table { name: "item".to_string(), column: column.iter().map(|(name, datatype)| (name.to_string(), datatype.to_string())).collect(), key: Some("id".to_string()), only: None }
+        Table { name: "item".to_string(), column: column.iter().map(|(name, datatype)| (name.to_string(), datatype.to_string())).collect(), key: Some("id".to_string()), only: None, owner: vec!["created_by_id".to_string()] }
     }
 
     // the tables a relation may reach: `item` itself, and `note`, whose rows belong to an item
@@ -405,17 +424,29 @@ mod tests {
         let note = [("id", "bigint"), ("item_id", "bigint"), ("text", "text"), ("score", "integer"), ("data", "jsonb")];
         let mut tables = Tables::new();
         tables.insert("item", table());
-        tables.insert("note", Table { name: "note".to_string(), column: note.iter().map(|(name, datatype)| (name.to_string(), datatype.to_string())).collect(), key: Some("id".to_string()), only: None });
+        tables.insert("note", Table { name: "note".to_string(), column: note.iter().map(|(name, datatype)| (name.to_string(), datatype.to_string())).collect(), key: Some("id".to_string()), only: None, owner: vec!["created_by_id".to_string()] });
         tables
     }
 
     fn request(column: Option<&str>, filter: Option<&str>, order: Option<&str>, limit: Option<&str>, after: Option<&str>) -> Request {
         let text = |value: Option<&str>| value.map(str::to_string);
-        Request { column: text(column), filter: text(filter), order: text(order), limit: text(limit), after: text(after), relation: None }
+        Request { column: text(column), filter: text(filter), order: text(order), limit: text(limit), after: text(after), relation: None, owner: None }
     }
 
     fn refused(request: Request) -> String {
         plan(&table(), &tables(), &request).expect_err("the read is refused")
+    }
+
+    // Where rows are owned: the rows, and the rows a relation brings, are the caller's only; the
+    // owner's id is one value, used by both.
+    #[test]
+    fn a_read_of_owned_rows_takes_the_owners_only() {
+        let owned = Request { owner: Some(("created_by_id".to_string(), 7)), relation: Some(r#"[{"table": "note", "from": "id", "to": "item_id", "take": "count"}]"#.to_string()), column: Some("id".to_string()), ..Request::default() };
+        let plan = plan(&table(), &tables(), &owned).unwrap();
+        assert_eq!(plan.sql, r#"SELECT (SELECT row_to_json(r) FROM (SELECT t."id", (SELECT count(*) FROM "note" o WHERE o."item_id" = t."id" AND o."created_by_id" = ($1::text)::bigint) AS "note_count") r)::text, t."id"::text FROM "item" t WHERE t."created_by_id" = ($1::text)::bigint ORDER BY t."id" DESC LIMIT ($2::text)::bigint"#);
+        assert_eq!(plan.values, ["7", "101"]);
+        let other = Request { owner: Some(("user_id".to_string(), 7)), ..Request::default() };
+        assert_eq!(super::plan(&table(), &tables(), &other).unwrap_err(), "table 'item' has no owner column 'user_id'");
     }
 
     #[test]

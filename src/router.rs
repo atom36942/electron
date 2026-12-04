@@ -35,11 +35,15 @@ fn routes() -> Routes {
         // public and private: the users as others may see them (off in api.json until a project needs them)
         .add(Method::GET, "/public/user-read", public_user_read, READ)
         .add(Method::GET, "/private/user-read", private_user_read, READ)
+        // the rows of a table written under the route in access.json; never `users`, which has its own routes
+        .add(Method::GET, "/public/object-read/{table}", public_object_read, OBJECT_READ)
+        .add(Method::GET, "/private/object-read/{table}", private_object_read, OBJECT_READ)
         // my: the logged-in user; every route here needs the access token
         .add(Method::GET, "/my/profile", my_profile, NONE)
         .add(Method::PUT, "/my/profile-update", my_profile_update, my_profile_update_input())
         .add(Method::PUT, "/my/password-update", my_password_update, MY_PASSWORD_UPDATE)
         .add(Method::PUT, "/my/account-deactivate", my_account_deactivate, MY_ACCOUNT_DEACTIVATE)
+        .add(Method::GET, "/my/object-read/{table}", my_object_read, MY_OBJECT_READ)
         // admin: another user's row, named by `id` in the body; who may call is in api.json
         .add(Method::GET, "/admin/user-read", admin_user_read, READ)
         .add(Method::POST, "/admin/user-create", admin_user_create, ADMIN_USER_CREATE)
@@ -48,6 +52,7 @@ fn routes() -> Routes {
         .add(Method::PUT, "/admin/user-access-update", admin_user_access_update, ADMIN_USER_ACCESS_UPDATE)
         .add(Method::PUT, "/admin/user-deactivate", admin_user_deactivate, ADMIN_USER_DEACTIVATE)
         .add(Method::PUT, "/admin/user-activate", admin_user_activate, ADMIN_USER_ACTIVATE)
+        .add(Method::GET, "/admin/object-read/{table}", admin_object_read, OBJECT_READ)
 }
 
 // What the routes take; a route that takes nothing has `NONE`.
@@ -108,6 +113,22 @@ const READ: Input = Input {
     body: None,
     is_bearer: false,
 };
+// A table's rows: the table in the path, the rest as any read. No default order is shown: it is
+// the table's key, newest first, whatever the key is called.
+const OBJECT_READ: Input = Input {
+    path: &[text("table", true)],
+    query: &[Field { name: "column", kind: Kind::Text, is_required: false, default: Some(crate::read::COLUMN_ALL) }, text("filter", false), text("order", false), Field { name: "limit", kind: Kind::Int, is_required: false, default: Some("100") }, text("after", false), text("relation", false)],
+    body: None,
+    is_bearer: false,
+};
+// The caller's own rows: `owner` names the column that says so, one of `OWNER_COLUMN`.
+const MY_OBJECT_READ: Input = Input {
+    path: &[text("table", true)],
+    query: &[Field { name: OWNER, kind: Kind::Text, is_required: false, default: Some(crate::constant::OWNER_COLUMN[0]) }, Field { name: "column", kind: Kind::Text, is_required: false, default: Some(crate::read::COLUMN_ALL) }, text("filter", false), text("order", false), Field { name: "limit", kind: Kind::Int, is_required: false, default: Some("100") }, text("after", false), text("relation", false)],
+    body: None,
+    is_bearer: false,
+};
+const OWNER: &str = "owner";
 const ADMIN_USER_CREATE: Input = body(&[USERNAME, text("password", true), ROLE]);
 // what a user may do: either or both, each as it should be from now on
 const ADMIN_USER_ACCESS_UPDATE: Input = body(&[USER_ID, Field { name: "role", kind: Kind::Int, is_required: false, default: None }, Field { name: "permissions", kind: Kind::List, is_required: false, default: None }]);
@@ -210,6 +231,50 @@ async fn page(State(app): State<App>, Path(name): Path<String>, headers: HeaderM
 // One PgWeb action, named in the body.
 async fn pgweb_action(State(app): State<App>, ConnectInfo(address): ConnectInfo<SocketAddr>, headers: HeaderMap, body: String) -> Answer {
     pgweb::action(&app.pgweb, address, &headers, &body).await
+}
+
+// object: the rows of a table written under the route in access.json
+
+// `owner`: on a /my route, the caller, whose rows alone are read.
+async fn object_read(app: &App, route: &str, name: &str, mut query: Vec<(String, String)>, owner: Option<i64>) -> Answer {
+    let refuse = |message: String| Failure::new(StatusCode::BAD_REQUEST, message);
+    if name == crate::schema::TABLE_USERS {
+        return Err(refuse(format!("table '{name}' has its own routes (user-read)")));
+    }
+    let tables = app.read.get(route).ok_or_else(|| Failure::new(StatusCode::NOT_FOUND, "the route reads no table"))?;
+    let table = tables.get(name).ok_or_else(|| refuse(format!("table '{name}' cannot be read")))?;
+    // which column says the row is the caller's: named by the caller, or the first one
+    let column = match (owner, query.iter().filter(|(key, _)| key == OWNER).count()) {
+        (None, _) | (Some(_), 0) => crate::constant::OWNER_COLUMN[0].to_string(),
+        (Some(_), 1) => {
+            let position = query.iter().position(|(key, _)| key == OWNER).expect("the key was counted");
+            let column = query.remove(position).1;
+            if !crate::constant::OWNER_COLUMN.contains(&column.as_str()) {
+                return Err(refuse(format!("owner is one of {}", crate::constant::OWNER_COLUMN.join(", "))));
+            }
+            column
+        }
+        (Some(_), _) => return Err(refuse(format!("'{OWNER}' is sent twice"))),
+    };
+    let mut request = crate::read::Request::read(query).map_err(refuse)?;
+    request.owner = owner.map(|id| (column, id));
+    Ok(ok_raw(crate::read::rows(&app.pool, tables, table, &request).await?))
+}
+
+async fn public_object_read(State(app): State<App>, Path(table): Path<String>, Query(query): Query<Vec<(String, String)>>) -> Answer {
+    object_read(&app, crate::access::PUBLIC_OBJECT_READ, &table, query, None).await
+}
+
+async fn private_object_read(State(app): State<App>, Path(table): Path<String>, Query(query): Query<Vec<(String, String)>>) -> Answer {
+    object_read(&app, crate::access::PRIVATE_OBJECT_READ, &table, query, None).await
+}
+
+async fn my_object_read(State(app): State<App>, Extension(user): Extension<User>, Path(table): Path<String>, Query(query): Query<Vec<(String, String)>>) -> Answer {
+    object_read(&app, crate::access::MY_OBJECT_READ, &table, query, Some(user.id)).await
+}
+
+async fn admin_object_read(State(app): State<App>, Path(table): Path<String>, Query(query): Query<Vec<(String, String)>>) -> Answer {
+    object_read(&app, crate::access::ADMIN_OBJECT_READ, &table, query, None).await
 }
 
 // my

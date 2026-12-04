@@ -96,7 +96,7 @@ Which columns a route does not read or write. `schema.json` says what the tables
 ```
 - One shape everywhere: the route (keyed like `api.json`), under it each table the route may touch, with one key, `blocked_column`. On a `GET` a blocked column is never answered; on a `PUT` it is refused when sent (400 `'<column>' is not accepted`). A route's answer after a write is the row as that tier reads it (the owner: `GET /my/profile`'s list; an admin: `GET /admin/user-read`'s).
 - Closed unless written: a table not under a route is not reached by it (`/admin/user-read` reaches another table through `relation` only when that table is written under it). Block lists, so a column added to a table that is written is open at once on that route until it is blocked.
-- Only the routes that take an entry are in the file (`access::ROUTE`), and each of them must be; a route with fixed fields (`/login`, the password, access and deactivate routes) has none. A generic table route will take its entry here in the same shape; `users` is never the table such a route reads (it has its own routes, on every tier), only a relation of one when written under it.
+- Only the routes that take an entry are in the file (`access::ROUTE`), and each of them must be; a route with fixed fields (`/login`, the password, access and deactivate routes) has none. The four object routes (`GET /<tier>/object-read/{table}`) take theirs in the same shape and ship empty (`{}`): tables are an allow list (a table is read only where it is written under the route), its columns a block list. `users` is never the table such a route reads (it has its own routes, on every tier; 400 `table 'users' has its own routes (user-read)`); written under one, it is only what a `relation` may bring, with `password` blocked, and never a deactivated user except for an admin. A table under `/my/object-read/{table}` needs one of `OWNER_COLUMN` as a bigint.
 - Not in the file, because no caller ever sends them (`constant.rs`): `SYSTEM_COLUMN` (`id`, `created_at`, `created_by_id`, `updated_at`, `updated_by_id`, on every table) and `USERS_SYSTEM_COLUMN` (`password_changed_at`, `last_active_at`). An update route never takes them. A read route answers them unless the file blocks them.
 - Checked at startup, every problem named (`'access.json': 'PUT /my/profile-update': table 'users' must block 'role' (it has its own route)`): an entry for a route that takes none, a route without its entry, a table or column not in `schema.json`, a column blocked twice, a table other than `users` under a route that is only about `users`, and a column that has its own route left open: `password` on every read (`USERS_READ_BLOCKED_COLUMN`), and `password`, `role`, `permissions`, `deactivated_at`, `deactivated_by_id`, `deactivated_reason` on the two updates (`USERS_UPDATE_BLOCKED_COLUMN`). A schema without a `users` table has every entry empty (`{}`).
 
@@ -121,10 +121,13 @@ Every route is listed there once with what it takes (`.add(Method::GET, "/page/{
 | `POST /pgweb` | One PgWeb action, named in the body (see PgWeb). |
 | `GET /public/user-read` | Users as anyone may see them (`id`, `name`), never a deactivated one. Off as shipped. |
 | `GET /private/user-read` | The same for any logged-in user. Off as shipped. |
+| `GET /public/object-read/{table}` | The rows of a table `access.json` writes under it, for anyone. |
+| `GET /private/object-read/{table}` | The same for any logged-in user. |
 | `GET /my/profile` | The user's own row. |
 | `PUT /my/profile-update` | The user's own `username`, `name`, `email`, `mobile`. |
 | `PUT /my/password-update` | The user's own password. |
 | `PUT /my/account-deactivate` | The user's own account, switched off, with a reason. |
+| `GET /my/object-read/{table}` | The caller's own rows of a table (`owner`: which column says so). |
 | `GET /admin/user-read` | The users, a page at a time (see Read). |
 | `POST /admin/user-create` | A new user: `username`, `password`, `role`. |
 | `PUT /admin/user-update` | Another user's columns, every one not blocked. |
@@ -132,6 +135,7 @@ Every route is listed there once with what it takes (`.add(Method::GET, "/page/{
 | `PUT /admin/user-access-update` | Another user's `role` and `permissions`. |
 | `PUT /admin/user-deactivate` | Another user's account, switched off, with a reason. |
 | `PUT /admin/user-activate` | A deactivated account, switched on again. |
+| `GET /admin/object-read/{table}` | Every row of a table `access.json` writes under it. |
 
 Every answer has one shape (`src/response.rs`): `{"status": 1, "message": ...}` when it worked, `{"status": 0, "message": ...}` when it did not, with the HTTP code saying why. An unknown path is 404 `route not found`; a wrong method is 405 `method not allowed`. A route returns `Answer`: `Ok(ok(...))` or `Err(Failure(code, message))`.
 
@@ -182,14 +186,14 @@ Username and password only. The names are fixed: `/signup`, `/login` and `/token
 - `/my/profile` answers every column but the ones `access.json` blocks for it (`password`), and is the one place `last_active_at` is written (a page calls it when the user opens it), in the same trip as the read; on a read replica (`config_is_read_only`) it only reads. `/my/profile-update` takes every column of `users` that Electron does not fill itself and `access.json` does not block for it (as shipped: `username`, `name`, `email`, `mobile`), each of its column's kind; a column not among them is refused. A key left out is unchanged, `null` clears it. A column added to `users` in `schema.json` is the owner's to change until it is blocked there. `/my/password-update` takes the new password and answers a new pair (every refresh token made before stops working); the root user is refused (its password is `config_root_user_password`).
 
 ### Tiers
-A route's first path part says whose data it touches. Routes are written for a use, one by one; there is no generic "update any row" route.
+A route's first path part says whose data it touches. `users` is touched only by routes written for a use, one by one. Other tables are read by the object routes, one per tier, where `access.json` opens them; there is no generic write yet.
 | Tier | Token | Touches |
 |---|---|---|
 | index (`/login`, `/signup`, `/token-refresh`) | None; each takes a credential and answers tokens | |
 | `/my` | Always (`is_token: true`) | The caller's own row, from the token |
 | `/admin` | Always, with `is_permission: true` in `api.json`, and `user_check_mode: postgres` so a permission taken away stops at once | Another user's row, named by `id` in the body |
-| `/public` | None | What anyone may read: `/public/user-read` |
-| `/private` | Always, any logged-in user | What every logged-in user may read: `/private/user-read` |
+| `/public` | None | What anyone may read: `/public/user-read`, `/public/object-read/{table}` |
+| `/private` | Always, any logged-in user | What every logged-in user may read: `/private/user-read`, `/private/object-read/{table}` |
 
 - A user's row changes in two places only: its owner through `/my`, an admin through `/admin`. Both run the same code (`users::update`, `users::password_update`, told apart by `Changer`); what differs is which columns the body may hold: each route's `blocked_column` in `access.json` (see Access), on top of the columns Electron fills itself.
 - Both routes' fields are made from `schema.json` and `access.json` at startup (`router::users_columns_set`), each of its column's kind, so the API page shows them. Postgres turns each JSON value into the column's type (`jsonb_populate_record`): a number, a list, a time written as text. A value it refuses answers 400 with its words; a rule of the table 400 `check failed: <its name>`; a null where the column allows none 400.
@@ -200,6 +204,7 @@ A route's first path part says whose data it touches. Routes are written for a u
 - The owner is stopped once deactivated; an admin reaches any user. An unknown `id` answers 404 `user not found`.
 - Two refusals hold whoever asks, each saying why in its message: the root user (id 1) keeps its login name, role and state, so nobody can lock it out, and its password is never set by a route (`.env` sets it); role 1 is the root user's and no route gives it to anyone else. A role given by an admin is from 1 to 32767 (400 otherwise).
 - Users are read on every tier by a route of their own, all through the read engine with the same query keys: `/public/user-read` and `/private/user-read` (others, as `access.json` lets them be seen: `id` and `name` as shipped, and never a deactivated user, as the row or through a relation: `USERS_ACTIVE_ONLY`), `/my/profile` (the caller's one row), `/admin/user-read` (every user). The first two ship with `is_active: false`: with signup open, anyone could make an account and read the list, so a project switches one on in `api.json` when it needs it.
+- Whose row it is: `/my/object-read/{table}` answers only the rows where an owner column is the caller. `OWNER_COLUMN` (`constant.rs`) names them: `created_by_id` (used when the caller names none), `user_id`, `received_by_id`, `assigned_to_id`; the caller picks with `owner=received_by_id`. The condition is the engine's own (`read::Request.owner`), so no filter reaches another user's row, and a relation brings only the caller's own rows of the other table (by that table's first owner column); `users` has no owner and comes as others may see it.
 - Every `/admin` route ships by permission, not by role (`"role": null, "is_permission": true`): a user may call one when its id is in their `permissions`, so each person is given only the routes they need (`/admin/user-access-update` writes that list). The root user holds every one of them, given at each start.
 
 ## API page (`src/openapi.rs`, `src/api.html`)

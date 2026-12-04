@@ -1,8 +1,12 @@
 {
-  "GET /public/user-read":  {"users": {"blocked_column": ["created_at", "created_by_id", "updated_at", "updated_by_id", "deactivated_at", "deactivated_by_id", "deactivated_reason", "username", "password", "password_changed_at", "role", "permissions", "last_active_at", "email", "mobile", "parent_id"]}},
-  "GET /private/user-read": {"users": {"blocked_column": ["created_at", "created_by_id", "updated_at", "updated_by_id", "deactivated_at", "deactivated_by_id", "deactivated_reason", "username", "password", "password_changed_at", "role", "permissions", "last_active_at", "email", "mobile", "parent_id"]}},
-  "GET /my/profile":        {"users": {"blocked_column": ["password"]}},
-  "PUT /my/profile-update": {"users": {"blocked_column": ["parent_id", "password", "role", "permissions", "deactivated_at", "deactivated_by_id", "deactivated_reason"]}},
-  "GET /admin/user-read":   {"users": {"blocked_column": ["password"]}},
-  "PUT /admin/user-update": {"users": {"blocked_column": ["password", "role", "permissions", "deactivated_at", "deactivated_by_id", "deactivated_reason"]}}
+  "GET /public/user-read":            {"users": {"blocked_column": ["created_at", "created_by_id", "updated_at", "updated_by_id", "deactivated_at", "deactivated_by_id", "deactivated_reason", "username", "password", "password_changed_at", "role", "permissions", "last_active_at", "email", "mobile", "parent_id"]}},
+  "GET /public/object-read/{table}":  {},
+  "GET /private/user-read":           {"users": {"blocked_column": ["created_at", "created_by_id", "updated_at", "updated_by_id", "deactivated_at", "deactivated_by_id", "deactivated_reason", "username", "password", "password_changed_at", "role", "permissions", "last_active_at", "email", "mobile", "parent_id"]}},
+  "GET /private/object-read/{table}": {},
+  "GET /my/profile":                  {"users": {"blocked_column": ["password"]}},
+  "PUT /my/profile-update":           {"users": {"blocked_column": ["parent_id", "password", "role", "permissions", "deactivated_at", "deactivated_by_id", "deactivated_reason"]}},
+  "GET /my/object-read/{table}":      {},
+  "GET /admin/user-read":             {"users": {"blocked_column": ["password"]}},
+  "PUT /admin/user-update":           {"users": {"blocked_column": ["password", "role", "permissions", "deactivated_at", "deactivated_by_id", "deactivated_reason"]}},
+  "GET /admin/object-read/{table}":   {}
 }
