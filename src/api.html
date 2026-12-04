@@ -190,6 +190,11 @@ body{height:100vh;overflow:hidden;display:flex;flex-direction:column}
 .card{background:var(--card);border-radius:12px;box-shadow:0 8px 32px rgba(0,0,0,.6);border:1px solid rgba(var(--hl),.05);flex:1;display:flex;flex-direction:column;min-height:0;box-sizing:border-box;align-self:center;width:100%}
 .modal-header.app-header{padding:8px var(--card-pad)}
 .modal-header.app-header h3{flex-direction:column;align-items:flex-start;gap:0;line-height:1.2}
+/* the pages packed in the server, each opened in a new tab: a menu like the account's */
+.pages{position:relative;display:flex}
+.pages-btn{display:inline-flex;align-items:center;gap:6px;height:32px;padding:0 10px 0 12px;border:1px solid var(--line-strong);border-radius:var(--radius);background:none;color:var(--text);font-size:var(--fs);font-weight:400}
+.pages-btn svg{flex:none;width:14px;height:14px;fill:none;stroke:currentColor;stroke-width:2;stroke-linecap:round;stroke-linejoin:round}
+a.account-item{box-sizing:border-box;text-decoration:none}
 .page-ver{display:block;margin-top:2px;font-size:11px;font-weight:400;line-height:1.4;letter-spacing:0;color:var(--muted);opacity:.7}    /* the version, under the page name */
 .modal-header.app-header .page-ver{margin-top:1px;line-height:1.2}    /* the version under the page name, the pair no taller than the buttons */
 .modal-actions.app-actions{gap:6px}
@@ -473,6 +478,10 @@ select.row-val{padding-right:64px}
     <div class="modal-header app-header">
       <h3>API<span class="page-ver"></span></h3>
       <div class="modal-actions app-actions">
+        <div class="pages" id="pagesWrap" hidden>
+          <button type="button" class="pages-btn" id="pagesBtn" aria-haspopup="true" aria-expanded="false">Pages<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 9l6 6 6-6"/></svg></button>
+          <div class="account-menu" id="pagesMenu" role="menu" hidden></div>
+        </div>
         <button type="button" class="icon-btn" id="pasteCurlToggleBtn" data-icon="curl" data-size="18" data-tip="Paste cURL"></button>
         <!-- ==== page: account header ==== -->
         <div class="page-account">
@@ -2076,6 +2085,10 @@ const setupEventListeners = () => {
   UI("catalogTabs").addEventListener("click", e => { const tab = e.target.closest("[data-tab]"); if (tab) setCatalogTab(tab.dataset.tab) });
   UI("catalogTable").addEventListener("click", e => { const tr = e.target.closest("tr[data-i]"); if (tr) openCommand(Number(tr.dataset.i)) });
   UI("pasteCurlToggleBtn").addEventListener("click", openPasteCurlModal);
+  const pagesToggle = open => { const isOpen = open ?? UI("pagesMenu").hidden; UI("pagesMenu").hidden = !isOpen; UI("pagesBtn").setAttribute("aria-expanded", String(isOpen)) };
+  UI("pagesBtn").addEventListener("click", e => { e.stopPropagation(); pagesToggle() });
+  d.addEventListener("click", () => pagesToggle(false));
+  d.addEventListener("keydown", e => { if (e.key === "Escape" && !UI("pagesMenu").hidden) { pagesToggle(false); UI("pagesBtn").focus() } });
   // a click beside the card closes the dialog (one that started inside it, a text selection dragged out, does not)
   d.querySelectorAll("dialog.modal").forEach(modal => {
     let downOnModal = false;
@@ -2226,6 +2239,10 @@ const specApply = spec => {
   COMMANDS = Object.entries(spec.paths).flatMap(([path, methods]) => Object.entries(methods).map(([method, op]) => createCommandFromOperation(path, method, op)));
   // the Electron version, small after the page title, and the Log in button only when the server has a login
   if (spec.info?.version) d.querySelectorAll(".page-ver").forEach(e => { e.textContent = "v" + spec.info.version });
+  // the pages the server holds (x-page), each opened in a new tab
+  const pages = Array.isArray(spec["x-page"]) ? spec["x-page"] : [];
+  UI("pagesMenu").replaceChildren(...pages.map(name => { const a = d.createElement("a"); a.className = "account-item"; a.href = "/page/" + encodeURIComponent(name); a.target = "_blank"; a.rel = "noopener"; a.setAttribute("role", "menuitem"); a.textContent = name; return a }));
+  UI("pagesWrap").hidden = !pages.length;
   PAGE.hasLogin = loginIndex() !== -1;
   if (!specShown) catalogTab = Page.read().tab;
   if (!catalogTabs().includes(catalogTab)) catalogTab = TAB_ALL;    // a remembered group the list no longer has

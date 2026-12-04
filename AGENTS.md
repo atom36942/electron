@@ -19,7 +19,7 @@ A minimal Postgres-first server in Rust: Postgres and one server, nothing else. 
 ## Settings
 The single source of truth is `src/config.rs`: the `Config` struct holds exactly the settings needed to start the project, each field named as its `.env` key, and nothing else. Anything derived from them (the loaded schema, its shape) is internal and lives in the code that uses it. `src/load.rs` reads and checks them; a test fails when a key is not a field of `Config`. The code reads a setting only as `config.<key>` (`config.config_is_read_only`).
 
-This project has 7 settings, all mandatory, all in `.env`:
+This project has 8 settings, all mandatory, all in `.env`:
 | Key | Value |
 |---|---|
 | `config_postgres_url` | The one Postgres database |
@@ -29,6 +29,7 @@ This project has 7 settings, all mandatory, all in `.env`:
 | `config_signup_role` | The roles anyone may sign up as: `2`, or `2,3`; `none`: no signup. Never role 1 |
 | `config_is_behind_proxy` | `false`: reached directly. `true`: a proxy (Azure, nginx) stands in front |
 | `config_cors_origin` | The origins whose pages a browser lets call: `none`, `*`, or a list (`https://app.example.com,http://localhost:5173`) |
+| `config_root_page` | What `/` answers: `none` (the server says `ok`), or a page packed in the program (`api`, `pgweb`, `monitor`: the names of `PAGE_NAME`), served there as at `/page/<name>` |
 
 - `.env`: one `key=value` per line, no quotes. A missing, empty, repeated or unknown key stops startup. There is no `.env.example`; this table and `src/config.rs` are the list.
 - A value that fits on one line is written in `.env`. A value with structure is a JSON file beside it, with a fixed name: `schema.json` (the tables), `api.json` (one entry per route) and `access.json` (the columns a route leaves out), read from the folder Electron is started from (`SCHEMA_FILE`, `API_FILE`). How a project extends them is decided once Electron is complete.
@@ -207,7 +208,7 @@ Every route is listed there once with what it takes (`.add(Method::GET, "/page/{
 | `PUT /admin/object-update/{table}` | Any row, changed. |
 | `DELETE /admin/object-delete/{table}` | Any rows, removed. |
 
-Every answer has one shape (`src/response.rs`): `{"status": 1, "message": ...}` when it worked, `{"status": 0, "message": ...}` when it did not, with the HTTP code saying why. An unknown path is 404 `route not found`; a wrong method is 405 `method not allowed`. A route returns `Answer`: `Ok(ok(...))` or `Err(Failure(code, message))`.
+Every answer has one shape (`src/response.rs`): `{"status": 1, "message": ...}` when it worked, `{"status": 0, "message": ...}` when it did not, with the HTTP code saying why. An unknown path is 404 `route not found`; a route whose entry has `is_active` false is 404 too, and says so (`route is switched off: its is_active is false in api.json`), so whoever set it up does not look for a wrong path; a wrong method is 405 `method not allowed`. A route returns `Answer`: `Ok(ok(...))` or `Err(Failure(code, message))`.
 
 ## Read (`src/read.rs`)
 One engine for every route that reads rows of a table. A route says which table and which of its columns may be read (`read::Table`, made at startup); the caller says the rest in the query string. It knows no table: `/admin/user-read` reads the tables written under it in `access.json`, each without its `blocked_column`.

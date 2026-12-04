@@ -73,6 +73,11 @@ pub const POSTGRES_INDEX_METHOD: [&str; 5] = ["btree", "gin", "gist", "hash", "b
 // A delete always removes the row; a row is kept and switched off with deactivated_at.
 pub const POSTGRES_COLUMN_FORBIDDEN: [&str; 2] = ["deleted_at", "deleted_by_id"];
 
+// pages: the ones packed inside the program, each at /page/<name>; `config_root_page` names the
+// one `/` serves, or ROOT_PAGE_NONE
+pub const PAGE_NAME: [&str; 3] = [crate::openapi::PAGE_NAME, crate::pgweb::PAGE_NAME, crate::monitor::PAGE_NAME];
+pub const ROOT_PAGE_NONE: &str = "none";
+
 // users
 pub const ROOT_USER_ID: i64 = 1;
 pub const ROOT_USER_USERNAME: &str = "admin";

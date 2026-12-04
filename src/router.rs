@@ -248,8 +248,12 @@ impl Routes {
 // index
 
 // The server is running. Touches nothing else.
-async fn index() -> Answer {
-    Ok(ok("ok"))
+// `config_root_page` names a page: `/` is that page; `none`: the server only says it is there.
+async fn index(State(app): State<App>, headers: HeaderMap) -> Answer {
+    match app.page.iter().find(|(page, _)| *page == app.config.config_root_page) {
+        Some((_, page)) => Ok(page.answer(&headers)),
+        None => Ok(ok("ok")),
+    }
 }
 
 // The server can do its work: Postgres answers.

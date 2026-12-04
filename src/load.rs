@@ -3,7 +3,7 @@
 use std::collections::BTreeMap;
 
 use crate::config::Config;
-use crate::constant::{MESSAGE_COLUMN, MESSAGE_TABLE, CACHE_TTL_SEC_MAX, API_FILE, API_METHOD, ENV_FILE, LOG_COLUMN, LOG_READ_ROUTE, LOG_TABLE, ENV_KEY_PREFIX, ROOT_USER_PASSWORD_LENGTH_MIN, ROOT_USER_ROLE, SCHEMA_FILE, SIGNUP_ROLE_NONE, TOKEN_SECRET_KEY_LENGTH_MIN};
+use crate::constant::{PAGE_NAME, ROOT_PAGE_NONE, MESSAGE_COLUMN, MESSAGE_TABLE, CACHE_TTL_SEC_MAX, API_FILE, API_METHOD, ENV_FILE, LOG_COLUMN, LOG_READ_ROUTE, LOG_TABLE, ENV_KEY_PREFIX, ROOT_USER_PASSWORD_LENGTH_MIN, ROOT_USER_ROLE, SCHEMA_FILE, SIGNUP_ROLE_NONE, TOKEN_SECRET_KEY_LENGTH_MIN};
 use crate::middleware::{Api, Entry, UserCheckMode};
 use crate::schema::{self, Schema};
 
@@ -14,7 +14,8 @@ const KEY_IS_READ_ONLY: &str = "config_is_read_only";
 const KEY_SIGNUP_ROLE: &str = "config_signup_role";
 const KEY_IS_BEHIND_PROXY: &str = "config_is_behind_proxy";
 const KEY_CORS_ORIGIN: &str = "config_cors_origin";
-const KEYS: [&str; 7] = [KEY_POSTGRES_URL, KEY_TOKEN_SECRET_KEY, KEY_ROOT_USER_PASSWORD, KEY_IS_READ_ONLY, KEY_SIGNUP_ROLE, KEY_IS_BEHIND_PROXY, KEY_CORS_ORIGIN];
+const KEY_ROOT_PAGE: &str = "config_root_page";
+const KEYS: [&str; 8] = [KEY_POSTGRES_URL, KEY_TOKEN_SECRET_KEY, KEY_ROOT_USER_PASSWORD, KEY_IS_READ_ONLY, KEY_SIGNUP_ROLE, KEY_IS_BEHIND_PROXY, KEY_CORS_ORIGIN, KEY_ROOT_PAGE];
 
 // One source, never both: the `.env` file in the folder Electron is started from; only when that
 // file does not exist, the process environment (how a host such as Azure passes settings).
@@ -145,6 +146,11 @@ fn check(pairs: Vec<(String, String)>) -> Result<(Config, Vec<i16>), Vec<String>
             errors.push(format!("'{KEY_CORS_ORIGIN}' {error}; got '{cors_origin}'"));
         }
     }
+    // what `/` answers: "ok", or one of the pages packed inside the program
+    let root_page = value(KEY_ROOT_PAGE);
+    if !root_page.is_empty() && root_page != ROOT_PAGE_NONE && !PAGE_NAME.contains(&root_page.as_str()) {
+        errors.push(format!("'{KEY_ROOT_PAGE}' must be {ROOT_PAGE_NONE} or a page ({}); got '{root_page}'", PAGE_NAME.join(", ")));
+    }
     if !errors.is_empty() {
         return Err(errors);
     }
@@ -156,6 +162,7 @@ fn check(pairs: Vec<(String, String)>) -> Result<(Config, Vec<i16>), Vec<String>
         config_signup_role: signup_role_text,
         config_is_behind_proxy: is_behind_proxy,
         config_cors_origin: cors_origin,
+        config_root_page: root_page,
     }, signup_role))
 }
 
@@ -279,7 +286,7 @@ fn api_check(api: &Api, route_keys: &[String]) -> Vec<String> {
 mod tests {
     use super::*;
 
-    const GOOD: &str = "# electron\nconfig_postgres_url=postgres://localhost/electron_agent?sslmode=disable\n\nconfig_token_secret_key=0123456789abcdef0123456789abcdef\nconfig_root_user_password=password-1\nconfig_is_read_only=false\nconfig_signup_role=2,3\nconfig_is_behind_proxy=false\nconfig_cors_origin=none\n";
+    const GOOD: &str = "# electron\nconfig_postgres_url=postgres://localhost/electron_agent?sslmode=disable\n\nconfig_token_secret_key=0123456789abcdef0123456789abcdef\nconfig_root_user_password=password-1\nconfig_is_read_only=false\nconfig_signup_role=2,3\nconfig_is_behind_proxy=false\nconfig_cors_origin=none\nconfig_root_page=none\n";
 
     fn keys(text: &str) -> Result<Config, Vec<String>> {
         check(file_pairs(text)?).map(|(config, _)| config)
@@ -371,7 +378,7 @@ mod tests {
 
     #[test]
     fn line_without_equals_stops() {
-        assert_eq!(errors(&format!("{GOOD}hello\n")), [".env line 10: expected key=value"]);
+        assert_eq!(errors(&format!("{GOOD}hello\n")), [".env line 11: expected key=value"]);
     }
 
     #[test]

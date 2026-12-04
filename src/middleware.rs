@@ -17,7 +17,7 @@ use serde::{Deserialize, Serialize};
 use crate::constant::{IMPORT_BODY_BYTES_MAX, API_METHOD, CACHE_HEADER, CACHE_HEADER_HIT, CORS_ALLOW_HEADER, CORS_EXPOSE_HEADER, CORS_MAX_AGE_SEC, CORS_ORIGIN_ANY, CORS_ORIGIN_NONE, PROXY_ADDRESS_HEADER, RATE_LIMIT_CLEANUP_SEC, REQUEST_BODY_BYTES_MAX, PAGE_CONTENT_POLICY, REQUEST_ID_HEADER, SECURITY_HEADER, REFUSAL_BYTES_MAX, REQUEST_TIMEOUT_SEC};
 use crate::load::written;
 use crate::log;
-use crate::response::{method_not_allowed, route_not_found, Failure, FailureMessage};
+use crate::response::{method_not_allowed, route_not_found, route_off, Failure, FailureMessage};
 use crate::token;
 use crate::App;
 
@@ -257,7 +257,7 @@ pub async fn check(State(app): State<App>, ConnectInfo(address): ConnectInfo<Soc
 
 async fn answer(app: &App, entry: &Entry, address: IpAddr, mut request: Request, next: Next, user_id: &mut Option<i64>) -> Response {
     if !entry.is_active {
-        return route_not_found().into_response();
+        return route_off().into_response();
     }
 
     // 2. the token, then who the caller is, their role and their permission

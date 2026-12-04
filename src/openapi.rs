@@ -107,7 +107,7 @@ pub fn document(routes: &[Route], api: &Api, tables: &Tables) -> Vec<u8> {
         }
         paths.entry(path).or_insert_with(|| json!({}))[method.to_lowercase()] = operation;
     }
-    let document = json!({"openapi": OPENAPI_VERSION, "info": {"title": API_TITLE, "version": env!("CARGO_PKG_VERSION")}, "paths": paths});
+    let document = json!({"openapi": OPENAPI_VERSION, "info": {"title": API_TITLE, "version": env!("CARGO_PKG_VERSION")}, "x-page": crate::constant::PAGE_NAME, "paths": paths});
     serde_json::to_vec(&document).expect("a JSON value is written as JSON")
 }
 

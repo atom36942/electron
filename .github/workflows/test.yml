@@ -36,6 +36,7 @@ jobs:
           config_signup_role=2
           config_is_behind_proxy=false
           config_cors_origin=none
+          config_root_page=none
           SETTINGS
       - run: cargo clippy --release --all-targets
       - run: cargo build --release

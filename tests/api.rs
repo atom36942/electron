@@ -167,6 +167,7 @@ struct Deployment {
     folder: PathBuf,
     is_read_only: bool,
     cors_origin: String,
+    root_page: String,
 }
 
 impl Deployment {
@@ -175,7 +176,7 @@ impl Deployment {
         // Empty on every run: a file left by an earlier run would change the result.
         let _ = std::fs::remove_dir_all(&folder);
         std::fs::create_dir_all(&folder).unwrap();
-        let deployment = Deployment { folder, is_read_only: false, cors_origin: "none".to_string() };
+        let deployment = Deployment { folder, is_read_only: false, cors_origin: "none".to_string(), root_page: "none".to_string() };
         deployment.api(&api_unlogged());
         deployment.access(ACCESS_EMPTY);
         deployment
@@ -208,7 +209,8 @@ impl Deployment {
             .env("config_is_read_only", self.is_read_only.to_string())
             .env("config_signup_role", "2")
             .env("config_is_behind_proxy", "false")
-            .env("config_cors_origin", &self.cors_origin);
+            .env("config_cors_origin", &self.cors_origin)
+            .env("config_root_page", &self.root_page);
         command
     }
 
@@ -238,7 +240,8 @@ fn routes_answer() {
     let child = Command::new(env!("CARGO_BIN_EXE_electron")).env("PORT", PORT.to_string()).stdout(Stdio::null()).stderr(Stdio::null()).spawn().expect("the server binary starts");
     let _server = Server(child);
     wait_until_listening(PORT);
-    assert_eq!(request(PORT, "GET", "/"), (200, r#"{"status":1,"message":"ok"}"#.to_string()));
+    // what `/` holds is the project's own choice (config_root_page): "ok", or a page
+    assert_eq!(request(PORT, "GET", "/").0, 200);
     assert_eq!(request(PORT, "GET", "/health"), (200, r#"{"status":1,"message":"ok"}"#.to_string()));
     // Every failure has the same shape.
     assert_eq!(request(PORT, "GET", "/nothing"), (404, r#"{"status":0,"message":"route not found"}"#.to_string()));
@@ -491,7 +494,7 @@ fn pgweb_is_switched_off_in_api_json() {
     deployment.api(&api_with("POST /pgweb", r#"{"id": 4, "is_active": false, "is_token": false, "role": null, "is_permission": false, "user_check_mode": null, "rate_limit": null, "is_log": false, "cache": null}"#));
     deployment.schema(&schema_plain("electron_test_pgweb_off"));
     let _server = deployment.serve(PORT);
-    assert_eq!(pgweb(PORT, json!({"action": "schema"})), (404, json!({"status": 0, "message": "route not found"})));
+    assert_eq!(pgweb(PORT, json!({"action": "schema"})), (404, json!({"status": 0, "message": "route is switched off: its is_active is false in api.json"})));
     sql("DROP TABLE IF EXISTS electron_test_pgweb_off");
 }
 
@@ -557,7 +560,7 @@ fn api_entry_is_enforced_on_each_request() {
     let _server = deployment.serve(PORT);
 
     // A route that is switched off answers as if it did not exist.
-    assert_eq!(request(PORT, "GET", "/"), (404, r#"{"status":0,"message":"route not found"}"#.to_string()));
+    assert_eq!(request(PORT, "GET", "/"), (404, r#"{"status":0,"message":"route is switched off: its is_active is false in api.json"}"#.to_string()));
 
     // The third call inside the window is refused; another route is not affected.
     assert_eq!(request(PORT, "GET", "/health").0, 200);
@@ -2254,4 +2257,24 @@ fn a_row_is_written_as_postgres_would_write_it() {
     }
 
     sql(&format!("DROP TABLE {TABLE}"));
+}
+
+// config_root_page: `/` answers "ok", or is one of the pages packed in the program; the API page
+// lists them all (x-page), and any other value stops startup.
+#[test]
+fn the_root_address_serves_the_page_named_in_the_settings() {
+    const PORT: u16 = 8080;
+    let mut deployment = Deployment::new("root_page");
+    deployment.schema(include_str!("../schema.json"));
+    deployment.api(&api_unlogged());
+    deployment.root_page = "nothing".to_string();
+    assert!(deployment.stops(&postgres_url()).1.contains("'config_root_page' must be none or a page (api, pgweb, monitor); got 'nothing'"));
+    deployment.root_page = "api".to_string();
+    let _server = deployment.serve(PORT);
+    let head = head_of(PORT, "/", &[]).to_lowercase();
+    assert!(head.starts_with("http/1.1 200") && head.contains("content-type: text/html") && head.contains("content-security-policy"), "{head}");
+    let (code, page) = request(PORT, "GET", "/");
+    assert!(code == 200 && page == request(PORT, "GET", "/page/api").1 && page.contains("pagesMenu"));
+    let (_, list) = call(PORT, "GET", "/openapi.json", None, Value::Null);
+    assert_eq!(list["x-page"], json!(["api", "pgweb", "monitor"]));
 }
