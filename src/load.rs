@@ -3,7 +3,7 @@
 use std::collections::BTreeMap;
 
 use crate::config::Config;
-use crate::constant::{API_FILE, API_METHOD, ENV_FILE, LOG_COLUMN, LOG_TABLE, ENV_KEY_PREFIX, ROOT_USER_PASSWORD_LENGTH_MIN, ROOT_USER_ROLE, SCHEMA_FILE, SIGNUP_ROLE_NONE, TOKEN_SECRET_KEY_LENGTH_MIN};
+use crate::constant::{CACHE_TTL_SEC_MAX, API_FILE, API_METHOD, ENV_FILE, LOG_COLUMN, LOG_TABLE, ENV_KEY_PREFIX, ROOT_USER_PASSWORD_LENGTH_MIN, ROOT_USER_ROLE, SCHEMA_FILE, SIGNUP_ROLE_NONE, TOKEN_SECRET_KEY_LENGTH_MIN};
 use crate::middleware::{Api, Entry, UserCheckMode};
 use crate::schema::{self, Schema};
 
@@ -212,6 +212,21 @@ fn api_check(api: &Api, route_keys: &[String]) -> Vec<String> {
         if entry.is_token && entry.user_check_mode.is_none() {
             errors.push(format!("'{key}': is_token is true, so user_check_mode must be token or postgres"));
         }
+        if let Some(cache) = entry.cache {
+            let (method, path) = key.split_once(' ').unwrap_or_default();
+            if method != "GET" {
+                errors.push(format!("'{key}': cache is only for a GET route"));
+            }
+            if cache.ttl_sec == 0 || cache.ttl_sec > CACHE_TTL_SEC_MAX {
+                errors.push(format!("'{key}': cache ttl_sec must be 1 to {CACHE_TTL_SEC_MAX}"));
+            }
+            if cache.is_per_user && !entry.is_token {
+                errors.push(format!("'{key}': cache is_per_user is true, so is_token must be true (without a token there is no user)"));
+            }
+            if !cache.is_per_user && path.starts_with("/my/") {
+                errors.push(format!("'{key}': a /my route answers the caller's own data, so cache is_per_user must be true"));
+            }
+        }
         if entry.is_permission && entry.user_check_mode == Some(UserCheckMode::Token) {
             errors.push(format!("'{key}': is_permission is true, so user_check_mode must be postgres (a permission taken away must stop at once)"));
         }
@@ -340,16 +355,16 @@ mod tests {
 
     #[test]
     fn api_that_matches_the_routes_passes() {
-        let text = r#"{"GET /": {"id": 1, "is_active": true, "is_token": false, "role": null, "is_permission": false, "user_check_mode": null, "rate_limit": null, "is_log": false}, "POST /a/{name}": {"id": 2, "is_active": false, "is_token": false, "role": null, "is_permission": false, "user_check_mode": null, "rate_limit": {"limit": 5, "window_sec": 60}, "is_log": false}}"#;
+        let text = r#"{"GET /": {"id": 1, "is_active": true, "is_token": false, "role": null, "is_permission": false, "user_check_mode": null, "rate_limit": null, "is_log": false, "cache": null}, "POST /a/{name}": {"id": 2, "is_active": false, "is_token": false, "role": null, "is_permission": false, "user_check_mode": null, "rate_limit": {"limit": 5, "window_sec": 60}, "is_log": false, "cache": null}}"#;
         assert!(api(text, &["GET /", "POST /a/{name}"]).is_empty());
     }
 
     #[test]
     fn api_problems_are_all_reported() {
         let text = r#"{
-            "GET /a": {"id": 1, "is_active": true, "is_token": false, "role": null, "is_permission": false, "user_check_mode": null, "rate_limit": null, "is_log": false},
-            "GET /b": {"id": 1, "is_active": true, "is_token": false, "role": null, "is_permission": false, "user_check_mode": null, "rate_limit": {"limit": 0, "window_sec": 60}, "is_log": false},
-            "FETCH /c": {"id": 0, "is_active": true, "is_token": false, "role": null, "is_permission": false, "user_check_mode": null, "rate_limit": null, "is_log": false}
+            "GET /a": {"id": 1, "is_active": true, "is_token": false, "role": null, "is_permission": false, "user_check_mode": null, "rate_limit": null, "is_log": false, "cache": null},
+            "GET /b": {"id": 1, "is_active": true, "is_token": false, "role": null, "is_permission": false, "user_check_mode": null, "rate_limit": {"limit": 0, "window_sec": 60}, "is_log": false, "cache": null},
+            "FETCH /c": {"id": 0, "is_active": true, "is_token": false, "role": null, "is_permission": false, "user_check_mode": null, "rate_limit": null, "is_log": false, "cache": null}
         }"#;
         assert_eq!(api(text, &["GET /a", "GET /b", "GET /d"]), [
             "'FETCH /c': a key is a method (GET, POST, PUT, PATCH, DELETE), a space and a path starting with /",
@@ -363,7 +378,7 @@ mod tests {
 
     #[test]
     fn api_token_keys_must_agree() {
-        let entry = |id: u32, keys: &str| format!(r#""GET /{id}": {{"id": {id}, "is_active": true, {keys}, "rate_limit": null, "is_log": false}}"#);
+        let entry = |id: u32, keys: &str| format!(r#""GET /{id}": {{"id": {id}, "is_active": true, {keys}, "rate_limit": null, "is_log": false, "cache": null}}"#);
         let text = format!("{{{}}}", [
             entry(1, r#""is_token": true, "role": [2], "is_permission": true, "user_check_mode": "postgres""#),
             entry(2, r#""is_token": true, "role": null, "is_permission": false, "user_check_mode": "token""#),

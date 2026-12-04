@@ -118,6 +118,14 @@ pub const API_TITLE: &str = "Electron";
 pub const OPENAPI_VERSION: &str = "3.1.0";
 pub const API_METHOD: [&str; 5] = ["GET", "POST", "PUT", "PATCH", "DELETE"];
 pub const RATE_LIMIT_CLEANUP_SEC: u64 = 60;
+// cache: the answers kept in memory. All of them together, one alone (a larger one is not kept),
+// and the longest a route may keep one.
+pub const CACHE_BYTES_MAX: usize = 64 * 1024 * 1024;
+pub const CACHE_ANSWER_BYTES_MAX: usize = 1024 * 1024;
+pub const CACHE_TTL_SEC_MAX: u64 = 24 * 3600;
+// what an answer taken from the cache carries, so a caller can tell
+pub const CACHE_HEADER: &str = "x-cache";
+pub const CACHE_HEADER_HIT: &str = "hit";
 // Where a proxy writes the address of the caller it received; read only when `config_is_behind_proxy`.
 pub const PROXY_ADDRESS_HEADER: &str = "x-forwarded-for";
 

@@ -1,4 +1,5 @@
 mod access;
+mod cache;
 mod config;
 mod constant;
 mod input;
@@ -38,6 +39,7 @@ pub struct AppState {
     pub users: access::Users,
     // the tables each object write route takes, by the route's key
     pub write: object::Writables,
+    pub cache: cache::Store,
 }
 
 pub type App = Arc<AppState>;
@@ -98,7 +100,7 @@ async fn main() {
     const HTML: &str = "text/html; charset=utf-8";
     let openapi = response::Kept::new(openapi::document(&router::list(), &api), "application/json");
     let page = [(pgweb::PAGE_NAME, response::Kept::new(pgweb::PAGE, HTML)), (openapi::PAGE_NAME, response::Kept::new(openapi::PAGE, HTML))];
-    let app: App = Arc::new(AppState { config, pool, pgweb: pgweb::Pgweb::new(), api, signup_role, openapi, page, rate_limit_counters: middleware::RateLimitCounters::new(), log: log::Buffer::new(), read: access::READ_ROUTE.iter().map(|(route, users_only)| (*route, access::read_tables(&access, &postgres_schema, route, *users_only))).collect(), users: access::Users::new(&access, &postgres_schema), write: object::writables(&access, &postgres_schema, &access::WRITE_ROUTE) });
+    let app: App = Arc::new(AppState { config, pool, pgweb: pgweb::Pgweb::new(), api, signup_role, openapi, page, rate_limit_counters: middleware::RateLimitCounters::new(), log: log::Buffer::new(), read: access::READ_ROUTE.iter().map(|(route, users_only)| (*route, access::read_tables(&access, &postgres_schema, route, *users_only))).collect(), users: access::Users::new(&access, &postgres_schema), write: object::writables(&access, &postgres_schema, &access::WRITE_ROUTE), cache: cache::Store::new(constant::CACHE_BYTES_MAX, constant::CACHE_ANSWER_BYTES_MAX) });
     middleware::rate_limit_cleanup_start(app.clone());
     // the log is written and cleaned only where the database can be written
     if !app.config.config_is_read_only && app.api.values().any(|entry| entry.is_log) {

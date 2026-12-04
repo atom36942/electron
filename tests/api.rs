@@ -35,11 +35,25 @@ fn request(port: u16, method: &str, path: &str) -> (u16, String) {
 }
 
 fn send(port: u16, method: &str, path: &str, headers: &[(&str, &str)], body: &str) -> (u16, String) {
-    let mut stream = TcpStream::connect(("127.0.0.1", port)).expect("the server accepts a connection");
     let extra: String = headers.iter().map(|(name, value)| format!("{name}: {value}\r\n")).collect();
-    write!(stream, "{method} {path} HTTP/1.1\r\nHost: localhost\r\n{extra}Content-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len()).unwrap();
-    let mut response = String::new();
-    stream.read_to_string(&mut response).unwrap();
+    // A request refused before its body is read (no token, a rate limit) can have its connection
+    // reset under the answer, since this client asks for the connection to be closed: the route
+    // did not run, so it is sent again.
+    let once = || -> std::io::Result<String> {
+        let mut stream = TcpStream::connect(("127.0.0.1", port))?;
+        write!(stream, "{method} {path} HTTP/1.1\r\nHost: localhost\r\n{extra}Content-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len())?;
+        let mut response = String::new();
+        stream.read_to_string(&mut response)?;
+        Ok(response)
+    };
+    let mut tries = 0;
+    let response = loop {
+        match once() {
+            Ok(response) => break response,
+            Err(error) if tries < 3 && matches!(error.kind(), std::io::ErrorKind::ConnectionReset | std::io::ErrorKind::BrokenPipe) => tries += 1,
+            Err(error) => panic!("{method} {path}: {error}"),
+        }
+    };
     let (head, body) = response.split_once("\r\n\r\n").expect("a response has a head and a body");
     let code = head.split(' ').nth(1).expect("a status code").parse().expect("a numeric status code");
     if !head.to_lowercase().contains("transfer-encoding: chunked") {
@@ -81,6 +95,17 @@ fn postgres_url() -> String {
 
 // Every server a test starts sets the root user's password, so they all use the one of the
 // project's .env: with different ones they would keep changing it under each other.
+// Every test shares the one root user. The test that changes its password holds this for
+// writing; a test that logs in as it holds it for reading while it does.
+static ROOT_USER: std::sync::RwLock<()> = std::sync::RwLock::new(());
+
+// The root user's access token from the server on this port.
+fn root_token(port: u16) -> String {
+    let _unchanged = ROOT_USER.read().unwrap_or_else(std::sync::PoisonError::into_inner);
+    let (_, root) = call(port, "POST", "/login", None, json!({"username": "admin", "password": root_password(), "role": 1}));
+    root["message"]["access_token"].as_str().unwrap_or_else(|| panic!("no token: {root}")).to_string()
+}
+
 fn root_password() -> String {
     let text = std::fs::read_to_string(".env").expect("the project's .env");
     text.lines().find_map(|line| line.strip_prefix("config_root_user_password=")).expect("config_root_user_password in .env").trim().to_string()
@@ -216,7 +241,9 @@ fn routes_answer() {
     const ROOT: &str = "SELECT username || ' ' || role || ' ' || (password LIKE '$argon2id$%') FROM users WHERE id = 1";
     assert_eq!(sql(ROOT), ["admin 1 true"]);
     // The password of .env always wins: one changed in the database is set again at the next start.
+    // While it is wrong no other test may log in as the root user, so they wait (`ROOT_USER`).
     drop(_server);
+    let _changing = ROOT_USER.write().unwrap_or_else(std::sync::PoisonError::into_inner);
     sql("UPDATE users SET password = 'changed' WHERE id = 1");
     let child = Command::new(env!("CARGO_BIN_EXE_electron")).env("PORT", PORT.to_string()).stdout(Stdio::null()).stderr(Stdio::null()).spawn().expect("the server binary starts");
     let _server = Server(child);
@@ -454,7 +481,7 @@ fn pgweb_page_and_first_actions() {
 fn pgweb_is_switched_off_in_api_json() {
     const PORT: u16 = 8055;
     let deployment = Deployment::new("pgweb_disabled");
-    deployment.api(&api_with("POST /pgweb", r#"{"id": 4, "is_active": false, "is_token": false, "role": null, "is_permission": false, "user_check_mode": null, "rate_limit": null, "is_log": false}"#));
+    deployment.api(&api_with("POST /pgweb", r#"{"id": 4, "is_active": false, "is_token": false, "role": null, "is_permission": false, "user_check_mode": null, "rate_limit": null, "is_log": false, "cache": null}"#));
     deployment.schema(&schema_plain("electron_test_pgweb_off"));
     let _server = deployment.serve(PORT);
     assert_eq!(pgweb(PORT, json!({"action": "schema"})), (404, json!({"status": 0, "message": "route not found"})));
@@ -476,7 +503,7 @@ fn api_file_problems_stop_startup() {
     // A route without an entry, and an entry without a route.
     let mut api: serde_json::Map<String, Value> = serde_json::from_str(&api_unlogged()).unwrap();
     api.remove("GET /health");
-    api.insert("GET /nothing".to_string(), json!({"id": 90, "is_active": true, "is_token": false, "role": null, "is_permission": false, "user_check_mode": null, "rate_limit": null, "is_log": false}));
+    api.insert("GET /nothing".to_string(), json!({"id": 90, "is_active": true, "is_token": false, "role": null, "is_permission": false, "user_check_mode": null, "rate_limit": null, "is_log": false, "cache": null}));
     deployment.api(&Value::Object(api).to_string());
     let (code, message) = deployment.stops(&postgres_url());
     assert_eq!(code, Some(1));
@@ -488,11 +515,21 @@ fn api_file_problems_stop_startup() {
     let (code, message) = deployment.stops(&postgres_url());
     assert_eq!(code, Some(1));
     assert!(message.contains("'api.json': 'GET /health': missing field `is_token`"), "got: {message}");
-    deployment.api(&api_with("GET /health", r#"{"id": 2, "is_active": true, "is_token": false, "role": null, "is_permission": false, "user_check_mode": null, "rate_limit": null, "cache": null}"#));
-    assert!(deployment.stops(&postgres_url()).1.contains("'api.json': 'GET /health': unknown field `cache`"));
+    deployment.api(&api_with("GET /health", r#"{"id": 2, "is_active": true, "is_token": false, "role": null, "is_permission": false, "user_check_mode": null, "rate_limit": null, "is_log": false, "cache": null, "timeout": 5}"#));
+    assert!(deployment.stops(&postgres_url()).1.contains("'api.json': 'GET /health': unknown field `timeout`"));
+    // a cache that would answer wrongly is refused: on a route that writes, without a user, or shared on /my
+    let mut api: Value = serde_json::from_str(&api_unlogged()).unwrap();
+    api["POST /login"]["cache"] = json!({"ttl_sec": 60, "is_per_user": false});
+    api["GET /health"]["cache"] = json!({"ttl_sec": 0, "is_per_user": true});
+    api["GET /my/profile"]["cache"] = json!({"ttl_sec": 60, "is_per_user": false});
+    deployment.api(&api.to_string());
+    let message = deployment.stops(&postgres_url()).1;
+    for problem in ["'POST /login': cache is only for a GET route", "'GET /health': cache ttl_sec must be 1 to 86400", "'GET /health': cache is_per_user is true, so is_token must be true (without a token there is no user)", "'GET /my/profile': a /my route answers the caller's own data, so cache is_per_user must be true"] {
+        assert!(message.contains(&format!("'api.json': {problem}")), "got: {message}");
+    }
 
     // An id used twice.
-    deployment.api(&api_with("GET /health", r#"{"id": 1, "is_active": true, "is_token": false, "role": null, "is_permission": false, "user_check_mode": null, "rate_limit": null, "is_log": false}"#));
+    deployment.api(&api_with("GET /health", r#"{"id": 1, "is_active": true, "is_token": false, "role": null, "is_permission": false, "user_check_mode": null, "rate_limit": null, "is_log": false, "cache": null}"#));
     assert!(deployment.stops(&postgres_url()).1.contains("'GET /health': id 1 is already used by 'GET /'"));
 
     // No file.
@@ -506,9 +543,9 @@ fn api_entry_is_enforced_on_each_request() {
     const PORT: u16 = 8056;
     let deployment = Deployment::new("api_enforced");
     deployment.schema(&schema_plain("electron_test_api_enforced"));
-    let api: Value = serde_json::from_str(&api_with("GET /", r#"{"id": 1, "is_active": false, "is_token": false, "role": null, "is_permission": false, "user_check_mode": null, "rate_limit": null, "is_log": false}"#)).unwrap();
+    let api: Value = serde_json::from_str(&api_with("GET /", r#"{"id": 1, "is_active": false, "is_token": false, "role": null, "is_permission": false, "user_check_mode": null, "rate_limit": null, "is_log": false, "cache": null}"#)).unwrap();
     let mut api = api.as_object().unwrap().clone();
-    api.insert("GET /health".to_string(), json!({"id": 2, "is_active": true, "is_token": false, "role": null, "is_permission": false, "user_check_mode": null, "rate_limit": {"limit": 2, "window_sec": 60}, "is_log": false}));
+    api.insert("GET /health".to_string(), json!({"id": 2, "is_active": true, "is_token": false, "role": null, "is_permission": false, "user_check_mode": null, "rate_limit": {"limit": 2, "window_sec": 60}, "is_log": false, "cache": null}));
     deployment.api(&Value::Object(api).to_string());
     let _server = deployment.serve(PORT);
 
@@ -830,7 +867,7 @@ fn an_admin_changes_another_users_profile_and_password() {
 
     let user = token(&call(PORT, "POST", "/signup", None, json!({"username": username, "password": "password-1", "role": 2})));
     let id: i64 = sql(&format!("SELECT id FROM users WHERE username = '{username}'"))[0].parse().unwrap();
-    let admin = token(&login("admin", &root_password(), 1));
+    let admin = root_token(PORT);
 
     // an admin route asks for its own permission: a user without it is refused, and so is no token
     assert_eq!(refused(PORT, "PUT", "/admin/user-update", Some(&user), json!({"id": id, "name": "x"})), (403, "permission missing".to_string()));
@@ -987,8 +1024,7 @@ fn an_admin_reads_users_with_filters_order_and_pages() {
     deployment.schema(include_str!("../schema.json"));
     let _server = deployment.serve(PORT);
     let prefix = format!("electron_test_read_{}", std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos());
-    let (_, root) = call(PORT, "POST", "/login", None, json!({"username": "admin", "password": root_password(), "role": 1}));
-    let admin = root["message"]["access_token"].as_str().expect("a token").to_string();
+    let admin = root_token(PORT);
     // five users: a to e, roles 2 2 3 3 4, the names of two left empty
     for (letter, role) in [("a", 2), ("b", 2), ("c", 3), ("d", 3), ("e", 4)] {
         assert_eq!(call(PORT, "POST", "/admin/user-create", Some(&admin), json!({"username": format!("{prefix}_{letter}"), "password": "password-1", "role": role})).0, 200);
@@ -1084,8 +1120,7 @@ fn the_access_file_decides_what_the_users_routes_read_and_take() {
     let (code, pair) = call(PORT, "POST", "/signup", None, json!({"username": username, "password": "password-1", "role": 2}));
     assert_eq!(code, 200, "{pair}");
     let user = pair["message"]["access_token"].as_str().unwrap().to_string();
-    let (_, root) = call(PORT, "POST", "/login", None, json!({"username": "admin", "password": root_password(), "role": 1}));
-    let admin = root["message"]["access_token"].as_str().expect("a token").to_string();
+    let admin = root_token(PORT);
 
     // the owner: the mobile is taken but never answered; the email is not taken
     let (code, row) = call(PORT, "PUT", "/my/profile-update", Some(&user), json!({"name": "Ravi", "mobile": "9876543210"}));
@@ -1208,8 +1243,7 @@ fn a_table_is_read_where_the_access_file_writes_it() {
 
     // admin: by permission, every row
     assert_eq!(refused(PORT, "GET", "/admin/object-read/message", Some(&first), Value::Null), (403, "permission missing".to_string()));
-    let (_, root) = call(PORT, "POST", "/login", None, json!({"username": "admin", "password": root_password(), "role": 1}));
-    let admin = root["message"]["access_token"].as_str().expect("a token").to_string();
+    let admin = root_token(PORT);
     assert_eq!(rows(call(PORT, "GET", &marked("/admin/object-read/message", "description", &[]), Some(&admin), Value::Null)).len(), 3);
 
     sql(&format!("DELETE FROM message WHERE description LIKE '{mark}%'"));
@@ -1239,8 +1273,7 @@ fn a_row_is_created_where_the_access_file_writes_the_table() {
     assert_eq!(code, 200, "{pair}");
     let user = pair["message"]["access_token"].as_str().unwrap().to_string();
     let user_id = call(PORT, "GET", "/my/profile", Some(&user), Value::Null).1["message"]["id"].as_i64().unwrap();
-    let (_, root) = call(PORT, "POST", "/login", None, json!({"username": "admin", "password": root_password(), "role": 1}));
-    let admin = root["message"]["access_token"].as_str().expect("a token").to_string();
+    let admin = root_token(PORT);
 
     // my: the row is the caller's; each value takes its column's type; a column not sent takes its default
     let (code, row) = call(PORT, "POST", "/my/object-create/test", Some(&user), json!({"title": mark, "email": "made@example.com", "rating": 4.5, "tags": ["a", "b"], "metadata": {"k": 1}}));
@@ -1308,8 +1341,7 @@ fn a_row_is_updated_only_by_who_the_access_file_lets() {
         (token, id)
     };
     let ((first, first_id), (second, second_id)) = (signup("a"), signup("b"));
-    let (_, root) = call(PORT, "POST", "/login", None, json!({"username": "admin", "password": root_password(), "role": 1}));
-    let admin = root["message"]["access_token"].as_str().expect("a token").to_string();
+    let admin = root_token(PORT);
     let id = call(PORT, "POST", "/my/object-create/test", Some(&first), json!({"title": mark, "rating": 4, "email": "kept@example.com"})).1["message"]["id"].as_i64().expect("the row is created");
 
     // the owner: the columns sent change, null clears one, a column not sent stays; who changed it is written
@@ -1375,8 +1407,7 @@ fn rows_are_deleted_only_by_who_the_access_file_lets() {
         (token, id)
     };
     let ((first, first_id), (second, second_id)) = (signup("a"), signup("b"));
-    let (_, root) = call(PORT, "POST", "/login", None, json!({"username": "admin", "password": root_password(), "role": 1}));
-    let admin = root["message"]["access_token"].as_str().unwrap_or_else(|| panic!("no token: {root}")).to_string();
+    let admin = root_token(PORT);
     let make = |token: &str| call(PORT, "POST", "/my/object-create/test", Some(token), json!({"title": mark})).1["message"]["id"].as_i64().expect("the row is created");
     let (one, two, three, other) = (make(&first), make(&first), make(&first), make(&second));
     let left = || sql(&format!("SELECT count(*) FROM test WHERE title = '{mark}'"))[0].clone();
@@ -1411,5 +1442,57 @@ fn rows_are_deleted_only_by_who_the_access_file_lets() {
     assert_eq!(delete("admin", Some(&admin), &format!("id={other}")), (200, json!({"status": 1, "message": {"deleted": 1}})));
     assert_eq!(left(), "0");
 
+    sql(&format!("BEGIN; ALTER TABLE users DISABLE TRIGGER electron_delete_disabled; DELETE FROM users WHERE id IN ({first_id}, {second_id}); ALTER TABLE users ENABLE TRIGGER electron_delete_disabled; COMMIT"));
+}
+
+// The cache: a GET route with `cache` in api.json answers from memory until its time ends. The
+// checks still run on every request; a write is not seen until then.
+#[test]
+fn a_cached_route_answers_from_memory_until_its_time_ends() {
+    const PORT: u16 = 8069;
+    let deployment = Deployment::new("cache");
+    deployment.schema(include_str!("../schema.json"));
+    let mut api: Value = serde_json::from_str(&api_unlogged()).unwrap();
+    api["GET /public/object-read/{table}"]["cache"] = json!({"ttl_sec": 2, "is_per_user": false});
+    api["GET /public/object-read/{table}"]["rate_limit"] = Value::Null;
+    api["GET /my/object-read/{table}"]["cache"] = json!({"ttl_sec": 60, "is_per_user": true});
+    deployment.api(&api.to_string());
+    let _server = deployment.serve(PORT);
+    let mark = format!("electron_test_cache_{}", std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos());
+    let signup = |name: &str| {
+        let (code, pair) = call(PORT, "POST", "/signup", None, json!({"username": format!("{mark}_{name}"), "password": "password-1", "role": 2}));
+        assert_eq!(code, 200, "{pair}");
+        let token = pair["message"]["access_token"].as_str().unwrap().to_string();
+        let id = call(PORT, "GET", "/my/profile", Some(&token), Value::Null).1["message"]["id"].as_i64().unwrap();
+        (token, id)
+    };
+    let ((first, first_id), (second, second_id)) = (signup("a"), signup("b"));
+    let make = |token: &str| call(PORT, "POST", "/my/object-create/test", Some(token), json!({"title": mark})).1["message"]["id"].as_i64().expect("the row is created");
+    let count = |path: &str, token: Option<&str>| call(PORT, "GET", path, token, Value::Null).1["message"]["rows"].as_array().map(Vec::len);
+    let public = with_query("/public/object-read/test", &[("filter", &format!(r#"[["title","=","{mark}"]]"#)), ("column", "id")]);
+    let mine = with_query("/my/object-read/test", &[("column", "id")]);
+
+    // shared: the first answer is kept, so a row made after it is not seen until the time ends
+    make(&first);
+    assert_eq!(count(&public, None), Some(1));
+    make(&first);
+    assert_eq!(count(&public, None), Some(1));
+    let (head, _) = request(PORT, "GET", &public);
+    assert!(head == 200);
+    // another request (another query string) is another answer, and sees both rows
+    assert_eq!(count(&format!("{public}&limit=50"), None), Some(2));
+    // an answer that is not 200 is not kept
+    assert_eq!(refused(PORT, "GET", "/public/object-read/test?column=nothing", None, Value::Null), (400, "column 'nothing' cannot be read".to_string()));
+    std::thread::sleep(std::time::Duration::from_millis(2100));
+    assert_eq!(count(&public, None), Some(2));
+
+    // per user: each caller has their own answer; the token is still checked on every request
+    assert_eq!((count(&mine, Some(&first)), count(&mine, Some(&second))), (Some(2), Some(0)));
+    make(&second);
+    assert_eq!((count(&mine, Some(&first)), count(&mine, Some(&second))), (Some(2), Some(0)));
+    assert_eq!(refused(PORT, "GET", &mine, None, Value::Null), (401, "token missing".to_string()));
+    assert_eq!(refused(PORT, "GET", &mine, Some("not-a-token"), Value::Null).0, 401);
+
+    sql(&format!("DELETE FROM test WHERE title = '{mark}'"));
     sql(&format!("BEGIN; ALTER TABLE users DISABLE TRIGGER electron_delete_disabled; DELETE FROM users WHERE id IN ({first_id}, {second_id}); ALTER TABLE users ENABLE TRIGGER electron_delete_disabled; COMMIT"));
 }
