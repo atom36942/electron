@@ -35,12 +35,13 @@ It listens on port 3000 (set `PORT` for another). Every setting is mandatory, an
 | `http://localhost:3000/page/pgweb` | A database tool: tables, rows, editing, SQL, downloads. It answers only on the machine the server runs on |
 | `http://localhost:3000/health` | Whether the server reaches Postgres |
 
-## The two files
+## The three files
 
 | File | What it holds |
 |---|---|
 | `schema.json` | The tables, their columns and their rules. At every start the database is made to match it: what is missing is added, and nothing that holds data is ever removed |
 | `api.json` | One entry per route: whether it is on, whether it needs a token, which roles may call it, its rate limit, and whether its requests are logged |
+| `access.json` | Which columns a route does not read or write, per table: for example, block a column you added to `users` from the user's own profile update |
 
 Change a file and start again; that is the whole workflow.
 

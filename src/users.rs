@@ -8,7 +8,7 @@ use axum::http::StatusCode;
 use deadpool_postgres::Pool;
 use tokio_postgres::error::SqlState;
 
-use crate::constant::{USERS_PROFILE_COLUMN, PASSWORD_HASH_CONCURRENT_MAX, PASSWORD_HASH_ITERATIONS, PASSWORD_HASH_MEMORY_KB, PASSWORD_HASH_PARALLELISM, PASSWORD_LENGTH_MAX, PASSWORD_LENGTH_MIN, ROOT_USER_ID, ROOT_USER_ROLE, ROOT_USER_USERNAME, TOKEN_CLOCK_TOLERANCE_SEC};
+use crate::constant::{PASSWORD_HASH_CONCURRENT_MAX, PASSWORD_HASH_ITERATIONS, PASSWORD_HASH_MEMORY_KB, PASSWORD_HASH_PARALLELISM, PASSWORD_LENGTH_MAX, PASSWORD_LENGTH_MIN, ROOT_USER_ID, ROOT_USER_ROLE, ROOT_USER_USERNAME, TOKEN_CLOCK_TOLERANCE_SEC};
 use crate::response::Failure;
 use crate::token::{self, Pair};
 use crate::AppState;
@@ -154,7 +154,7 @@ pub async fn create(app: &AppState, admin: i64, username: &str, password: &str, 
     let role = role_given(role)?;
     password_check(password)?;
     let client = client(&app.pool).await?;
-    let statement = format!("INSERT INTO users AS u (username, password, role, password_changed_at, created_by_id) VALUES ($1, $2, $3, now(), $4) RETURNING {PROFILE}");
+    let statement = format!("INSERT INTO users AS u (username, password, role, password_changed_at, created_by_id) VALUES ($1, $2, $3, now(), $4) RETURNING {}", app.users.admin_row);
     profile_row(Some(client.query_one(&kept(&client, &statement).await?, &[&username, &hash(password).await?, &role, &admin]).await.map_err(refused)?))
 }
 
@@ -199,25 +199,8 @@ pub async fn token_refresh(app: &AppState, refresh_token: &str) -> Result<Pair, 
     Ok(pair_for(app, claims.id, row.get(0), &row.get::<_, Vec<i32>>(1)))
 }
 
-// The user's own row as JSON text, every column except the password.
-const PROFILE: &str = "(to_jsonb(u) - 'password')::text";
-
 fn profile_row(row: Option<tokio_postgres::Row>) -> Result<Vec<u8>, Failure> {
     Ok(row.ok_or_else(|| Failure::new(StatusCode::UNAUTHORIZED, "token invalid"))?.get::<_, String>(0).into_bytes())
-}
-
-// `users` as a route may read it: every column of `schema.json` but the blocked ones.
-pub fn read_tables(schema: &crate::schema::Schema) -> crate::read::Tables {
-    let mut tables = crate::read::Tables::new();
-    if let Some(table) = schema.table.get(crate::schema::TABLE_USERS) {
-        let column = table.column.iter().filter(|column| !crate::constant::USERS_READ_BLOCKED_COLUMN.contains(&column.name.as_str())).map(|column| (column.name.clone(), column.datatype.clone())).collect();
-        let key = match table.primary_key.as_slice() {
-            [key] => Some(key.clone()),
-            _ => None,
-        };
-        tables.insert(crate::schema::TABLE_USERS, crate::read::Table { name: crate::schema::TABLE_USERS.to_string(), column, key });
-    }
-    tables
 }
 
 // `GET /my/profile`. It is what a page calls when the user opens it, so it is the one place
@@ -225,7 +208,8 @@ pub fn read_tables(schema: &crate::schema::Schema) -> crate::read::Tables {
 // written, so there it only reads.
 pub async fn profile(app: &AppState, id: i64) -> Result<Vec<u8>, Failure> {
     let client = client(&app.pool).await?;
-    let statement = if app.config.config_is_read_only { format!("SELECT {PROFILE} FROM users u WHERE id = $1") } else { format!("UPDATE users u SET last_active_at = now() WHERE id = $1 RETURNING {PROFILE}") };
+    let row = &app.users.my_row;
+    let statement = if app.config.config_is_read_only { format!("SELECT {row} FROM users u WHERE id = $1") } else { format!("UPDATE users u SET last_active_at = now() WHERE id = $1 RETURNING {row}") };
     profile_row(client.query_opt(&kept(&client, &statement).await?, &[&id]).await.map_err(refused)?)
 }
 
@@ -268,31 +252,31 @@ async fn not_written(client: &deadpool_postgres::Object, id: i64, changer: Chang
 
 // `PUT /my/profile-update` and `PUT /admin/user-update`: the columns the body gave, each
 // with its new value, or null to clear it. Which columns a body may hold is the route's
-// declaration: the owner an allow list (`USERS_PROFILE_COLUMN`), an admin every column of `users`
-// but a block list (`USERS_ADMIN_BLOCKED_COLUMN`). Postgres turns each JSON value into its
-// column's type, so a column added to `schema.json` needs no code. Answers the row as it is now.
+// declaration: every column of `users` but the ones Electron fills itself and the ones
+// `access.json` blocks for that route. Postgres turns each JSON value into its column's type, so
+// a column added to `schema.json` needs no code. Answers the row as the changer reads it.
 pub async fn update(app: &AppState, id: i64, changer: Changer, given: &serde_json::Map<String, serde_json::Value>) -> Result<Vec<u8>, Failure> {
     if given.is_empty() {
         return Err(Failure::new(StatusCode::BAD_REQUEST, "send at least one column to change"));
     }
     // two refusals that hold whoever asks: the root user keeps its login name, role and state (so
     // nobody can lock it out), and its role is given to no one else through a route
-    if let Some(column) = given.keys().find(|column| id == ROOT_USER_ID && !USERS_PROFILE_COLUMN.contains(&column.as_str())) {
+    if let Some(column) = given.keys().find(|column| id == ROOT_USER_ID && !app.users.my_update_column.contains(column)) {
         return Err(Failure::new(StatusCode::FORBIDDEN, format!("the root user's '{column}' cannot be changed")));
     }
     if let Some(role) = given.get("role").and_then(serde_json::Value::as_i64) {
         role_given(role)?;
     }
     let sets: Vec<String> = given.keys().map(|column| format!("\"{column}\" = r.\"{column}\"")).collect();
-    let statement = format!("UPDATE users u SET {}, updated_by_id = $2::bigint FROM jsonb_populate_record(NULL::users, $3::text::jsonb) r WHERE u.id = $1{} RETURNING {PROFILE}", sets.join(", "), changer.only());
+    let row = match changer {
+        Changer::Owner => &app.users.my_row,
+        Changer::Admin(_) => &app.users.admin_row,
+    };
+    let statement = format!("UPDATE users u SET {}, updated_by_id = $2::bigint FROM jsonb_populate_record(NULL::users, $3::text::jsonb) r WHERE u.id = $1{} RETURNING {row}", sets.join(", "), changer.only());
     let values = serde_json::Value::Object(given.clone()).to_string();
     let client = client(&app.pool).await?;
-    // the owner's few columns give few statements, each kept; an admin's many do not
-    let row = match changer {
-        Changer::Owner => client.query_opt(&kept(&client, &statement).await?, &[&id, &changer.by(id), &values]).await,
-        Changer::Admin(_) => client.query_opt(&statement, &[&id, &changer.by(id), &values]).await,
-    };
-    match row.map_err(refused)? {
+    // not kept: each set of columns sent is its own statement, and a connection would collect them
+    match client.query_opt(&statement, &[&id, &changer.by(id), &values]).await.map_err(refused)? {
         Some(row) => profile_row(Some(row)),
         None => Err(not_written(&client, id, changer).await),
     }
@@ -356,15 +340,4 @@ mod tests {
         assert!(!password_is("password-1", "password-1"));
     }
 
-    // The owner's allow list and the admin's block list name columns the repo's schema.json has.
-    #[test]
-    fn the_two_column_lists_name_columns_of_users() {
-        let schema: serde_json::Value = serde_json::from_str(include_str!("../schema.json")).unwrap();
-        let columns = schema["table"]["users"]["column"].as_array().unwrap();
-        for name in USERS_PROFILE_COLUMN.iter().chain(&crate::constant::USERS_ADMIN_BLOCKED_COLUMN) {
-            assert!(columns.iter().any(|column| column["name"] == *name), "{name}");
-        }
-        // what the owner may change, an admin may too
-        assert!(USERS_PROFILE_COLUMN.iter().all(|name| !crate::constant::USERS_ADMIN_BLOCKED_COLUMN.contains(name)));
-    }
 }

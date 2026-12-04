@@ -1,4 +1,4 @@
-// Loads the settings declared in `config.rs`, and the two files beside them: `schema.json` and `api.json`.
+// Loads the settings declared in `config.rs`, and the three files beside them: `schema.json`, `api.json` and `access.json`.
 
 use std::collections::BTreeMap;
 
@@ -22,12 +22,13 @@ pub enum Source {
     Environment,
 }
 
-// What startup gets: the settings, and the two files beside them.
+// What startup gets: the settings, and the three files beside them.
 pub struct Loaded {
     pub config: Config,
     pub source: Source,
     pub postgres_schema: Schema,
     pub api: Api,
+    pub access: crate::access::Access,
     // the roles of `config_signup_role`; empty: no signup
     pub signup_role: Vec<i16>,
 }
@@ -43,7 +44,8 @@ pub fn read(route_keys: &[String]) -> Result<Loaded, Vec<String>> {
     let postgres_schema = schema_read(SCHEMA_FILE)?;
     let api = api_read(API_FILE, route_keys)?;
     log_check(&api, &postgres_schema)?;
-    Ok(Loaded { config, source, postgres_schema, api, signup_role })
+    let access = crate::access::read(crate::constant::ACCESS_FILE, &postgres_schema)?;
+    Ok(Loaded { config, source, postgres_schema, api, access, signup_role })
 }
 
 // Blank lines and lines starting with `#` are skipped. The value is everything after the first

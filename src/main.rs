@@ -1,3 +1,4 @@
+mod access;
 mod config;
 mod constant;
 mod input;
@@ -32,6 +33,7 @@ pub struct AppState {
     pub rate_limit_counters: middleware::RateLimitCounters,
     pub log: log::Buffer,
     pub read: read::Tables,
+    pub users: access::Users,
 }
 
 pub type App = Arc<AppState>;
@@ -39,11 +41,11 @@ pub type App = Arc<AppState>;
 #[tokio::main]
 async fn main() {
     // 1. the settings
-    let load::Loaded { config, source, postgres_schema, api, signup_role } = match load::read(&router::keys()) {
+    let load::Loaded { config, source, postgres_schema, api, access, signup_role } = match load::read(&router::keys()) {
         Ok(loaded) => loaded,
         Err(errors) => stop(&errors),
     };
-    router::users_columns_set(&postgres_schema);
+    router::users_columns_set(&postgres_schema, &access);
     match source {
         load::Source::File => println!("electron: settings read from {}", constant::ENV_FILE),
         load::Source::Environment => println!("electron: settings read from the environment (no {} file)", constant::ENV_FILE),
@@ -51,6 +53,7 @@ async fn main() {
     println!("electron: config_is_read_only={}", config.config_is_read_only);
     println!("electron: {} read (tables: {})", constant::SCHEMA_FILE, postgres_schema.table.len());
     println!("electron: {} read (routes: {})", constant::API_FILE, api.len());
+    println!("electron: {} read (routes: {})", constant::ACCESS_FILE, access.len());
     println!("electron: config_signup_role={}", config.config_signup_role);
     println!("electron: config_is_behind_proxy={}", config.config_is_behind_proxy);
 
@@ -91,7 +94,7 @@ async fn main() {
     const HTML: &str = "text/html; charset=utf-8";
     let openapi = response::Kept::new(openapi::document(&router::list(), &api), "application/json");
     let page = [(pgweb::PAGE_NAME, response::Kept::new(pgweb::PAGE, HTML)), (openapi::PAGE_NAME, response::Kept::new(openapi::PAGE, HTML))];
-    let app: App = Arc::new(AppState { config, pool, pgweb: pgweb::Pgweb::new(), api, signup_role, openapi, page, rate_limit_counters: middleware::RateLimitCounters::new(), log: log::Buffer::new(), read: users::read_tables(&postgres_schema) });
+    let app: App = Arc::new(AppState { config, pool, pgweb: pgweb::Pgweb::new(), api, signup_role, openapi, page, rate_limit_counters: middleware::RateLimitCounters::new(), log: log::Buffer::new(), read: access::read_tables(&access, &postgres_schema, access::ADMIN_USER_READ), users: access::Users::new(&access, &postgres_schema) });
     middleware::rate_limit_cleanup_start(app.clone());
     // the log is written and cleaned only where the database can be written
     if !app.config.config_is_read_only && app.api.values().any(|entry| entry.is_log) {

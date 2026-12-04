@@ -130,6 +130,8 @@ fn api_unlogged() -> String {
     api.to_string()
 }
 
+const ACCESS_EMPTY: &str = r#"{"GET /my/profile": {}, "PUT /my/profile-update": {}, "GET /admin/user-read": {}, "PUT /admin/user-update": {}}"#;
+
 // A deployment in its own empty folder: no .env there, so the settings come from the environment.
 struct Deployment {
     folder: PathBuf,
@@ -144,11 +146,20 @@ impl Deployment {
         std::fs::create_dir_all(&folder).unwrap();
         let deployment = Deployment { folder, is_read_only: false };
         deployment.api(&api_unlogged());
+        deployment.access(ACCESS_EMPTY);
         deployment
     }
 
+    // With the schema goes the access file that fits it: the repo's when the schema has `users`,
+    // the four entries empty when it has not.
     fn schema(&self, text: &str) {
         std::fs::write(self.folder.join("schema.json"), text).unwrap();
+        let is_users = serde_json::from_str::<Value>(text).is_ok_and(|schema| schema["table"].get("users").is_some());
+        self.access(if is_users { include_str!("../access.json") } else { ACCESS_EMPTY });
+    }
+
+    fn access(&self, text: &str) {
+        std::fs::write(self.folder.join("access.json"), text).unwrap();
     }
 
     fn api(&self, text: &str) {
@@ -1034,4 +1045,57 @@ fn an_admin_reads_users_with_filters_order_and_pages() {
     assert_eq!(refused(PORT, "GET", "/admin/user-read", None, Value::Null), (401, "token missing".to_string()));
 
     sql(&format!("BEGIN; ALTER TABLE users DISABLE TRIGGER electron_delete_disabled; DELETE FROM users WHERE username LIKE '{prefix}%'; ALTER TABLE users ENABLE TRIGGER electron_delete_disabled; COMMIT"));
+}
+
+// access.json: what a users route does not read or take. This deployment blocks more than the
+// repo's file: the owner does not read their mobile and cannot change their email.
+#[test]
+fn the_access_file_decides_what_the_users_routes_read_and_take() {
+    const PORT: u16 = 8063;
+    let deployment = Deployment::new("access");
+    deployment.schema(include_str!("../schema.json"));
+    let mut access: Value = serde_json::from_str(include_str!("../access.json")).unwrap();
+
+    // a problem in the file stops startup, named: a column that has its own route left open, a
+    // column the table does not have, an entry missing, the file missing
+    let mut wrong = access.clone();
+    wrong["PUT /my/profile-update"]["users"]["blocked_column"] = json!(["password", "permissions", "deactivated_at", "deactivated_by_id", "deactivated_reason", "nothing"]);
+    wrong.as_object_mut().unwrap().remove("GET /admin/user-read");
+    deployment.access(&wrong.to_string());
+    let message = deployment.stops(&postgres_url()).1;
+    assert!(message.contains("'access.json': 'PUT /my/profile-update': table 'users' must block 'role' (it has its own route)"), "got: {message}");
+    assert!(message.contains("'access.json': 'PUT /my/profile-update': table 'users' has no column 'nothing'"), "got: {message}");
+    assert!(message.contains("'access.json': route 'GET /admin/user-read' has no entry"), "got: {message}");
+    std::fs::remove_file(deployment.folder.join("access.json")).unwrap();
+    assert!(deployment.stops(&postgres_url()).1.contains("'access.json' cannot be read"));
+
+    access["GET /my/profile"]["users"]["blocked_column"] = json!(["password", "mobile"]);
+    access["PUT /my/profile-update"]["users"]["blocked_column"].as_array_mut().unwrap().push(json!("email"));
+    deployment.access(&access.to_string());
+    let _server = deployment.serve(PORT);
+    let username = format!("electron_test_access_{}", std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos());
+    let (code, pair) = call(PORT, "POST", "/signup", None, json!({"username": username, "password": "password-1", "role": 2}));
+    assert_eq!(code, 200, "{pair}");
+    let user = pair["message"]["access_token"].as_str().unwrap().to_string();
+    let (_, root) = call(PORT, "POST", "/login", None, json!({"username": "admin", "password": root_password(), "role": 1}));
+    let admin = root["message"]["access_token"].as_str().expect("a token").to_string();
+
+    // the owner: the mobile is taken but never answered; the email is not taken
+    let (code, row) = call(PORT, "PUT", "/my/profile-update", Some(&user), json!({"name": "Ravi", "mobile": "9876543210"}));
+    assert_eq!((code, &row["message"]["name"]), (200, &json!("Ravi")), "{row}");
+    assert!(row["message"].get("mobile").is_none() && row["message"].get("password").is_none() && row["message"].get("username").is_some(), "{row}");
+    let (_, row) = call(PORT, "GET", "/my/profile", Some(&user), Value::Null);
+    assert!(row["message"].get("mobile").is_none() && row["message"].get("password").is_none(), "{row}");
+    assert_eq!(refused(PORT, "PUT", "/my/profile-update", Some(&user), json!({"email": "ravi@example.com"})), (400, "'email' is not accepted".to_string()));
+    // an admin's entries are the repo's: the mobile is read, the email is changed
+    let id = row["message"]["id"].clone();
+    let (code, row) = call(PORT, "PUT", "/admin/user-update", Some(&admin), json!({"id": id, "email": "ravi@example.com"}));
+    assert_eq!((code, &row["message"]["mobile"], &row["message"]["email"]), (200, &json!("9876543210"), &json!("ravi@example.com")), "{row}");
+    let (_, rows) = call(PORT, "GET", &with_query("/admin/user-read", &[("filter", &format!(r#"[["id","=",{id}]]"#))]), Some(&admin), Value::Null);
+    assert_eq!(rows["message"]["rows"][0]["mobile"], json!("9876543210"), "{rows}");
+    assert!(rows["message"]["rows"][0].get("password").is_none());
+    // a table not written under the route is not reached through a relation
+    let relation = r#"[{"table":"message","from":"id","to":"created_by_id","take":"count"}]"#;
+    assert_eq!(refused(PORT, "GET", &with_query("/admin/user-read", &[("relation", relation)]), Some(&admin), Value::Null), (400, "relation: table 'message' cannot be read".to_string()));
+    sql(&format!("BEGIN; ALTER TABLE users DISABLE TRIGGER electron_delete_disabled; DELETE FROM users WHERE username = '{username}'; ALTER TABLE users ENABLE TRIGGER electron_delete_disabled; COMMIT"));
 }

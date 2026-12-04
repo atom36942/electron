@@ -15,9 +15,10 @@ pub const RESPONSE_STATUS_FAILURE: u8 = 0;
 // env
 pub const ENV_FILE: &str = ".env";
 pub const ENV_KEY_PREFIX: &str = "config_";
-// The two files beside `.env`, in the folder Electron is started from.
+// The three files beside `.env`, in the folder Electron is started from.
 pub const SCHEMA_FILE: &str = "schema.json";
 pub const API_FILE: &str = "api.json";
+pub const ACCESS_FILE: &str = "access.json";
 pub const TOKEN_SECRET_KEY_LENGTH_MIN: usize = 32;
 pub const ROOT_USER_PASSWORD_LENGTH_MIN: usize = 8;
 
@@ -53,14 +54,15 @@ pub const PASSWORD_HASH_PARALLELISM: u32 = 1;
 // Each hash being made holds PASSWORD_HASH_MEMORY_KB, so the number made at once is the most memory
 // logins can take: 4 x 19 MB. A login beyond that waits its turn.
 pub const PASSWORD_HASH_CONCURRENT_MAX: usize = 4;
-// The `users` columns a user changes themself through /my/profile-update, all text. An allow
-// list: a column not here is refused. Add the column to `schema.json` and its name here.
-pub const USERS_PROFILE_COLUMN: [&str; 3] = ["name", "email", "mobile"];
-// An admin changes every column of `users` through /admin/user-update except these: a
-// block list, so a column added to `schema.json` is an admin's to change with no code. What is
-// here is set by Electron itself (who changed the row and when, the last activity) or has its own
-// route (the password, deactivating and activating, the role and the permissions).
-pub const USERS_ADMIN_BLOCKED_COLUMN: [&str; 13] = ["id", "created_at", "created_by_id", "updated_at", "updated_by_id", "deactivated_at", "deactivated_by_id", "deactivated_reason", "password", "password_changed_at", "last_active_at", "role", "permissions"];
+// The columns Electron or Postgres fills itself, on every table that has them: no route takes one
+// from a caller. Everything else a route may or may not read and write is in `access.json`.
+pub const SYSTEM_COLUMN: [&str; 5] = ["id", "created_at", "created_by_id", "updated_at", "updated_by_id"];
+// The same for `users`: written when the password changes, and when the user opens their profile.
+pub const USERS_SYSTEM_COLUMN: [&str; 2] = ["password_changed_at", "last_active_at"];
+// What `access.json` must block on `users` for the two update routes (/my/profile-update,
+// /admin/user-update): each has its own route (the password, the role and the permissions,
+// deactivating and activating), so the server does not start when one is missing there.
+pub const USERS_UPDATE_BLOCKED_COLUMN: [&str; 6] = ["password", "role", "permissions", "deactivated_at", "deactivated_by_id", "deactivated_reason"];
 
 // token
 // short on purpose: a token route in `token` mode reads nothing, so a deactivated user, or a role
@@ -99,7 +101,7 @@ pub const READ_LIST_MAX: usize = 1000;
 pub const READ_RELATION_MAX: usize = 5;
 pub const READ_RELATION_ROWS_DEFAULT: usize = 10;
 pub const READ_RELATION_ROWS_MAX: usize = 100;
-// what a route that reads `users` never answers
+// what `access.json` must block on `users` for the two routes that read it (/my/profile, /admin/user-read)
 pub const USERS_READ_BLOCKED_COLUMN: [&str; 1] = ["password"];
 
 // api
