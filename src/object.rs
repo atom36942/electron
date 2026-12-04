@@ -9,7 +9,7 @@ use tokio_postgres::error::SqlState;
 use tokio_postgres::types::{ToSql, Type};
 
 use crate::access::Access;
-use crate::constant::{CREATOR_COLUMN, IMPORT_ROW_MAX, IMPORT_TABLE, OBJECT_DELETE_ID_MAX, SYSTEM_COLUMN, UPDATER_COLUMN};
+use crate::constant::{CREATOR_COLUMN, OBJECT_LIST_KEY, OBJECT_LIST_MAX, IMPORT_ROW_MAX, IMPORT_TABLE, OBJECT_DELETE_ID_MAX, SYSTEM_COLUMN, UPDATER_COLUMN};
 use crate::input::{Body, Field, Input, Kind};
 use crate::response::Failure;
 use crate::schema::Schema;
@@ -129,65 +129,121 @@ async fn client(app: &AppState) -> Result<deadpool_postgres::Object, Failure> {
     })
 }
 
-// One new row: the columns the body gave, each turned into its column's type by Postgres; a
-// column not sent takes its default. `caller`: who creates it, where the route has a token.
-// Answers the row as the tier reads the table.
+// The rows a body gives: one, as an object of its columns, or several as
+// `{"obj_list": [{...}, {...}]}`, at most `OBJECT_LIST_MAX`, every one naming the same columns
+// (they are written by one statement). Each row is checked as a body of one row is.
+fn rows_given(writable: &Writable, body: &str) -> Result<(Vec<serde_json::Map<String, serde_json::Value>>, bool), Failure> {
+    let list = match serde_json::from_str::<serde_json::Value>(body) {
+        Ok(serde_json::Value::Object(mut given)) if given.len() == 1 && given.contains_key(OBJECT_LIST_KEY) => given.remove(OBJECT_LIST_KEY),
+        _ => None,
+    };
+    let Some(list) = list else { return Ok((vec![writable.input.read(body)?.object("")], false)) };
+    let serde_json::Value::Array(items) = list else { return Err(refuse(format!("'{OBJECT_LIST_KEY}' must be a list of rows"))) };
+    if items.is_empty() || items.len() > OBJECT_LIST_MAX {
+        return Err(refuse(format!("'{OBJECT_LIST_KEY}' holds 1 to {OBJECT_LIST_MAX} rows")));
+    }
+    let mut rows = Vec::with_capacity(items.len());
+    for (position, item) in items.iter().enumerate() {
+        let row = writable.input.read(&item.to_string()).map_err(|failure| Failure::new(failure.0, format!("{OBJECT_LIST_KEY} row {}: {}", position + 1, failure.1)))?.object("");
+        if rows.first().is_some_and(|first: &serde_json::Map<String, serde_json::Value>| !(first.len() == row.len() && first.keys().all(|column| row.contains_key(column)))) {
+            return Err(refuse(format!("{OBJECT_LIST_KEY} row {} names other columns than row 1: every row names the same columns", position + 1)));
+        }
+        rows.push(row);
+    }
+    Ok((rows, true))
+}
+
+// The rows a write answers: the one row, or for `obj_list` a list of them.
+fn rows_answered(found: &[tokio_postgres::Row], is_list: bool) -> Vec<u8> {
+    if !is_list {
+        return found.first().map(|row| row.get::<_, String>(0).into_bytes()).unwrap_or_default();
+    }
+    let mut answer = Vec::with_capacity(found.iter().map(|row| row.get::<_, &str>(0).len() + 1).sum::<usize>() + 2);
+    answer.push(b'[');
+    for (position, row) in found.iter().enumerate() {
+        if position > 0 {
+            answer.push(b',');
+        }
+        answer.extend_from_slice(row.get::<_, &str>(0).as_bytes());
+    }
+    answer.push(b']');
+    answer
+}
+
+// New rows: the columns the body gave, each turned into its column's type by Postgres; a column
+// not sent takes its default. One row, or several (`obj_list`) written by the same statement, so
+// all or none. `caller`: who creates them, where the route has a token. Answers the row, or the
+// list of rows, as the tier reads the table.
 pub async fn create(app: &AppState, route: &str, table: &str, body: &str, caller: Option<i64>) -> Result<Vec<u8>, Failure> {
     let writable = writable(app, route, table, "created in")?;
-    let given = writable.input.read(body)?.object("");
-    if given.is_empty() {
+    let (rows, is_list) = rows_given(writable, body)?;
+    if rows[0].is_empty() {
         return Err(refuse("send at least one column"));
     }
-    let mut columns: Vec<String> = given.keys().map(|column| format!("\"{column}\"")).collect();
-    let mut values: Vec<String> = given.keys().map(|column| format!("r.\"{column}\"")).collect();
+    let mut columns: Vec<String> = rows[0].keys().map(|column| format!("\"{column}\"")).collect();
+    let mut values: Vec<String> = rows[0].keys().map(|column| format!("r.\"{column}\"")).collect();
     if writable.is_creator_set {
         columns.push(format!("\"{CREATOR_COLUMN}\""));
         values.push("$2::bigint".to_string());
     }
-    let statement = format!("INSERT INTO \"{table}\" AS t ({}) SELECT {} FROM jsonb_populate_record(NULL::\"{table}\", $1::text::jsonb) r RETURNING {}", columns.join(", "), values.join(", "), writable.row);
+    let statement = format!("INSERT INTO \"{table}\" AS t ({}) SELECT {} FROM jsonb_populate_recordset(NULL::\"{table}\", $1::text::jsonb) r RETURNING {}", columns.join(", "), values.join(", "), writable.row);
     let client = client(app).await?;
-    let body = serde_json::Value::Object(given).to_string();
+    let body = serde_json::Value::Array(rows.into_iter().map(serde_json::Value::Object).collect()).to_string();
     // not kept (each set of columns sent is its own statement, and a connection would collect
     // them); the types are said up front instead, so it still runs in one trip
     let values: &[(&(dyn ToSql + Sync), Type)] = if writable.is_creator_set { &[(&body, Type::TEXT), (&caller, Type::INT8)] } else { &[(&body, Type::TEXT)] };
-    let rows = client.query_typed(&statement, values).await.map_err(refused)?;
-    Ok(rows.first().ok_or_else(|| Failure::new(StatusCode::INTERNAL_SERVER_ERROR, "something went wrong"))?.get::<_, String>(0).into_bytes())
+    let found = client.query_typed(&statement, values).await.map_err(refused)?;
+    if found.is_empty() {
+        return Err(Failure::new(StatusCode::INTERNAL_SERVER_ERROR, "something went wrong"));
+    }
+    Ok(rows_answered(&found, is_list))
 }
 
-// A row that is there, named by the table's key in the body: the other columns the body gave
-// take their new value, or null to clear one; a column not sent is unchanged. `owner`: on a /my
-// route, the caller and the column that must hold them, so only the caller's own row is found.
-// `caller` is written as the one who changed it. Answers the row as the tier reads the table.
+// Rows that are there, each named by the table's key in the body: the other columns the body
+// gave take their new value, or null to clear one; a column not sent is unchanged. One row, or
+// several (`obj_list`) by the same statement: all or none. `owner`: on a /my route, the caller
+// and the column that must hold them, so only the caller's own rows are found. `caller` is
+// written as the one who changed them. Answers the row, or the list, as the tier reads the table.
 pub async fn update(app: &AppState, route: &str, table: &str, body: &str, caller: i64, owner: Option<Option<&str>>) -> Result<Vec<u8>, Failure> {
     let writable = writable(app, route, table, "updated")?;
     let key = writable.key.as_deref().ok_or_else(|| refuse(format!("table '{table}' cannot be updated")))?;
     let owner = owner.map(|named| owner_of(&writable.owner, named)).transpose()?;
-    let given = writable.input.read(body)?.object("");
-    let mut sets: Vec<String> = given.keys().filter(|column| column.as_str() != key).map(|column| format!("\"{column}\" = r.\"{column}\"")).collect();
+    let (rows, is_list) = rows_given(writable, body)?;
+    let mut sets: Vec<String> = rows[0].keys().filter(|column| column.as_str() != key).map(|column| format!("\"{column}\" = r.\"{column}\"")).collect();
     if sets.is_empty() {
         return Err(refuse("send at least one column to change"));
     }
-    let mut is_caller_used = false;
+    // a row is named once
+    for (position, row) in rows.iter().enumerate() {
+        if rows[..position].iter().any(|earlier| earlier.get(key) == row.get(key)) {
+            return Err(refuse(format!("{OBJECT_LIST_KEY} names the row {} twice", row.get(key).unwrap_or(&serde_json::Value::Null))));
+        }
+    }
     if writable.is_updater_set {
         sets.push(format!("\"{UPDATER_COLUMN}\" = $2::bigint"));
-        is_caller_used = true;
     }
-    let only = match owner {
-        Some(column) => {
-            is_caller_used = true;
-            format!(" AND t.\"{column}\" = $2::bigint")
-        }
-        None => String::new(),
-    };
-    let statement = format!("UPDATE \"{table}\" AS t SET {} FROM jsonb_populate_record(NULL::\"{table}\", $1::text::jsonb) r WHERE t.\"{key}\" = r.\"{key}\"{only} RETURNING {}", sets.join(", "), writable.row);
+    // the rows are changed only when every one named is found (and, on /my, is the caller's):
+    // one statement, so all or none
+    let found_as = |alias: &str, given: &str| format!("{alias}.\"{key}\" = {given}.\"{key}\"{}", owner.map(|column| format!(" AND {alias}.\"{column}\" = $2::bigint")).unwrap_or_default());
+    let given = format!("jsonb_populate_recordset(NULL::\"{table}\", $1::text::jsonb)");
+    let there = format!("SELECT count(*) FROM \"{table}\" c, {given} k WHERE {} AND $2::bigint IS NOT NULL", found_as("c", "k"));
+    let statement = format!("UPDATE \"{table}\" AS t SET {} FROM {given} r WHERE {} AND ({there}) = $3::bigint RETURNING {}", sets.join(", "), found_as("t", "r"), writable.row);
     let client = client(app).await?;
-    let body = serde_json::Value::Object(given).to_string();
-    let values: &[(&(dyn ToSql + Sync), Type)] = if is_caller_used { &[(&body, Type::TEXT), (&caller, Type::INT8)] } else { &[(&body, Type::TEXT)] };
-    // a row that is not the caller's answers like a row that is not there: nothing is told of it
-    match client.query_typed(&statement, values).await.map_err(refused)?.first() {
-        Some(row) => Ok(row.get::<_, String>(0).into_bytes()),
-        None => Err(Failure::new(StatusCode::NOT_FOUND, "row not found")),
+    let named = i64::try_from(rows.len()).unwrap_or(i64::MAX);
+    let body = serde_json::Value::Array(rows.into_iter().map(serde_json::Value::Object).collect()).to_string();
+    let found = client.query_typed(&statement, &[(&body, Type::TEXT), (&caller, Type::INT8), (&named, Type::INT8)]).await.map_err(refused)?;
+    if found.is_empty() {
+        // a row that is not the caller's answers like a row that is not there: nothing is told of
+        // it. Of several, how many were not found is counted only now, when the call has failed.
+        let message = if is_list {
+            let there: i64 = client.query_typed(&there, &[(&body, Type::TEXT), (&caller, Type::INT8)]).await.map_err(refused)?.first().map_or(0, |row| row.get(0));
+            format!("{} of {named} rows not found: nothing is updated", named - there)
+        } else {
+            "row not found".to_string()
+        };
+        return Err(Failure::new(StatusCode::NOT_FOUND, message));
     }
+    Ok(rows_answered(&found, is_list))
 }
 
 // The rows named by the table's key, removed: `ids` is the keys, comma separated, at most

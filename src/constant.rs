@@ -60,6 +60,10 @@ pub const SYSTEM_COLUMN: [&str; 5] = ["id", "created_at", "created_by_id", "upda
 // Two of them by name: who made a row and who last changed it, set by Electron to the caller.
 pub const CREATOR_COLUMN: &str = "created_by_id";
 pub const UPDATER_COLUMN: &str = "updated_by_id";
+// several rows in the body of an object create or update route: the key they are sent under, and
+// how many one call may hold (a file takes more: the import routes)
+pub const OBJECT_LIST_KEY: &str = "obj_list";
+pub const OBJECT_LIST_MAX: usize = 100;
 // how many rows one call of an object delete route may name: enough for a page of selected rows,
 // and never a table (100 of the longest ids are about 2,000 characters of a query string)
 pub const OBJECT_DELETE_ID_MAX: usize = 100;

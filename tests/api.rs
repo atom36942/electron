@@ -1874,3 +1874,69 @@ fn a_csv_file_is_imported_all_or_none() {
 
     sql(&format!("BEGIN; ALTER TABLE users DISABLE TRIGGER electron_delete_disabled; DELETE FROM users WHERE id = {user_id}; ALTER TABLE users ENABLE TRIGGER electron_delete_disabled; COMMIT"));
 }
+
+// Several rows in one body: {"obj_list": [...]} on the object create and update routes, written
+// by one statement, all or none.
+#[test]
+fn several_rows_are_written_from_one_body() {
+    const PORT: u16 = 8075;
+    let deployment = Deployment::new("object_list");
+    deployment.schema(include_str!("../schema.json"));
+    deployment.access(include_str!("../access.json"));
+    let mut api: Value = serde_json::from_str(&api_unlogged()).unwrap();
+    api["POST /public/object-create/{table}"]["rate_limit"] = Value::Null;
+    deployment.api(&api.to_string());
+    let _server = deployment.serve(PORT);
+    let mark = format!("electron_test_list_{}", std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos());
+    let signup = |name: &str| {
+        let (code, pair) = call(PORT, "POST", "/signup", None, json!({"username": format!("{mark}_{name}"), "password": "password-1", "role": 2}));
+        assert_eq!(code, 200, "{pair}");
+        let token = pair["message"]["access_token"].as_str().unwrap().to_string();
+        let id = call(PORT, "GET", "/my/profile", Some(&token), Value::Null).1["message"]["id"].as_i64().unwrap();
+        (token, id)
+    };
+    let ((first, first_id), (second, second_id)) = (signup("a"), signup("b"));
+    let admin = root_token(PORT);
+    let count = || sql(&format!("SELECT count(*) FROM test WHERE code = '{mark}'"))[0].clone();
+
+    // create: the rows are answered as a list, in the order sent, each the caller's own
+    let (code, made) = call(PORT, "POST", "/my/object-create/test", Some(&first), json!({"obj_list": [{"title": "one", "code": mark, "type": 1}, {"title": "two", "code": mark, "type": 2}, {"title": "three", "code": mark, "type": 3}]}));
+    let made = made["message"].as_array().unwrap_or_else(|| panic!("not a list: {made}")).clone();
+    assert_eq!((code, made.iter().map(|row| json!([row["title"], row["created_by_id"], row["status"]])).collect::<Vec<_>>()), (200, vec![json!(["one", first_id, 1]), json!(["two", first_id, 1]), json!(["three", first_id, 1])]));
+    let ids: Vec<i64> = made.iter().map(|row| row["id"].as_i64().unwrap()).collect();
+    // one row of obj_list is still a list; a body without it is one row, as before
+    assert!(call(PORT, "POST", "/public/object-create/test", None, json!({"obj_list": [{"title": "public", "code": mark, "type": 4}]})).1["message"].is_array());
+    assert!(call(PORT, "POST", "/admin/object-create/test", Some(&admin), json!({"title": "single", "code": mark, "type": 5})).1["message"].is_object());
+    assert_eq!(count(), "5");
+
+    // all or none, and what is refused is named with its row
+    let refuse = |body: Value| refused(PORT, "POST", "/my/object-create/test", Some(&first), body);
+    assert_eq!(refuse(json!({"obj_list": [{"title": "fine", "code": mark, "type": 6, "rating": 1}, {"title": "bad", "code": mark, "type": 7, "rating": 11}]})), (400, "check failed: test_rating_range".to_string()));
+    assert_eq!(refuse(json!({"obj_list": [{"title": "fine", "code": mark, "type": 6}, {"title": "same", "code": mark, "type": 1}]})).0, 409);
+    assert_eq!(refuse(json!({"obj_list": [{"title": "fine"}, {"title": "  "}]})), (400, "obj_list row 2: 'title' cannot be empty or only spaces".to_string()));
+    assert_eq!(refuse(json!({"obj_list": [{"title": "fine"}, {"title": "x", "id": 5}]})), (400, "obj_list row 2: 'id' is not accepted".to_string()));
+    assert_eq!(refuse(json!({"obj_list": [{"title": "fine"}, {"title": "x", "rating": 2}]})), (400, "obj_list row 2 names other columns than row 1: every row names the same columns".to_string()));
+    assert_eq!(refuse(json!({"obj_list": [{"title": "fine"}, "text"]})), (400, "obj_list row 2: the body must be a JSON object".to_string()));
+    assert_eq!(refuse(json!({"obj_list": []})), (400, "'obj_list' holds 1 to 100 rows".to_string()));
+    assert_eq!(refuse(json!({"obj_list": (0..101).map(|number| json!({"title": format!("row {number}")})).collect::<Vec<_>>()})), (400, "'obj_list' holds 1 to 100 rows".to_string()));
+    assert_eq!(refuse(json!({"obj_list": {"title": "x"}})), (400, "'obj_list' must be a list of rows".to_string()));
+    assert_eq!(refuse(json!({"obj_list": [{"title": "x"}], "title": "y"})), (400, "'obj_list' is not accepted".to_string()));
+    assert_eq!(count(), "5");
+
+    // update: each row named by its id, changed together; the list is answered
+    let (code, changed) = call(PORT, "PUT", "/my/object-update/test", Some(&first), json!({"obj_list": [{"id": ids[0], "title": "one changed", "rating": 1}, {"id": ids[1], "title": "two changed", "rating": 2}]}));
+    assert_eq!((code, changed["message"].as_array().map(|rows| rows.iter().map(|row| json!([row["title"], row["rating"], row["updated_by_id"]])).collect::<Vec<_>>())), (200, Some(vec![json!(["one changed", 1, first_id]), json!(["two changed", 2, first_id])])), "{changed}");
+    // one row that is not there, or is another's, changes none
+    let refuse = |token: &str, body: Value| refused(PORT, "PUT", "/my/object-update/test", Some(token), body);
+    assert_eq!(refuse(&first, json!({"obj_list": [{"id": ids[0], "title": "again"}, {"id": 999_999_999_999_i64, "title": "missing"}]})), (404, "1 of 2 rows not found: nothing is updated".to_string()));
+    assert_eq!(refuse(&second, json!({"obj_list": [{"id": ids[0], "title": "taken"}, {"id": ids[1], "title": "taken"}]})), (404, "2 of 2 rows not found: nothing is updated".to_string()));
+    assert_eq!(refuse(&first, json!({"obj_list": [{"id": ids[0], "title": "a"}, {"id": ids[0], "title": "b"}]})), (400, format!("obj_list names the row {} twice", ids[0])));
+    assert_eq!(refuse(&first, json!({"obj_list": [{"id": ids[0], "title": "a"}, {"title": "b"}]})), (400, "obj_list row 2: 'id' is required".to_string()));
+    assert_eq!(sql(&format!("SELECT title FROM test WHERE id = {}", ids[0])), ["one changed"]);
+    // an admin changes any rows
+    assert_eq!(call(PORT, "PUT", "/admin/object-update/test", Some(&admin), json!({"obj_list": [{"id": ids[0], "status": 3}, {"id": ids[2], "status": 3}]})).1["message"].as_array().map(Vec::len), Some(2));
+    assert_eq!(sql(&format!("SELECT count(*) FROM test WHERE code = '{mark}' AND status = 3")), ["2"]);
+
+    sql(&format!("DELETE FROM test WHERE code = '{mark}'"));
+    sql(&format!("BEGIN; ALTER TABLE users DISABLE TRIGGER electron_delete_disabled; DELETE FROM users WHERE id IN ({first_id}, {second_id}); ALTER TABLE users ENABLE TRIGGER electron_delete_disabled; COMMIT"));
+}
