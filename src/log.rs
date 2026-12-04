@@ -123,11 +123,9 @@ pub async fn flush(pool: &Pool, buffer: &Buffer) {
 // would be refused the same way (true: what a line holds cannot be stored).
 async fn write(pool: &Pool, lines: &[Line]) -> Result<(), (bool, String)> {
     let client = pool.get().await.map_err(|error| (false, error.to_string()))?;
-    let statement = client
-        .prepare_cached(
-            "INSERT INTO log_api (created_at, created_by_id, api_id, method, status_code, response_time_ms, ip_address, error, request_id)
-             SELECT * FROM unnest($1::timestamptz[], $2::bigint[], $3::smallint[], $4::smallint[], $5::smallint[], $6::integer[], $7::text[], $8::text[], $9::text[])",
-        )
+    const SQL: &str = "INSERT INTO log_api (created_at, created_by_id, api_id, method, status_code, response_time_ms, ip_address, error, request_id)
+         SELECT * FROM unnest($1::timestamptz[], $2::bigint[], $3::smallint[], $4::smallint[], $5::smallint[], $6::integer[], $7::text[], $8::text[], $9::text[])";
+    let statement = crate::postgres::kept(&client, SQL, &[])
         .await
         .map_err(|error| (false, error.to_string()))?;
     let created_at: Vec<SystemTime> = lines.iter().map(|line| line.created_at).collect();

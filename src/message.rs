@@ -110,7 +110,7 @@ fn page(found: &[tokio_postgres::Row], limit: i64) -> Vec<u8> {
 
 async fn rows(app: &AppState, sql: &str, values: &[&(dyn ToSql + Sync)], limit: i64) -> Result<Vec<u8>, Failure> {
     let client = client(app).await?;
-    let statement = client.prepare_cached(sql).await.map_err(failed)?;
+    let statement = crate::postgres::kept(&client, sql, &[]).await.map_err(failed)?;
     Ok(page(&client.query(&statement, values).await.map_err(failed)?, limit))
 }
 
@@ -121,7 +121,7 @@ pub async fn send(app: &AppState, caller: i64, user: i64, description: &str) -> 
     let user = other(user, caller)?;
     const SQL: &str = "INSERT INTO message AS m (created_by_id, received_by_id, description) SELECT s.id, r.id, $3 FROM users s, users r WHERE s.id = $1 AND s.deactivated_at IS NULL AND r.id = $2 AND r.deactivated_at IS NULL RETURNING (SELECT row_to_json(x) FROM (SELECT m.id, m.created_at, m.created_by_id, m.received_by_id, m.description, m.read_at) x)::text";
     let client = client(app).await?;
-    let statement = client.prepare_cached(SQL).await.map_err(failed)?;
+    let statement = crate::postgres::kept(&client, SQL, &[]).await.map_err(failed)?;
     if let Some(row) = client.query_opt(&statement, &[&caller, &user, &description]).await.map_err(failed)? {
         return Ok(row.get::<_, String>(0).into_bytes());
     }
@@ -169,7 +169,7 @@ pub async fn mark_read(app: &AppState, caller: i64, user: i64) -> Result<Value, 
     let user = other(user, caller)?;
     const SQL: &str = "UPDATE message SET read_at = now(), updated_by_id = $1 WHERE created_by_id = $2 AND received_by_id = $1 AND read_at IS NULL AND NOT is_receiver_deleted";
     let client = client(app).await?;
-    let statement = client.prepare_cached(SQL).await.map_err(failed)?;
+    let statement = crate::postgres::kept(&client, SQL, &[]).await.map_err(failed)?;
     Ok(serde_json::json!({"marked": client.execute(&statement, &[&caller, &user]).await.map_err(failed)?}))
 }
 
@@ -186,6 +186,6 @@ pub async fn thread_delete(app: &AppState, caller: i64, user: i64) -> Result<Val
          SELECT (SELECT count(*) FROM removed) + (SELECT count(*) FROM hidden)"
     );
     let client = client(app).await?;
-    let statement = client.prepare_cached(&sql).await.map_err(failed)?;
+    let statement = crate::postgres::kept(&client, &sql, &[]).await.map_err(failed)?;
     Ok(serde_json::json!({"deleted": client.query_one(&statement, &[&caller, &user]).await.map_err(failed)?.get::<_, i64>(0)}))
 }

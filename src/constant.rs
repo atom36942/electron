@@ -37,6 +37,8 @@ pub const ROOT_USER_PASSWORD_LENGTH_MIN: usize = 8;
 
 // postgres
 pub const POSTGRES_POOL_SIZE_MAX: usize = 20;
+// how many prepared statements one connection keeps (`postgres::kept`)
+pub const POSTGRES_STATEMENT_KEPT_MAX: usize = 256;
 pub const POSTGRES_CONNECT_TIMEOUT_SEC: u64 = 5;
 pub const POSTGRES_POOL_WAIT_TIMEOUT_SEC: u64 = 5;
 pub const POSTGRES_READ_ONLY_OPTION: &str = "-c default_transaction_read_only=on";

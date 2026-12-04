@@ -117,7 +117,7 @@ async fn client(pool: &Pool) -> Result<deadpool_postgres::Object, Failure> {
 // A statement of a route is prepared once on each connection and kept there, so a call is one
 // trip to the database, not two.
 async fn kept(client: &deadpool_postgres::Object, sql: &str) -> Result<tokio_postgres::Statement, Failure> {
-    client.prepare_cached(sql).await.map_err(refused)
+    crate::postgres::kept(client, sql, &[]).await.map_err(refused)
 }
 
 // A role an admin gives: a number the column holds, and never the root user's.
@@ -281,10 +281,9 @@ pub async fn update(app: &AppState, id: i64, changer: Changer, given: &serde_jso
     let statement = format!("UPDATE users u SET {}, updated_by_id = $2::bigint FROM jsonb_populate_record(NULL::users, $3::text::jsonb) r WHERE u.id = $1{} RETURNING {row}", sets.join(", "), changer.only());
     let values = serde_json::Value::Object(given.clone()).to_string();
     let client = client(&app.pool).await?;
-    // not kept (each set of columns sent is its own statement, and a connection would collect
-    // them); the types are said up front instead, so it still runs in one trip
+    // kept on the connection like every statement (`postgres::kept`), with the types said up front
     use tokio_postgres::types::Type;
-    match client.query_typed(&statement, &[(&id, Type::INT8), (&changer.by(id), Type::INT8), (&values, Type::TEXT)]).await.map_err(refused)?.into_iter().next() {
+    match crate::postgres::rows(&client, &statement, &[(&id, Type::INT8), (&changer.by(id), Type::INT8), (&values, Type::TEXT)]).await.map_err(refused)?.into_iter().next() {
         Some(row) => profile_row(Some(row)),
         None => Err(not_written(&client, id, changer).await),
     }

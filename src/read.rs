@@ -533,7 +533,7 @@ pub async fn groups(pool: &Pool, table: &Table, request: &GroupRequest) -> Resul
     let values: Vec<(&(dyn ToSql + Sync), Type)> = plan.values.iter().map(|value| (value as &(dyn ToSql + Sync), Type::TEXT)).collect();
     // every matching row is read, so the call is bounded by time: past it, it is stopped on the server too
     let cancel = client.cancel_token();
-    let found = match tokio::time::timeout(std::time::Duration::from_secs(GROUP_TIMEOUT_SEC), client.query_typed(&plan.sql, &values)).await {
+    let found = match tokio::time::timeout(std::time::Duration::from_secs(GROUP_TIMEOUT_SEC), crate::postgres::rows(&client, &plan.sql, &values)).await {
         Ok(found) => found.map_err(|error| match error.as_db_error() {
             Some(database) if database.code().code().starts_with("22") => Failure::new(StatusCode::BAD_REQUEST, database.message().to_string()),
             _ => {
@@ -567,9 +567,9 @@ pub async fn rows(pool: &Pool, tables: &Tables, table: &Table, request: &Request
         eprintln!("electron: read: {error}");
         Failure::new(StatusCode::SERVICE_UNAVAILABLE, "postgres cannot be reached")
     })?;
-    // every value is text, said so up front: the statement runs in one trip and nothing is kept
+    // every value is text, said so up front; the statement is kept on the connection (`postgres::kept`)
     let values: Vec<(&(dyn ToSql + Sync), Type)> = plan.values.iter().map(|value| (value as &(dyn ToSql + Sync), Type::TEXT)).collect();
-    let found = client.query_typed(&plan.sql, &values).await.map_err(|error| match error.as_db_error() {
+    let found = crate::postgres::rows(&client, &plan.sql, &values).await.map_err(|error| match error.as_db_error() {
         // a value Postgres cannot turn into the column's type: its own words say which and why
         Some(database) if database.code().code().starts_with("22") => Failure::new(StatusCode::BAD_REQUEST, database.message().to_string()),
         _ => crate::response::stopped(&error).unwrap_or_else(|| {

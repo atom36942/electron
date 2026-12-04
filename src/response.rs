@@ -79,16 +79,43 @@ pub fn accepts_gzip(request: &HeaderMap) -> bool {
 }
 
 // A body of COMPRESS_BYTES_MIN or more compressed for one answer, where that makes it smaller:
-// quickly, since it is done as the answer is made.
+// quickly, since it is done as the answer is made. What compresses is built once per thread and
+// used again for every answer: building it costs more than compressing a small answer does.
 pub fn compressed(body: &[u8]) -> Option<Bytes> {
-    use std::io::Write;
+    use flate2::{Compress, Compression, Crc, FlushCompress, Status};
+    thread_local! {
+        static DEFLATE: std::cell::RefCell<Compress> = std::cell::RefCell::new(Compress::new(Compression::fast(), false));
+    }
     if body.len() < COMPRESS_BYTES_MIN {
         return None;
     }
-    let mut encoder = flate2::write::GzEncoder::new(Vec::with_capacity(body.len() / 4), flate2::Compression::fast());
-    encoder.write_all(body).ok()?;
-    encoder.finish().ok().map(Bytes::from).filter(|compressed| compressed.len() < body.len())
+    // gzip is its head, the body deflated, then the body's checksum and its length
+    let mut gzip = Vec::with_capacity(body.len() / 3 + GZIP_HEAD.len() + GZIP_TAIL_BYTES);
+    gzip.extend_from_slice(&GZIP_HEAD);
+    DEFLATE.with_borrow_mut(|deflate| {
+        deflate.reset();
+        loop {
+            let read = usize::try_from(deflate.total_in()).ok()?;
+            if deflate.compress_vec(&body[read..], &mut gzip, FlushCompress::Finish).ok()? == Status::StreamEnd {
+                return Some(());
+            }
+            // no smaller than the body itself: it is sent as it is
+            if gzip.len() + GZIP_TAIL_BYTES >= body.len() {
+                return None;
+            }
+            gzip.reserve(body.len() / 3);
+        }
+    })?;
+    let mut checksum = Crc::new();
+    checksum.update(body);
+    gzip.extend_from_slice(&checksum.sum().to_le_bytes());
+    gzip.extend_from_slice(&checksum.amount().to_le_bytes());
+    Some(Bytes::from(gzip)).filter(|gzip| gzip.len() < body.len())
 }
+
+// The head of every gzip body: its two marks, deflate, no flags, no time, no hint, any system.
+const GZIP_HEAD: [u8; 10] = [0x1f, 0x8b, 8, 0, 0, 0, 0, 0, 0, 0xff];
+const GZIP_TAIL_BYTES: usize = 8;
 
 // Done once per kept answer at startup, so the strongest level costs nothing per request.
 fn compress(body: &[u8]) -> Option<Bytes> {
@@ -175,4 +202,24 @@ mod tests {
         // something too small to gain from it is kept as it is
         assert!(Kept::new("ok", "text/plain").compressed.is_none());
     }
+
+    // One answer after another on the same thread: each is read back as it was, and what does not get smaller is not compressed.
+    #[test]
+    fn an_answer_is_compressed_and_read_back_as_it_was() {
+        use std::io::Read;
+        for size in [COMPRESS_BYTES_MIN, 5_000, 300_000, 2_000] {
+            let row = r#"{"id": 1, "title": "row"} "#;
+            let body: String = row.chars().cycle().take(size).collect();
+            let gzip = compressed(body.as_bytes()).expect("text that repeats compresses");
+            let mut read = String::new();
+            flate2::read::GzDecoder::new(&gzip[..]).read_to_string(&mut read).unwrap();
+            assert!(read == body && gzip.len() < body.len() / 5, "{size}");
+        }
+        assert!(compressed(&[b'a'; COMPRESS_BYTES_MIN - 1]).is_none());
+        // bytes with no pattern do not get smaller
+        let mut state = 1u32;
+        let noise: Vec<u8> = (0..50_000).map(|_| { state = state.wrapping_mul(1_664_525).wrapping_add(1_013_904_223); state.to_be_bytes()[0] }).collect();
+        assert!(compressed(&noise).is_none());
+    }
+
 }

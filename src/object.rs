@@ -189,10 +189,9 @@ pub async fn create(app: &AppState, route: &str, table: &str, body: &str, caller
     let statement = format!("INSERT INTO \"{table}\" AS t ({}) SELECT {} FROM jsonb_populate_recordset(NULL::\"{table}\", $1::text::jsonb) r RETURNING {}", columns.join(", "), values.join(", "), writable.row);
     let client = client(app).await?;
     let body = serde_json::Value::Array(rows.into_iter().map(serde_json::Value::Object).collect()).to_string();
-    // not kept (each set of columns sent is its own statement, and a connection would collect
-    // them); the types are said up front instead, so it still runs in one trip
+    // kept on the connection like every statement (`postgres::kept`), with the types said up front
     let values: &[(&(dyn ToSql + Sync), Type)] = if writable.is_creator_set { &[(&body, Type::TEXT), (&caller, Type::INT8)] } else { &[(&body, Type::TEXT)] };
-    let found = client.query_typed(&statement, values).await.map_err(refused)?;
+    let found = crate::postgres::rows(&client, &statement, values).await.map_err(refused)?;
     if found.is_empty() {
         return Err(Failure::new(StatusCode::INTERNAL_SERVER_ERROR, "something went wrong"));
     }
@@ -231,12 +230,12 @@ pub async fn update(app: &AppState, route: &str, table: &str, body: &str, caller
     let client = client(app).await?;
     let named = i64::try_from(rows.len()).unwrap_or(i64::MAX);
     let body = serde_json::Value::Array(rows.into_iter().map(serde_json::Value::Object).collect()).to_string();
-    let found = client.query_typed(&statement, &[(&body, Type::TEXT), (&caller, Type::INT8), (&named, Type::INT8)]).await.map_err(refused)?;
+    let found = crate::postgres::rows(&client, &statement, &[(&body, Type::TEXT), (&caller, Type::INT8), (&named, Type::INT8)]).await.map_err(refused)?;
     if found.is_empty() {
         // a row that is not the caller's answers like a row that is not there: nothing is told of
         // it. Of several, how many were not found is counted only now, when the call has failed.
         let message = if is_list {
-            let there: i64 = client.query_typed(&there, &[(&body, Type::TEXT), (&caller, Type::INT8)]).await.map_err(refused)?.first().map_or(0, |row| row.get(0));
+            let there: i64 = crate::postgres::rows(&client, &there, &[(&body, Type::TEXT), (&caller, Type::INT8)]).await.map_err(refused)?.first().map_or(0, |row| row.get(0));
             format!("{} of {named} rows not found: nothing is updated", named - there)
         } else {
             "row not found".to_string()
@@ -273,7 +272,7 @@ pub async fn delete(app: &AppState, route: &str, table: &str, ids: &str, caller:
     let named = i64::try_from(keys.len()).unwrap_or(i64::MAX);
     let client = client(app).await?;
     let values: &[(&(dyn ToSql + Sync), Type)] = if owner.is_some() { &[(&keys, Type::TEXT_ARRAY), (&named, Type::INT8), (&caller, Type::INT8)] } else { &[(&keys, Type::TEXT_ARRAY), (&named, Type::INT8)] };
-    let removed = client.query_typed(&statement, values).await.map_err(refused)?.len();
+    let removed = crate::postgres::rows(&client, &statement, values).await.map_err(refused)?.len();
     if removed != keys.len() {
         // a row that is not the caller's answers like a row that is not there: nothing is told of
         // it. Of several, how many were not found is counted only now, when the call has failed.
@@ -281,7 +280,7 @@ pub async fn delete(app: &AppState, route: &str, table: &str, ids: &str, caller:
             "row not found".to_string()
         } else {
             // the same values as the delete, so `$2` is named here too though it decides nothing
-            let there: i64 = client.query_typed(&format!("SELECT count(*) FROM \"{table}\" c WHERE {} AND $2::bigint IS NOT NULL", found("c")), values).await.map_err(refused)?.first().map_or(0, |row| row.get(0));
+            let there: i64 = crate::postgres::rows(&client, &format!("SELECT count(*) FROM \"{table}\" c WHERE {} AND $2::bigint IS NOT NULL", found("c")), values).await.map_err(refused)?.first().map_or(0, |row| row.get(0));
             format!("{} of {} rows not found: nothing is deleted", named - there, keys.len())
         };
         return Err(Failure::new(StatusCode::NOT_FOUND, message));
