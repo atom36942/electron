@@ -107,6 +107,13 @@ pub const READ_LIST_MAX: usize = 1000;
 pub const READ_RELATION_MAX: usize = 5;
 pub const READ_RELATION_ROWS_DEFAULT: usize = 10;
 pub const READ_RELATION_ROWS_MAX: usize = 100;
+// export: a read sent as a CSV file. The most rows one file holds (also what `limit` may ask
+// for), how the rows are passed on (in chunks, a few waiting when the caller is slow), and how
+// long one export may run before it is stopped.
+pub const EXPORT_ROW_MAX: usize = 1_000_000;
+pub const EXPORT_CHUNK_BYTES: usize = 65536;
+pub const EXPORT_QUEUE_CHUNKS: usize = 16;
+pub const EXPORT_TIMEOUT_SEC: u64 = 300;
 // what `access.json` must block on `users` for every route that reads it
 pub const USERS_READ_BLOCKED_COLUMN: [&str; 1] = ["password"];
 // what /public/user-read and /private/user-read read of `users`: never a deactivated user

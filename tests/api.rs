@@ -155,7 +155,7 @@ fn api_unlogged() -> String {
     api.to_string()
 }
 
-const ACCESS_EMPTY: &str = r#"{"DELETE /my/object-delete/{table}": {}, "DELETE /admin/object-delete/{table}": {}, "PUT /my/object-update/{table}": {}, "PUT /admin/object-update/{table}": {}, "POST /public/object-create/{table}": {}, "POST /my/object-create/{table}": {}, "POST /admin/object-create/{table}": {}, "GET /public/object-read/{table}": {}, "GET /private/object-read/{table}": {}, "GET /my/object-read/{table}": {}, "GET /admin/object-read/{table}": {}, "GET /public/user-read": {}, "GET /private/user-read": {}, "GET /my/profile": {}, "PUT /my/profile-update": {}, "GET /admin/user-read": {}, "PUT /admin/user-update": {}}"#;
+const ACCESS_EMPTY: &str = r#"{"GET /my/object-export/{table}": {}, "GET /admin/object-export/{table}": {}, "DELETE /my/object-delete/{table}": {}, "DELETE /admin/object-delete/{table}": {}, "PUT /my/object-update/{table}": {}, "PUT /admin/object-update/{table}": {}, "POST /public/object-create/{table}": {}, "POST /my/object-create/{table}": {}, "POST /admin/object-create/{table}": {}, "GET /public/object-read/{table}": {}, "GET /private/object-read/{table}": {}, "GET /my/object-read/{table}": {}, "GET /admin/object-read/{table}": {}, "GET /public/user-read": {}, "GET /private/user-read": {}, "GET /my/profile": {}, "PUT /my/profile-update": {}, "GET /admin/user-read": {}, "PUT /admin/user-update": {}}"#;
 
 // A deployment in its own empty folder: no .env there, so the settings come from the environment.
 struct Deployment {
@@ -1554,4 +1554,63 @@ fn a_browser_page_on_a_listed_origin_may_call() {
     }
     deployment.cors_origin = "app.example.com".to_string();
     assert!(deployment.stops(&postgres_url()).1.contains("'config_cors_origin' must be none, *, or origins separated by commas"));
+}
+
+// The export routes: the same read as object-read, every row found, sent as a CSV file.
+#[test]
+fn a_table_is_sent_as_a_csv_file() {
+    const PORT: u16 = 8071;
+    let deployment = Deployment::new("object_export");
+    deployment.schema(include_str!("../schema.json"));
+    deployment.access(include_str!("../access.json"));
+    deployment.api(&api_unlogged());
+    let _server = deployment.serve(PORT);
+    let mark = format!("electron_test_export_{}", std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos());
+    let signup = |name: &str| {
+        let (code, pair) = call(PORT, "POST", "/signup", None, json!({"username": format!("{mark}_{name}"), "password": "password-1", "role": 2}));
+        assert_eq!(code, 200, "{pair}");
+        let token = pair["message"]["access_token"].as_str().unwrap().to_string();
+        let id = call(PORT, "GET", "/my/profile", Some(&token), Value::Null).1["message"]["id"].as_i64().unwrap();
+        (token, id)
+    };
+    let ((first, first_id), (second, second_id)) = (signup("a"), signup("b"));
+    let admin = root_token(PORT);
+    let make = |token: &str, title: &str| call(PORT, "POST", "/my/object-create/test", Some(token), json!({"title": title, "code": mark, "rating": 2.5})).1["message"]["id"].as_i64().expect("the row is created");
+    let ids = [make(&first, "plain"), make(&first, "with, a comma and a \"quote\""), make(&first, "O'Neil \\ slash"), make(&second, "another's")];
+    let file = |path: &str, token: &str| send(PORT, "GET", path, &[("Authorization", &format!("Bearer {token}"))], "");
+    let marked = format!(r#"[["code","=","{mark}"]]"#);
+
+    // my: the caller's own rows, the first line the columns; a value with a comma or a quote is quoted as CSV asks
+    let (code, csv) = file(&with_query("/my/object-export/test", &[("column", "id,title,rating"), ("order", "id asc")]), &first);
+    assert_eq!((code, csv), (200, format!("id,title,rating\n{},plain,2.5\n{},\"with, a comma and a \"\"quote\"\"\",2.5\n{},O'Neil \\ slash,2.5\n", ids[0], ids[1], ids[2])));
+    // a filter's value is written into the statement, and a quote or a backslash in it stays a value
+    let (_, csv) = file(&with_query("/my/object-export/test", &[("column", "title"), ("filter", r#"[["title","=","O'Neil \\ slash"]]"#)]), &first);
+    assert_eq!(csv, "title\nO'Neil \\ slash\n");
+    let (_, csv) = file(&with_query("/my/object-export/test", &[("column", "title"), ("filter", r#"[["title","=","x'; DROP TABLE test; --"]]"#)]), &first);
+    assert_eq!(csv, "title\n");
+    // admin: every row; a limit; it is a file by its headers
+    let (_, csv) = file(&with_query("/admin/object-export/test", &[("column", "id"), ("filter", &marked), ("order", "id asc")]), &admin);
+    assert_eq!(csv, format!("id\n{}\n{}\n{}\n{}\n", ids[0], ids[1], ids[2], ids[3]));
+    let (_, csv) = file(&with_query("/admin/object-export/test", &[("column", "id"), ("filter", &marked), ("order", "id desc"), ("limit", "2")]), &admin);
+    assert_eq!(csv, format!("id\n{}\n{}\n", ids[3], ids[2]));
+    let head = head_of(PORT, &with_query("/admin/object-export/test", &[("filter", &marked)]), &[("Authorization", &format!("Bearer {admin}"))]).to_lowercase();
+    assert!(head.contains("content-type: text/csv; charset=utf-8") && head.contains("content-disposition: attachment; filename=\"test.csv\"") && head.contains("cache-control: no-store"), "{head}");
+
+    // what is refused, each named, as a JSON answer and not a file
+    let refuse = |tier: &str, token: Option<&str>, query: &[(&str, &str)]| refused(PORT, "GET", &with_query(&format!("/{tier}/object-export/test"), query), token, Value::Null);
+    assert_eq!(refuse("my", Some(&first), &[("relation", "[]")]), (400, "'relation' is not accepted: an export sends every row found, as plain columns".to_string()));
+    assert_eq!(refuse("my", Some(&first), &[("after", "x")]), (400, "'after' is not accepted: an export sends every row found, as plain columns".to_string()));
+    assert_eq!(refuse("my", Some(&first), &[("limit", "1000001")]), (400, "limit is a number from 1 to 1000000".to_string()));
+    assert_eq!(refuse("my", Some(&first), &[("column", "nothing")]), (400, "column 'nothing' cannot be read".to_string()));
+    assert_eq!(refuse("my", Some(&first), &[("owner", "updated_by_id")]), (400, "owner is one of created_by_id".to_string()));
+    assert_eq!(refuse("my", Some(&first), &[("filter", r#"[["id","=","abc"]]"#)]), (400, "invalid input syntax for type bigint: \"abc\"".to_string()));
+    assert_eq!(refuse("my", None, &[("column", "id")]), (401, "token missing".to_string()));
+    assert_eq!(refuse("admin", Some(&first), &[("column", "id")]), (403, "permission missing".to_string()));
+    for table in ["message", "users"] {
+        assert_eq!(refused(PORT, "GET", &format!("/admin/object-export/{table}"), Some(&admin), Value::Null).0, 400, "{table}");
+    }
+    assert_eq!(sql(&format!("SELECT count(*) FROM test WHERE code = '{mark}'")), ["4"]);
+
+    sql(&format!("DELETE FROM test WHERE code = '{mark}'"));
+    sql(&format!("BEGIN; ALTER TABLE users DISABLE TRIGGER electron_delete_disabled; DELETE FROM users WHERE id IN ({first_id}, {second_id}); ALTER TABLE users ENABLE TRIGGER electron_delete_disabled; COMMIT"));
 }

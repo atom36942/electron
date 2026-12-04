@@ -22,6 +22,8 @@ pub const PUBLIC_OBJECT_READ: &str = "GET /public/object-read/{table}";
 pub const PRIVATE_OBJECT_READ: &str = "GET /private/object-read/{table}";
 pub const MY_OBJECT_READ: &str = "GET /my/object-read/{table}";
 pub const ADMIN_OBJECT_READ: &str = "GET /admin/object-read/{table}";
+pub const MY_OBJECT_EXPORT: &str = "GET /my/object-export/{table}";
+pub const ADMIN_OBJECT_EXPORT: &str = "GET /admin/object-export/{table}";
 pub const PUBLIC_OBJECT_CREATE: &str = "POST /public/object-create/{table}";
 pub const MY_OBJECT_CREATE: &str = "POST /my/object-create/{table}";
 pub const ADMIN_OBJECT_CREATE: &str = "POST /admin/object-create/{table}";
@@ -59,21 +61,27 @@ struct Route {
     is_update: bool,
     // it removes rows: the table has one key column, is not delete disabled, and no column is blocked
     is_delete: bool,
+    // it sends a table as a file: never `users`, which no object route reads and no relation brings here
+    is_export: bool,
 }
 
 const fn route(key: &'static str, is_read: bool, is_users_only: bool, is_users_required: bool, is_owned: bool) -> Route {
-    Route { key, is_read, is_users_only, is_users_required, is_owned, is_object_write: false, is_update: false, is_delete: false }
+    Route { key, is_read, is_users_only, is_users_required, is_owned, is_object_write: false, is_update: false, is_delete: false, is_export: false }
 }
 
 const fn object_write(key: &'static str, is_owned: bool, is_update: bool) -> Route {
-    Route { key, is_read: false, is_users_only: false, is_users_required: false, is_owned, is_object_write: true, is_update, is_delete: false }
+    Route { key, is_read: false, is_users_only: false, is_users_required: false, is_owned, is_object_write: true, is_update, is_delete: false, is_export: false }
+}
+
+const fn object_export(key: &'static str, is_owned: bool) -> Route {
+    Route { key, is_read: true, is_users_only: false, is_users_required: false, is_owned, is_object_write: false, is_update: false, is_delete: false, is_export: true }
 }
 
 const fn object_delete(key: &'static str, is_owned: bool) -> Route {
-    Route { key, is_read: false, is_users_only: false, is_users_required: false, is_owned, is_object_write: true, is_update: false, is_delete: true }
+    Route { key, is_read: false, is_users_only: false, is_users_required: false, is_owned, is_object_write: true, is_update: false, is_delete: true, is_export: false }
 }
 
-const ROUTE: [Route; 17] = [
+const ROUTE: [Route; 19] = [
     route(PUBLIC_USER_READ, true, false, true, false),
     route(PUBLIC_OBJECT_READ, true, false, false, false),
     object_write(PUBLIC_OBJECT_CREATE, false, false),
@@ -82,12 +90,14 @@ const ROUTE: [Route; 17] = [
     route(MY_PROFILE, true, true, true, false),
     route(MY_PROFILE_UPDATE, false, true, true, false),
     route(MY_OBJECT_READ, true, false, false, true),
+    object_export(MY_OBJECT_EXPORT, true),
     object_write(MY_OBJECT_CREATE, false, false),
     object_write(MY_OBJECT_UPDATE, true, true),
     object_delete(MY_OBJECT_DELETE, true),
     route(ADMIN_USER_READ, true, false, true, false),
     route(ADMIN_USER_UPDATE, false, true, true, false),
     route(ADMIN_OBJECT_READ, true, false, false, false),
+    object_export(ADMIN_OBJECT_EXPORT, false),
     object_write(ADMIN_OBJECT_CREATE, false, false),
     object_write(ADMIN_OBJECT_UPDATE, false, true),
     object_delete(ADMIN_OBJECT_DELETE, false),
@@ -95,7 +105,7 @@ const ROUTE: [Route; 17] = [
 
 // The routes that read rows through the read engine: (key, the condition every `users` row read
 // meets). Only an admin is shown a deactivated user.
-pub const READ_ROUTE: [(&str, Option<&str>); 7] = [
+pub const READ_ROUTE: [(&str, Option<&str>); 9] = [
     (PUBLIC_USER_READ, Some(USERS_ACTIVE_ONLY)),
     (PUBLIC_OBJECT_READ, Some(USERS_ACTIVE_ONLY)),
     (PRIVATE_USER_READ, Some(USERS_ACTIVE_ONLY)),
@@ -103,6 +113,8 @@ pub const READ_ROUTE: [(&str, Option<&str>); 7] = [
     (MY_OBJECT_READ, Some(USERS_ACTIVE_ONLY)),
     (ADMIN_USER_READ, None),
     (ADMIN_OBJECT_READ, None),
+    (MY_OBJECT_EXPORT, None),
+    (ADMIN_OBJECT_EXPORT, None),
 ];
 
 #[derive(Deserialize)]
@@ -146,7 +158,7 @@ fn check(access: &Access, schema: &Schema) -> Vec<String> {
     for key in access.keys().filter(|key| !ROUTE.iter().any(|route| route.key == *key)) {
         errors.push(format!("entry '{key}' has no route that takes one ({})", ROUTE.iter().map(|route| route.key).collect::<Vec<_>>().join(", ")));
     }
-    for Route { key, is_read, is_users_only, is_users_required, is_owned, is_object_write, is_update, is_delete } in ROUTE {
+    for Route { key, is_read, is_users_only, is_users_required, is_owned, is_object_write, is_update, is_delete, is_export } in ROUTE {
         let Some(entry) = access.get(key) else {
             errors.push(format!("route '{key}' has no entry"));
             continue;
@@ -161,6 +173,9 @@ fn check(access: &Access, schema: &Schema) -> Vec<String> {
             }
             if is_object_write && (name == TABLE_USERS || name == LOG_TABLE) {
                 errors.push(format!("'{key}': table '{name}' is never written through an object route"));
+            }
+            if is_export && name == TABLE_USERS {
+                errors.push(format!("'{key}': table '{name}' is not sent as a file through an object route"));
             }
             if is_delete && table.is_delete_disabled {
                 errors.push(format!("'{key}': table '{name}' is delete disabled in '{SCHEMA_FILE}'"));
@@ -200,7 +215,7 @@ fn check(access: &Access, schema: &Schema) -> Vec<String> {
                 }
             }
         }
-        if is_object_write {
+        if is_object_write || is_export {
             continue;
         }
         // `users` has its own routes for these, so they are never read or sent through this one
@@ -351,7 +366,7 @@ mod tests {
     fn every_problem_of_the_file_is_named() {
         assert!(refused("[]")[0].starts_with("not a valid access file"));
         assert_eq!(refused(r#"{"GET /my/profile": {"users": {"blocked": []}}}"#), ["'GET /my/profile': unknown field `blocked`, expected `blocked_column` or `owner_column`"]);
-        let entry = |read: &str| format!(r#"{{"GET /my/profile": {read}, "PUT /my/profile-update": {{"users": {{"blocked_column": ["password", "role", "permissions", "deactivated_at", "deactivated_by_id", "deactivated_reason"]}}}}, "GET /admin/user-read": {{"users": {{"blocked_column": ["password"]}}}}, "GET /public/user-read": {{"users": {{"blocked_column": ["password"]}}}}, "GET /private/user-read": {{"users": {{"blocked_column": ["password"]}}}}, "GET /public/object-read/{{table}}": {{}}, "GET /private/object-read/{{table}}": {{"users": {{"blocked_column": []}}}}, "GET /my/object-read/{{table}}": {{}}, "GET /admin/object-read/{{table}}": {{}}, "POST /public/object-create/{{table}}": {{"users": {{"blocked_column": []}}, "log_api": {{"blocked_column": []}}}}, "POST /my/object-create/{{table}}": {{}}, "POST /admin/object-create/{{table}}": {{}}, "PUT /my/object-update/{{table}}": {{}}, "PUT /admin/object-update/{{table}}": {{}}, "DELETE /my/object-delete/{{table}}": {{}}, "DELETE /admin/object-delete/{{table}}": {{}}}}"#);
+        let entry = |read: &str| format!(r#"{{"GET /my/profile": {read}, "PUT /my/profile-update": {{"users": {{"blocked_column": ["password", "role", "permissions", "deactivated_at", "deactivated_by_id", "deactivated_reason"]}}}}, "GET /admin/user-read": {{"users": {{"blocked_column": ["password"]}}}}, "GET /public/user-read": {{"users": {{"blocked_column": ["password"]}}}}, "GET /private/user-read": {{"users": {{"blocked_column": ["password"]}}}}, "GET /public/object-read/{{table}}": {{}}, "GET /private/object-read/{{table}}": {{"users": {{"blocked_column": []}}}}, "GET /my/object-read/{{table}}": {{}}, "GET /admin/object-read/{{table}}": {{}}, "POST /public/object-create/{{table}}": {{"users": {{"blocked_column": []}}, "log_api": {{"blocked_column": []}}}}, "POST /my/object-create/{{table}}": {{}}, "POST /admin/object-create/{{table}}": {{}}, "PUT /my/object-update/{{table}}": {{}}, "PUT /admin/object-update/{{table}}": {{}}, "DELETE /my/object-delete/{{table}}": {{}}, "DELETE /admin/object-delete/{{table}}": {{}}, "GET /my/object-export/{{table}}": {{}}, "GET /admin/object-export/{{table}}": {{"users": {{"blocked_column": ["password"]}}}}}}"#);
         assert_eq!(
             refused(&entry(r#"{"users": {"blocked_column": ["nothing", "name", "name"]}, "test": {"blocked_column": []}, "none": {"blocked_column": []}}"#).replace(r#""role", "#, "")),
             [
@@ -365,9 +380,10 @@ mod tests {
                 "'GET /my/profile': table 'users' must block 'password' (it has its own route)",
                 "'PUT /my/profile-update': table 'users' must block 'role' (it has its own route)",
                 "route 'PUT /admin/user-update' has no entry",
+                "'GET /admin/object-export/{table}': table 'users' is not sent as a file through an object route",
             ]
         );
-        assert_eq!(refused(&include_str!("../access.json").replace(r#""GET /my/profile":                     {"users": {"blocked_column": ["password"]}}"#, r#""GET /my/profile": {}, "GET /health": {}"#)), ["entry 'GET /health' has no route that takes one (GET /public/user-read, GET /public/object-read/{table}, POST /public/object-create/{table}, GET /private/user-read, GET /private/object-read/{table}, GET /my/profile, PUT /my/profile-update, GET /my/object-read/{table}, POST /my/object-create/{table}, PUT /my/object-update/{table}, DELETE /my/object-delete/{table}, GET /admin/user-read, PUT /admin/user-update, GET /admin/object-read/{table}, POST /admin/object-create/{table}, PUT /admin/object-update/{table}, DELETE /admin/object-delete/{table})", "'GET /my/profile': table 'users' has no entry"]);
+        assert_eq!(refused(&include_str!("../access.json").replace(r#""GET /my/profile":                     {"users": {"blocked_column": ["password"]}}"#, r#""GET /my/profile": {}, "GET /health": {}"#)), ["entry 'GET /health' has no route that takes one (GET /public/user-read, GET /public/object-read/{table}, POST /public/object-create/{table}, GET /private/user-read, GET /private/object-read/{table}, GET /my/profile, PUT /my/profile-update, GET /my/object-read/{table}, GET /my/object-export/{table}, POST /my/object-create/{table}, PUT /my/object-update/{table}, DELETE /my/object-delete/{table}, GET /admin/user-read, PUT /admin/user-update, GET /admin/object-read/{table}, GET /admin/object-export/{table}, POST /admin/object-create/{table}, PUT /admin/object-update/{table}, DELETE /admin/object-delete/{table})", "'GET /my/profile': table 'users' has no entry"]);
     }
 
     // A deployment whose schema has no `users` table: the four entries are there and empty.
@@ -411,5 +427,5 @@ mod tests {
         assert_eq!(refused(ADMIN_OBJECT_UPDATE, r#"{"frozen": {"blocked_column": []}, "pair": {"blocked_column": []}}"#), ["'PUT /admin/object-update/{table}': table 'frozen' is update disabled in 'schema.json'", "'PUT /admin/object-update/{table}': table 'pair' needs a primary key of one column, which names the row"]);
     }
 
-    const EMPTY: &str = r#"{"DELETE /my/object-delete/{table}": {}, "DELETE /admin/object-delete/{table}": {}, "PUT /my/object-update/{table}": {}, "PUT /admin/object-update/{table}": {}, "POST /public/object-create/{table}": {}, "POST /my/object-create/{table}": {}, "POST /admin/object-create/{table}": {}, "GET /public/object-read/{table}": {}, "GET /private/object-read/{table}": {}, "GET /my/object-read/{table}": {}, "GET /admin/object-read/{table}": {}, "GET /public/user-read": {}, "GET /private/user-read": {}, "GET /my/profile": {}, "PUT /my/profile-update": {}, "GET /admin/user-read": {}, "PUT /admin/user-update": {}}"#;
+    const EMPTY: &str = r#"{"GET /my/object-export/{table}": {}, "GET /admin/object-export/{table}": {}, "DELETE /my/object-delete/{table}": {}, "DELETE /admin/object-delete/{table}": {}, "PUT /my/object-update/{table}": {}, "PUT /admin/object-update/{table}": {}, "POST /public/object-create/{table}": {}, "POST /my/object-create/{table}": {}, "POST /admin/object-create/{table}": {}, "GET /public/object-read/{table}": {}, "GET /private/object-read/{table}": {}, "GET /my/object-read/{table}": {}, "GET /admin/object-read/{table}": {}, "GET /public/user-read": {}, "GET /private/user-read": {}, "GET /my/profile": {}, "PUT /my/profile-update": {}, "GET /admin/user-read": {}, "PUT /admin/user-update": {}}"#;
 }

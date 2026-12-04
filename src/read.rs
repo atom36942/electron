@@ -15,7 +15,7 @@ use deadpool_postgres::Pool;
 use serde_json::Value;
 use tokio_postgres::types::{ToSql, Type};
 
-use crate::constant::{READ_FILTER_MAX, READ_LIMIT_DEFAULT, READ_LIMIT_MAX, READ_LIST_MAX, READ_RELATION_MAX, READ_RELATION_ROWS_DEFAULT, READ_RELATION_ROWS_MAX};
+use crate::constant::{EXPORT_ROW_MAX, READ_FILTER_MAX, READ_LIMIT_DEFAULT, READ_LIMIT_MAX, READ_LIST_MAX, READ_RELATION_MAX, READ_RELATION_ROWS_DEFAULT, READ_RELATION_ROWS_MAX};
 use crate::response::Failure;
 
 // A table as a route lets it be read: its name, the columns that may be read with their
@@ -44,6 +44,9 @@ pub struct Request {
     // not from the query string, set by a /my route: only the rows where this column is this
     // user are read, and of a relation only the rows that user owns
     pub owner: Option<(String, i64)>,
+    // not from the query string, set by an export route: every row found is sent as a file, so
+    // there is no page (`after`), no relation, and `limit` may be as large as a file may be
+    pub is_export: bool,
 }
 
 impl Request {
@@ -73,6 +76,8 @@ impl Request {
 #[derive(Debug, PartialEq)]
 struct Plan {
     sql: String,
+    // the same read as plain columns, not one JSON value a row: what an export copies out
+    flat: String,
     values: Vec<String>,
     limit: usize,
     keys: usize,
@@ -273,6 +278,9 @@ fn plan(table: &Table, tables: &Tables, request: &Request) -> Result<Plan, Strin
     let mut selected: Vec<String> = columns.iter().map(|column| format!("t.\"{column}\"")).collect();
 
     // 1b. the relations: each adds one key to every row, which must not be a key the row has
+    if request.is_export && (request.relation.is_some() || request.after.is_some()) {
+        return Err(format!("'{}' is not accepted: an export sends every row found, as plain columns", if request.relation.is_some() { "relation" } else { "after" }));
+    }
     if let Some(relations) = request.relation.as_deref() {
         let Ok(Value::Array(entries)) = serde_json::from_str::<Value>(relations) else { return Err("relation is a JSON list of relations".to_string()) };
         if entries.len() > READ_RELATION_MAX {
@@ -353,17 +361,36 @@ fn plan(table: &Table, tables: &Tables, request: &Request) -> Result<Plan, Strin
     }
 
     // 5. the limit: one row more is read, to know whether another page follows
+    let (limit_default, limit_max) = if request.is_export { (EXPORT_ROW_MAX, EXPORT_ROW_MAX) } else { (READ_LIMIT_DEFAULT, READ_LIMIT_MAX) };
     let limit = match request.limit.as_deref() {
-        None => READ_LIMIT_DEFAULT,
-        Some(text) => text.parse::<usize>().ok().filter(|limit| (1..=READ_LIMIT_MAX).contains(limit)).ok_or_else(|| format!("limit is a number from 1 to {READ_LIMIT_MAX}"))?,
+        None => limit_default,
+        Some(text) => text.parse::<usize>().ok().filter(|limit| (1..=limit_max).contains(limit)).ok_or_else(|| format!("limit is a number from 1 to {limit_max}"))?,
     };
-    let place = build.value((limit + 1).to_string(), "bigint");
+    let place = build.value((if request.is_export { limit } else { limit + 1 }).to_string(), "bigint");
 
     let order: Vec<String> = keys.iter().map(|(column, is_descending, _)| format!("t.\"{column}\"{}", if *is_descending { " DESC" } else { "" })).collect();
     let key_texts: String = keys.iter().map(|(column, _, _)| format!(", t.\"{column}\"::text")).collect();
     let filter = if conditions.is_empty() { String::new() } else { format!(" WHERE {}", conditions.join(" AND ")) };
     let sql = format!("SELECT (SELECT row_to_json(r) FROM (SELECT {}) r)::text{key_texts} FROM \"{}\" t{filter} ORDER BY {} LIMIT {place}", selected.join(", "), table.name, order.join(", "));
-    Ok(Plan { sql, values: build.values, limit, keys: keys.len() })
+    let flat = format!("SELECT {} FROM \"{}\" t{filter} ORDER BY {} LIMIT {place}", selected.join(", "), table.name, order.join(", "));
+    Ok(Plan { sql, flat, values: build.values, limit, keys: keys.len() })
+}
+
+// The statement that copies a read out as CSV, its first line the columns' names. `COPY` takes no
+// values beside it, so each is written into the statement as a quoted text, which Postgres then
+// turns into its column's type exactly as it does for a read.
+pub fn export_sql(table: &Table, tables: &Tables, request: &Request) -> Result<String, String> {
+    let plan = plan(table, tables, request)?;
+    let mut sql = plan.flat;
+    // from the last, so that the place of value 1 is not found inside the place of value 10
+    for (position, value) in plan.values.iter().enumerate().rev() {
+        if value.contains('\0') {
+            return Err("a value holds a character that cannot be stored (\\u0000)".to_string());
+        }
+        // E'...': a backslash and a quote are both written twice, whatever the server's settings
+        sql = sql.replace(&format!("(${}::text)", position + 1), &format!("(E'{}'::text)", value.replace('\\', "\\\\").replace('\'', "''")));
+    }
+    Ok(format!("COPY ({sql}) TO STDOUT WITH (FORMAT csv, HEADER true)"))
 }
 
 // The rows asked for, as the JSON the route answers: {"rows": [...], "after": "..." or null}.
@@ -430,7 +457,7 @@ mod tests {
 
     fn request(column: Option<&str>, filter: Option<&str>, order: Option<&str>, limit: Option<&str>, after: Option<&str>) -> Request {
         let text = |value: Option<&str>| value.map(str::to_string);
-        Request { column: text(column), filter: text(filter), order: text(order), limit: text(limit), after: text(after), relation: None, owner: None }
+        Request { column: text(column), filter: text(filter), order: text(order), limit: text(limit), after: text(after), relation: None, owner: None, is_export: false }
     }
 
     fn refused(request: Request) -> String {
@@ -447,6 +474,26 @@ mod tests {
         assert_eq!(plan.values, ["7", "101"]);
         let other = Request { owner: Some(("user_id".to_string(), 7)), ..Request::default() };
         assert_eq!(super::plan(&table(), &tables(), &other).unwrap_err(), "table 'item' has no owner column 'user_id'");
+    }
+
+    // An export is the same read as plain columns in one COPY, its values written into it as
+    // quoted texts: a quote or a backslash in one stays inside its text.
+    #[test]
+    fn an_export_is_the_read_copied_out_with_its_values_quoted() {
+        let export = |filter: &str, more: Request| export_sql(&table(), &tables(), &Request { filter: Some(filter.to_string()), column: Some("id,name".to_string()), is_export: true, ..more });
+        assert_eq!(
+            export(r#"[["name","=","O'Neil \\ x"],["role","in",[2,3]]]"#, Request { owner: Some(("created_by_id".to_string(), 7)), limit: Some("500".to_string()), ..Request::default() }).unwrap(),
+            r#"COPY (SELECT t."id", t."name" FROM "item" t WHERE t."created_by_id" = (E'7'::text)::bigint AND t."name" = (E'O''Neil \\ x'::text)::text AND t."role" = ANY(ARRAY(SELECT jsonb_array_elements_text((E'["2","3"]'::text)::jsonb))::smallint[]) ORDER BY t."id" DESC LIMIT (E'500'::text)::bigint) TO STDOUT WITH (FORMAT csv, HEADER true)"#
+        );
+        // every row found, up to what a file may hold; no page and no relation
+        assert!(export("[]", Request::default()).unwrap().contains(&format!("LIMIT (E'{EXPORT_ROW_MAX}'::text)::bigint")));
+        assert_eq!(export("[]", Request { limit: Some((EXPORT_ROW_MAX + 1).to_string()), ..Request::default() }).unwrap_err(), format!("limit is a number from 1 to {EXPORT_ROW_MAX}"));
+        assert_eq!(export("[]", Request { after: Some("x".to_string()), ..Request::default() }).unwrap_err(), "'after' is not accepted: an export sends every row found, as plain columns");
+        assert_eq!(export("[]", Request { relation: Some("[]".to_string()), ..Request::default() }).unwrap_err(), "'relation' is not accepted: an export sends every row found, as plain columns");
+        // a value 1 and a value 10 each go to their own place
+        let many = format!("[{}]", (1..=11).map(|number| format!(r#"["id","!=",{number}]"#)).collect::<Vec<_>>().join(","));
+        let sql = export(&many, Request::default()).unwrap();
+        assert!(sql.contains(r#"t."id" <> (E'1'::text)::bigint AND t."id" <> (E'2'::text)::bigint"#) && sql.contains(r#"t."id" <> (E'10'::text)::bigint AND t."id" <> (E'11'::text)::bigint"#) && !sql.contains('$'), "{sql}");
     }
 
     #[test]
