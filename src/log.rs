@@ -1,6 +1,7 @@
 // The API log: one line per request to a route whose entry has `is_log`, written to `log_api`.
 // A request never waits for it: its line goes into memory and the lines are written together.
 
+use std::collections::VecDeque;
 use std::sync::Mutex;
 use std::time::{Duration, SystemTime};
 
@@ -30,17 +31,21 @@ pub fn method_code(method: &str) -> i16 {
 
 // The lines waiting to be written.
 pub struct Buffer {
-    lines: Mutex<Vec<Line>>,
+    lines: Mutex<VecDeque<Line>>,
     full: Notify,
 }
 
 impl Buffer {
     pub fn new() -> Buffer {
-        Buffer { lines: Mutex::new(Vec::new()), full: Notify::new() }
+        Buffer { lines: Mutex::new(VecDeque::new()), full: Notify::new() }
     }
 
     pub fn add(&self, mut line: Line) {
         if let Some(error) = &mut line.error {
+            // an error may repeat the caller's own words: Postgres stores no \u0000, and one such line would refuse the whole write
+            if error.contains('\0') {
+                *error = error.replace('\0', "");
+            }
             if let Some((cut, _)) = error.char_indices().nth(LOG_ERROR_LENGTH_MAX) {
                 error.truncate(cut);
             }
@@ -48,10 +53,11 @@ impl Buffer {
         let mut lines = self.lines.lock().expect("no code panics while holding this lock");
         // the database has been out of reach for long: the oldest line makes room
         if lines.len() >= LOG_BUFFER_ROWS_MAX {
-            lines.remove(0);
+            lines.pop_front();
         }
-        lines.push(line);
-        if lines.len() >= LOG_FLUSH_ROWS {
+        lines.push_back(line);
+        // said once, as the number is reached: while a write keeps failing the timer alone tries again
+        if lines.len() == LOG_FLUSH_ROWS {
             self.full.notify_one();
         }
     }
@@ -62,16 +68,17 @@ impl Buffer {
     }
 
     fn take(&self) -> Vec<Line> {
-        std::mem::take(&mut *self.lines.lock().expect("no code panics while holding this lock"))
+        std::mem::take(&mut *self.lines.lock().expect("no code panics while holding this lock")).into()
     }
 
     // Lines that could not be written wait for the next try, in front of the newer ones.
-    fn put_back(&self, mut failed: Vec<Line>) {
+    fn put_back(&self, failed: Vec<Line>) {
         let mut lines = self.lines.lock().expect("no code panics while holding this lock");
-        failed.append(&mut lines);
-        let extra = failed.len().saturating_sub(LOG_BUFFER_ROWS_MAX);
-        failed.drain(..extra);
-        *lines = failed;
+        let mut all = VecDeque::from(failed);
+        all.append(&mut lines);
+        let extra = all.len().saturating_sub(LOG_BUFFER_ROWS_MAX);
+        all.drain(..extra);
+        *lines = all;
     }
 }
 
@@ -82,14 +89,14 @@ pub async fn flush(pool: &Pool, buffer: &Buffer) {
         return;
     }
     let written = async {
-        let client = pool.get().await.map_err(|error| error.to_string())?;
+        let client = pool.get().await.map_err(|error| (false, error.to_string()))?;
         let statement = client
             .prepare_cached(
                 "INSERT INTO log_api (created_at, created_by_id, api_id, method, status_code, response_time_ms, ip_address, error, request_id)
                  SELECT * FROM unnest($1::timestamptz[], $2::bigint[], $3::smallint[], $4::smallint[], $5::smallint[], $6::integer[], $7::text[], $8::text[], $9::text[])",
             )
             .await
-            .map_err(|error| error.to_string())?;
+            .map_err(|error| (false, error.to_string()))?;
         let created_at: Vec<SystemTime> = lines.iter().map(|line| line.created_at).collect();
         let created_by_id: Vec<Option<i64>> = lines.iter().map(|line| line.created_by_id).collect();
         let api_id: Vec<i16> = lines.iter().map(|line| line.api_id).collect();
@@ -99,11 +106,16 @@ pub async fn flush(pool: &Pool, buffer: &Buffer) {
         let ip_address: Vec<&str> = lines.iter().map(|line| line.ip_address.as_str()).collect();
         let error: Vec<Option<&str>> = lines.iter().map(|line| line.error.as_deref()).collect();
         let request_id: Vec<&str> = lines.iter().map(|line| line.request_id.as_str()).collect();
-        client.execute(&statement, &[&created_at, &created_by_id, &api_id, &method, &status_code, &response_time_ms, &ip_address, &error, &request_id]).await.map_err(|error| error.to_string())
+        client.execute(&statement, &[&created_at, &created_by_id, &api_id, &method, &status_code, &response_time_ms, &ip_address, &error, &request_id]).await.map_err(|error| (error.code().is_some_and(|code| code.code().starts_with("22") || code.code().starts_with("23")), error.to_string()))
     };
-    if let Err(error) = written.await {
-        eprintln!("electron: log: {} lines wait for the next try: {error}", lines.len());
-        buffer.put_back(lines);
+    match written.await {
+        Ok(_) => {}
+        // what Postgres refuses for what the lines hold would be refused at every try: they are let go, so the log goes on
+        Err((true, error)) => eprintln!("electron: log: {} lines cannot be written and are dropped: {error}", lines.len()),
+        Err((false, error)) => {
+            eprintln!("electron: log: {} lines wait for the next try: {error}", lines.len());
+            buffer.put_back(lines);
+        }
     }
 }
 

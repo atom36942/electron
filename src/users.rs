@@ -71,12 +71,13 @@ pub async fn root_set(pool: &Pool, password: &str, permissions: &[i32]) -> Resul
 
 // Hashing is slow and memory-hungry on purpose. It runs beside the requests, never in their way,
 // and only so many at once: without that limit a burst of logins could take all the memory.
-static HASHING: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(PASSWORD_HASH_CONCURRENT_MAX);
+static HASHING: std::sync::LazyLock<std::sync::Arc<tokio::sync::Semaphore>> = std::sync::LazyLock::new(|| std::sync::Arc::new(tokio::sync::Semaphore::new(PASSWORD_HASH_CONCURRENT_MAX)));
 
 async fn hash(password: &str) -> Result<String, Failure> {
     let password = password.to_string();
-    let _turn = HASHING.acquire().await.map_err(internal)?;
-    match tokio::task::spawn_blocking(move || password_hash(&password)).await {
+    // the turn goes with the work: a caller that leaves does not free it while the hash still runs
+    let turn = HASHING.clone().acquire_owned().await.map_err(internal)?;
+    match tokio::task::spawn_blocking(move || { let _turn = turn; password_hash(&password) }).await {
         Ok(Ok(hash)) => Ok(hash),
         Ok(Err(error)) => Err(internal(error)),
         Err(error) => Err(internal(error)),
@@ -85,8 +86,8 @@ async fn hash(password: &str) -> Result<String, Failure> {
 
 async fn matches(password: &str, stored: String) -> bool {
     let password = password.to_string();
-    let Ok(_turn) = HASHING.acquire().await else { return false };
-    tokio::task::spawn_blocking(move || password_is(&password, &stored)).await.unwrap_or(false)
+    let Ok(turn) = HASHING.clone().acquire_owned().await else { return false };
+    tokio::task::spawn_blocking(move || { let _turn = turn; password_is(&password, &stored) }).await.unwrap_or(false)
 }
 
 fn internal(error: impl std::fmt::Display) -> Failure {
@@ -143,8 +144,10 @@ pub async fn signup(app: &AppState, username: &str, password: &str, role: i64) -
         return Err(Failure::new(StatusCode::FORBIDDEN, if app.signup_role.is_empty() { "signup is not allowed".to_string() } else { format!("signup is not allowed for role {role}") }));
     };
     password_check(password)?;
+    // hashed before a connection is taken: waiting for a turn to hash never holds one
+    let hashed = hash(password).await?;
     let client = client(&app.pool).await?;
-    let row = client.query_one(&kept(&client, "INSERT INTO users (username, password, role, password_changed_at) VALUES ($1, $2, $3, now()) RETURNING id, permissions").await?, &[&username, &hash(password).await?, &role]).await.map_err(refused)?;
+    let row = client.query_one(&kept(&client, "INSERT INTO users (username, password, role, password_changed_at) VALUES ($1, $2, $3, now()) RETURNING id, permissions").await?, &[&username, &hashed, &role]).await.map_err(refused)?;
     Ok(pair_for(app, row.get(0), role, &row.get::<_, Vec<i32>>(1)))
 }
 
@@ -153,9 +156,10 @@ pub async fn signup(app: &AppState, username: &str, password: &str, role: i64) -
 pub async fn create(app: &AppState, admin: i64, username: &str, password: &str, role: i64) -> Result<Vec<u8>, Failure> {
     let role = role_given(role)?;
     password_check(password)?;
+    let hashed = hash(password).await?;
     let client = client(&app.pool).await?;
     let statement = format!("INSERT INTO users AS u (username, password, role, password_changed_at, created_by_id) VALUES ($1, $2, $3, now(), $4) RETURNING {}", app.users.admin_row);
-    profile_row(Some(client.query_one(&kept(&client, &statement).await?, &[&username, &hash(password).await?, &role, &admin]).await.map_err(refused)?))
+    profile_row(Some(client.query_one(&kept(&client, &statement).await?, &[&username, &hashed, &role, &admin]).await.map_err(refused)?))
 }
 
 // `POST /login`. One answer for an unknown user and a wrong password, after the same work, so
@@ -167,6 +171,8 @@ pub async fn login(app: &AppState, username: &str, password: &str, role: i64) ->
         Ok(role) => client.query_opt(&kept(&client, "SELECT id, password, role, permissions, deactivated_at IS NOT NULL FROM users WHERE username = $1 AND role = $2").await?, &[&username, &role]).await.map_err(refused)?,
         Err(_) => None,
     };
+    // the connection goes back before the password is checked: that waits for a turn and takes long
+    drop(client);
     let Some(row) = row else {
         matches(password, UNKNOWN.clone()).await;
         return Err(wrong());
@@ -291,9 +297,10 @@ pub async fn password_update(app: &AppState, id: i64, changer: Changer, password
         return Err(Failure::new(StatusCode::FORBIDDEN, "the root user's password is config_root_user_password"));
     }
     password_check(password)?;
+    let hashed = hash(password).await?;
     let client = client(&app.pool).await?;
     let statement = format!("UPDATE users u SET password = $3, password_changed_at = now(), updated_by_id = $2 WHERE u.id = $1{} RETURNING role, permissions", changer.only());
-    match client.query_opt(&kept(&client, &statement).await?, &[&id, &changer.by(id), &hash(password).await?]).await.map_err(refused)? {
+    match client.query_opt(&kept(&client, &statement).await?, &[&id, &changer.by(id), &hashed]).await.map_err(refused)? {
         Some(row) => Ok(pair_for(app, id, row.get(0), &row.get::<_, Vec<i32>>(1))),
         None => Err(not_written(&client, id, changer).await),
     }

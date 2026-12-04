@@ -11,13 +11,20 @@ use deadpool_postgres::Pool;
 use futures_util::{stream, StreamExt, TryStreamExt};
 use tokio::sync::mpsc;
 
-use crate::constant::{EXPORT_CHUNK_BYTES, EXPORT_QUEUE_CHUNKS, EXPORT_TIMEOUT_SEC};
+use crate::constant::{EXPORT_CHUNK_BYTES, EXPORT_CONCURRENT_MAX, EXPORT_QUEUE_CHUNKS, EXPORT_TIMEOUT_SEC};
 use crate::response::Failure;
+
+// An export holds a connection for as long as its caller reads, so only so many run at once:
+// the rest of the server always has connections left. One more is refused, to be asked again.
+static EXPORTING: std::sync::LazyLock<std::sync::Arc<tokio::sync::Semaphore>> = std::sync::LazyLock::new(|| std::sync::Arc::new(tokio::sync::Semaphore::new(EXPORT_CONCURRENT_MAX)));
 
 // `copy_sql`: the `COPY ... TO STDOUT` statement. `name`: the file's name, without `.csv`.
 // `is_callers_sql`: the statement holds SQL the caller wrote (`query.rs`), so whatever Postgres
 // refuses in it is answered in its own words.
 pub async fn csv(pool: &Pool, copy_sql: String, name: &str, is_callers_sql: bool) -> Result<Response, Failure> {
+    let Ok(turn) = EXPORTING.clone().try_acquire_owned() else {
+        return Err(Failure::new(StatusCode::SERVICE_UNAVAILABLE, format!("{EXPORT_CONCURRENT_MAX} exports are running, the most at once: try again shortly")));
+    };
     let client = pool.get().await.map_err(|error| {
         eprintln!("electron: export: {error}");
         Failure::new(StatusCode::SERVICE_UNAVAILABLE, "postgres cannot be reached")
@@ -26,6 +33,8 @@ pub async fn csv(pool: &Pool, copy_sql: String, name: &str, is_callers_sql: bool
     // download from collecting the result in memory.
     let (sender, mut receiver) = mpsc::channel::<Result<Bytes, Failure>>(EXPORT_QUEUE_CHUNKS);
     tokio::spawn(async move {
+        // held until the connection is free again
+        let _turn = turn;
         let cancel = client.cancel_token();
         let work = async {
             // an export only reads, whatever its statement calls: Postgres refuses a write in it
@@ -35,16 +44,18 @@ pub async fn csv(pool: &Pool, copy_sql: String, name: &str, is_callers_sql: bool
             let mut chunk = Vec::with_capacity(EXPORT_CHUNK_BYTES + 4096);
             while let Some(row) = rows.try_next().await? {
                 chunk.extend_from_slice(&row);
-                // the caller went away: Postgres is told to stop below, by the stream being dropped
+                // the caller went away: the rest is not wanted
                 if chunk.len() >= EXPORT_CHUNK_BYTES && sender.send(Ok(std::mem::replace(&mut chunk, Vec::with_capacity(EXPORT_CHUNK_BYTES + 4096)).into())).await.is_err() {
-                    return Ok(());
+                    return Ok(false);
                 }
             }
             let _ = sender.send(Ok(chunk.into())).await;
-            Ok::<(), tokio_postgres::Error>(())
+            Ok::<bool, tokio_postgres::Error>(true)
         };
         match tokio::time::timeout(Duration::from_secs(EXPORT_TIMEOUT_SEC), work).await {
-            Ok(Ok(())) => {}
+            Ok(Ok(true)) => {}
+            // left half way: Postgres is told to stop, or it would write the whole result for no one
+            Ok(Ok(false)) => drop(cancel.cancel_query(crate::postgres::tls()).await),
             Ok(Err(error)) => drop(sender.send(Err(refused(&error, is_callers_sql))).await),
             // over the time: the statement is stopped on the server too
             Err(_) => {
