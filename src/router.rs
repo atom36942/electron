@@ -47,6 +47,7 @@ fn routes() -> Routes {
         .add(Method::GET, "/my/object-read/{table}", my_object_read, MY_OBJECT_READ)
         .add(Method::POST, "/my/object-create/{table}", my_object_create, OBJECT_CREATE)
         .add(Method::PUT, "/my/object-update/{table}", my_object_update, MY_OBJECT_UPDATE)
+        .add(Method::DELETE, "/my/object-delete/{table}", my_object_delete, MY_OBJECT_DELETE)
         // admin: another user's row, named by `id` in the body; who may call is in api.json
         .add(Method::GET, "/admin/user-read", admin_user_read, READ)
         .add(Method::POST, "/admin/user-create", admin_user_create, ADMIN_USER_CREATE)
@@ -58,6 +59,7 @@ fn routes() -> Routes {
         .add(Method::GET, "/admin/object-read/{table}", admin_object_read, OBJECT_READ)
         .add(Method::POST, "/admin/object-create/{table}", admin_object_create, OBJECT_CREATE)
         .add(Method::PUT, "/admin/object-update/{table}", admin_object_update, OBJECT_UPDATE)
+        .add(Method::DELETE, "/admin/object-delete/{table}", admin_object_delete, OBJECT_DELETE)
 }
 
 // What the routes take; a route that takes nothing has `NONE`.
@@ -141,6 +143,11 @@ const OBJECT_CREATE: Input = Input { path: &[text("table", true)], query: &[], b
 // A row that is there: the table's key (`id`) in the body with the columns to change. On /my,
 // `owner` in the query string as for a read.
 const OBJECT_UPDATE: Input = Input { path: &[text("table", true)], query: &[], body: Some(Body { field: &[], is_open: true }), is_bearer: false };
+// Rows removed: their keys in the query string, comma separated (a DELETE has no body a proxy
+// must keep). On /my, `owner` as for a read.
+const OBJECT_DELETE: Input = Input { path: &[text("table", true)], query: &[text(ID, true)], body: None, is_bearer: false };
+const MY_OBJECT_DELETE: Input = Input { path: &[text("table", true)], query: &[text(ID, true), text(OWNER, false)], body: None, is_bearer: false };
+const ID: &str = "id";
 const MY_OBJECT_UPDATE: Input = Input { path: &[text("table", true)], query: &[text(OWNER, false)], body: Some(Body { field: &[], is_open: true }), is_bearer: false };
 const ADMIN_USER_CREATE: Input = body(&[USERNAME, text("password", true), ROLE]);
 // what a user may do: either or both, each as it should be from now on
@@ -327,6 +334,32 @@ async fn my_object_update(State(app): State<App>, Extension(user): Extension<Use
 
 async fn admin_object_update(State(app): State<App>, Extension(user): Extension<User>, Path(table): Path<String>, body: String) -> Answer {
     Ok(ok_raw(crate::object::update(&app, crate::access::ADMIN_OBJECT_UPDATE, &table, &body, user.id, None).await?))
+}
+
+// Rows of a table written under the route in access.json, removed; answers how many.
+
+// The query string of a delete: `id` once, on /my also `owner`, and nothing else.
+fn delete_query(mut query: Vec<(String, String)>, is_owned: bool) -> Result<(String, Option<String>), Failure> {
+    let refuse = |message: String| Failure::new(StatusCode::BAD_REQUEST, message);
+    let named = if is_owned { owner_named(&mut query)? } else { None };
+    if let Some((key, _)) = query.iter().find(|(key, _)| key != ID) {
+        return Err(refuse(format!("'{key}' is not accepted")));
+    }
+    match query.len() {
+        0 => Err(refuse(format!("'{ID}' is required"))),
+        1 => Ok((query.remove(0).1, named)),
+        _ => Err(refuse(format!("'{ID}' is sent twice"))),
+    }
+}
+
+async fn my_object_delete(State(app): State<App>, Extension(user): Extension<User>, Path(table): Path<String>, Query(query): Query<Vec<(String, String)>>) -> Answer {
+    let (ids, named) = delete_query(query, true)?;
+    Ok(ok(serde_json::json!({"deleted": crate::object::delete(&app, crate::access::MY_OBJECT_DELETE, &table, &ids, user.id, Some(named.as_deref())).await?})))
+}
+
+async fn admin_object_delete(State(app): State<App>, Extension(user): Extension<User>, Path(table): Path<String>, Query(query): Query<Vec<(String, String)>>) -> Answer {
+    let (ids, _) = delete_query(query, false)?;
+    Ok(ok(serde_json::json!({"deleted": crate::object::delete(&app, crate::access::ADMIN_OBJECT_DELETE, &table, &ids, user.id, None).await?})))
 }
 
 // my

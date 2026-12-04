@@ -9,7 +9,7 @@ use tokio_postgres::error::SqlState;
 use tokio_postgres::types::ToSql;
 
 use crate::access::Access;
-use crate::constant::{CREATOR_COLUMN, SYSTEM_COLUMN, UPDATER_COLUMN};
+use crate::constant::{CREATOR_COLUMN, OBJECT_DELETE_ID_MAX, SYSTEM_COLUMN, UPDATER_COLUMN};
 use crate::input::{Body, Field, Input, Kind};
 use crate::response::Failure;
 use crate::schema::Schema;
@@ -22,8 +22,9 @@ pub struct Writable {
     input: Input,
     // the row answered, as the tier reads the table
     row: String,
-    // the table's key, where the route changes a row that is there
+    // the table's key and its datatype, where the route changes or removes a row that is there
     key: Option<String>,
+    key_datatype: String,
     // the columns that make a row the caller's on a /my route, the one used by default first
     owner: Vec<String>,
     // the table has `created_by_id`, `updated_by_id`: set to the caller, where there is one
@@ -62,6 +63,7 @@ pub fn writables(access: &Access, schema: &Schema, routes: &[(&'static str, &'st
                 Writable {
                     input: Input { path: &[], query: &[], body: Some(Body { field: Box::leak(fields.into_boxed_slice()), is_open: false }), is_bearer: false },
                     row: format!("(to_jsonb(t) - ARRAY[{}]::text[])::text", hidden.join(", ")),
+                    key_datatype: key.as_ref().and_then(|key| table.column.iter().find(|column| &column.name == key)).map(|column| column.datatype.clone()).unwrap_or_default(),
                     key,
                     owner: rule.owner_column.clone().unwrap_or_default(),
                     is_creator_set: has(CREATOR_COLUMN),
@@ -173,4 +175,41 @@ pub async fn update(app: &AppState, route: &str, table: &str, body: &str, caller
         Some(row) => Ok(row.get::<_, String>(0).into_bytes()),
         None => Err(Failure::new(StatusCode::NOT_FOUND, "row not found")),
     }
+}
+
+// The rows named by the table's key, removed: `ids` is the keys, comma separated, at most
+// `OBJECT_DELETE_ID_MAX`. All or nothing: when one is not there, or on a /my route is not the
+// caller's (`owner`, as for an update), nothing is removed. Answers how many were.
+pub async fn delete(app: &AppState, route: &str, table: &str, ids: &str, caller: i64, owner: Option<Option<&str>>) -> Result<usize, Failure> {
+    let writable = writable(app, route, table, "deleted from")?;
+    let key = writable.key.as_deref().ok_or_else(|| refuse(format!("table '{table}' cannot be deleted from")))?;
+    let owner = owner.map(|named| owner_of(&writable.owner, named)).transpose()?;
+    let keys: Vec<&str> = ids.split(',').map(str::trim).collect();
+    if keys.len() > OBJECT_DELETE_ID_MAX {
+        return Err(refuse(format!("'{key}' holds at most {OBJECT_DELETE_ID_MAX} values")));
+    }
+    let is_number = Kind::of(&writable.key_datatype) == Kind::Int;
+    for (position, value) in keys.iter().enumerate() {
+        if value.is_empty() || (is_number && value.parse::<i64>().is_err()) {
+            return Err(refuse(format!("'{key}' is {}, comma separated", if is_number { "whole numbers" } else { "values" })));
+        }
+        if keys[..position].contains(value) {
+            return Err(refuse(format!("'{key}' names {value} twice")));
+        }
+    }
+    let only = owner.map(|column| format!(" AND t.\"{column}\" = $2::bigint")).unwrap_or_default();
+    let statement = format!("DELETE FROM \"{table}\" AS t WHERE t.\"{key}\" = ANY(($1::text[])::{}[]){only}", writable.key_datatype);
+    let mut client = client(app).await?;
+    // one transaction, so a row that is not found leaves every other row as it was
+    let transaction = client.transaction().await.map_err(refused)?;
+    let values: &[&(dyn ToSql + Sync)] = if owner.is_some() { &[&keys, &caller] } else { &[&keys] };
+    let removed = usize::try_from(transaction.execute(&statement, values).await.map_err(refused)?).unwrap_or(usize::MAX);
+    if removed != keys.len() {
+        transaction.rollback().await.map_err(refused)?;
+        // a row that is not the caller's answers like a row that is not there: nothing is told of it
+        let message = if keys.len() == 1 { "row not found".to_string() } else { format!("{} of {} rows not found: nothing is deleted", keys.len() - removed, keys.len()) };
+        return Err(Failure::new(StatusCode::NOT_FOUND, message));
+    }
+    transaction.commit().await.map_err(refused)?;
+    Ok(removed)
 }

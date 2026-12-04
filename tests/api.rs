@@ -130,7 +130,7 @@ fn api_unlogged() -> String {
     api.to_string()
 }
 
-const ACCESS_EMPTY: &str = r#"{"PUT /my/object-update/{table}": {}, "PUT /admin/object-update/{table}": {}, "POST /public/object-create/{table}": {}, "POST /my/object-create/{table}": {}, "POST /admin/object-create/{table}": {}, "GET /public/object-read/{table}": {}, "GET /private/object-read/{table}": {}, "GET /my/object-read/{table}": {}, "GET /admin/object-read/{table}": {}, "GET /public/user-read": {}, "GET /private/user-read": {}, "GET /my/profile": {}, "PUT /my/profile-update": {}, "GET /admin/user-read": {}, "PUT /admin/user-update": {}}"#;
+const ACCESS_EMPTY: &str = r#"{"DELETE /my/object-delete/{table}": {}, "DELETE /admin/object-delete/{table}": {}, "PUT /my/object-update/{table}": {}, "PUT /admin/object-update/{table}": {}, "POST /public/object-create/{table}": {}, "POST /my/object-create/{table}": {}, "POST /admin/object-create/{table}": {}, "GET /public/object-read/{table}": {}, "GET /private/object-read/{table}": {}, "GET /my/object-read/{table}": {}, "GET /admin/object-read/{table}": {}, "GET /public/user-read": {}, "GET /private/user-read": {}, "GET /my/profile": {}, "PUT /my/profile-update": {}, "GET /admin/user-read": {}, "PUT /admin/user-update": {}}"#;
 
 // A deployment in its own empty folder: no .env there, so the settings come from the environment.
 struct Deployment {
@@ -1353,5 +1353,63 @@ fn a_row_is_updated_only_by_who_the_access_file_lets() {
 
     sql(&format!("DELETE FROM message WHERE id = {message}"));
     sql(&format!("DELETE FROM test WHERE id = {id}"));
+    sql(&format!("BEGIN; ALTER TABLE users DISABLE TRIGGER electron_delete_disabled; DELETE FROM users WHERE id IN ({first_id}, {second_id}); ALTER TABLE users ENABLE TRIGGER electron_delete_disabled; COMMIT"));
+}
+
+// The delete routes: rows named by their key in the query string, removed where access.json
+// writes the table under the route. On /my they must all be the caller's; all or nothing.
+#[test]
+fn rows_are_deleted_only_by_who_the_access_file_lets() {
+    const PORT: u16 = 8068;
+    let deployment = Deployment::new("object_delete");
+    deployment.schema(include_str!("../schema.json"));
+    deployment.access(include_str!("../access.json"));
+    deployment.api(&api_unlogged());
+    let _server = deployment.serve(PORT);
+    let mark = format!("electron_test_delete_{}", std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos());
+    let signup = |name: &str| {
+        let (code, pair) = call(PORT, "POST", "/signup", None, json!({"username": format!("{mark}_{name}"), "password": "password-1", "role": 2}));
+        assert_eq!(code, 200, "{pair}");
+        let token = pair["message"]["access_token"].as_str().unwrap().to_string();
+        let id = call(PORT, "GET", "/my/profile", Some(&token), Value::Null).1["message"]["id"].as_i64().unwrap();
+        (token, id)
+    };
+    let ((first, first_id), (second, second_id)) = (signup("a"), signup("b"));
+    let (_, root) = call(PORT, "POST", "/login", None, json!({"username": "admin", "password": root_password(), "role": 1}));
+    let admin = root["message"]["access_token"].as_str().unwrap_or_else(|| panic!("no token: {root}")).to_string();
+    let make = |token: &str| call(PORT, "POST", "/my/object-create/test", Some(token), json!({"title": mark})).1["message"]["id"].as_i64().expect("the row is created");
+    let (one, two, three, other) = (make(&first), make(&first), make(&first), make(&second));
+    let left = || sql(&format!("SELECT count(*) FROM test WHERE title = '{mark}'"))[0].clone();
+    let delete = |tier: &str, token: Option<&str>, query: &str| call(PORT, "DELETE", &format!("/{tier}/object-delete/test?{query}"), token, Value::Null);
+    let refused_with = |tier: &str, token: Option<&str>, query: &str| { let (code, answer) = delete(tier, token, query); (code, answer["message"].as_str().unwrap_or_default().to_string()) };
+
+    // what is refused, each named; nothing is removed by any of it
+    assert_eq!(refused_with("my", Some(&first), ""), (400, "'id' is required".to_string()));
+    assert_eq!(refused_with("my", Some(&first), "id=one"), (400, "'id' is whole numbers, comma separated".to_string()));
+    assert_eq!(refused_with("my", Some(&first), &format!("id={one},")), (400, "'id' is whole numbers, comma separated".to_string()));
+    assert_eq!(refused_with("my", Some(&first), &format!("id={one},{one}")), (400, format!("'id' names {one} twice")));
+    assert_eq!(refused_with("my", Some(&first), &format!("id={one}&id={two}")), (400, "'id' is sent twice".to_string()));
+    assert_eq!(refused_with("my", Some(&first), &format!("id={one}&limit=5")), (400, "'limit' is not accepted".to_string()));
+    assert_eq!(refused_with("my", Some(&first), &format!("id={one}&owner=updated_by_id")), (400, "owner is one of created_by_id".to_string()));
+    assert_eq!(refused_with("my", Some(&first), &format!("id={}", (1..=101).map(|id| id.to_string()).collect::<Vec<_>>().join(","))), (400, "'id' holds at most 100 values".to_string()));
+    assert_eq!(refused_with("my", None, &format!("id={one}")), (401, "token missing".to_string()));
+    assert_eq!(refused_with("admin", Some(&first), &format!("id={one}")), (403, "permission missing".to_string()));
+    for table in ["message", "users", "log_api"] {
+        assert_eq!(refused(PORT, "DELETE", &format!("/my/object-delete/{table}?id=1"), Some(&first), Value::Null), (400, format!("table '{table}' cannot be deleted from")));
+    }
+    // another user's row answers like a row that is not there; one such row among several stops them all
+    assert_eq!(refused_with("my", Some(&first), &format!("id={other}")), (404, "row not found".to_string()));
+    assert_eq!(refused_with("my", Some(&first), "id=999999999999"), (404, "row not found".to_string()));
+    assert_eq!(refused_with("my", Some(&first), &format!("id={one},{other},{two}")), (404, "1 of 3 rows not found: nothing is deleted".to_string()));
+    assert_eq!(left(), "4");
+
+    // the owner removes one row, then several in one call; an admin removes any row
+    assert_eq!(delete("my", Some(&first), &format!("id={one}")), (200, json!({"status": 1, "message": {"deleted": 1}})));
+    assert_eq!(delete("my", Some(&first), &format!("id={two},%20{three}&owner=created_by_id")), (200, json!({"status": 1, "message": {"deleted": 2}})));
+    assert_eq!(left(), "1");
+    assert_eq!(refused_with("my", Some(&first), &format!("id={one}")), (404, "row not found".to_string()));
+    assert_eq!(delete("admin", Some(&admin), &format!("id={other}")), (200, json!({"status": 1, "message": {"deleted": 1}})));
+    assert_eq!(left(), "0");
+
     sql(&format!("BEGIN; ALTER TABLE users DISABLE TRIGGER electron_delete_disabled; DELETE FROM users WHERE id IN ({first_id}, {second_id}); ALTER TABLE users ENABLE TRIGGER electron_delete_disabled; COMMIT"));
 }

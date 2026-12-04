@@ -60,6 +60,9 @@ pub const SYSTEM_COLUMN: [&str; 5] = ["id", "created_at", "created_by_id", "upda
 // Two of them by name: who made a row and who last changed it, set by Electron to the caller.
 pub const CREATOR_COLUMN: &str = "created_by_id";
 pub const UPDATER_COLUMN: &str = "updated_by_id";
+// how many rows one call of an object delete route may name: enough for a page of selected rows,
+// and never a table (100 of the longest ids are about 2,000 characters of a query string)
+pub const OBJECT_DELETE_ID_MAX: usize = 100;
 // The same for `users`: written when the password changes, and when the user opens their profile.
 pub const USERS_SYSTEM_COLUMN: [&str; 2] = ["password_changed_at", "last_active_at"];
 // What `access.json` must block on `users` for the two update routes (/my/profile-update,
