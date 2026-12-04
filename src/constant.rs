@@ -7,6 +7,17 @@ pub const PORT: u16 = 3000;
 pub const PORT_ENV: &str = "PORT";
 // Every network interface of the machine, so a host or a container can reach the server.
 pub const BIND_ADDRESS: &str = "0.0.0.0";
+// A connection that sends no request for this long is closed (also one that is slow to say its
+// request); asked to stop, the server waits this long for the requests in progress; and when the
+// system lets no connection be taken, it tries again after this.
+pub const CONNECTION_IDLE_SEC: u64 = 75;
+pub const SHUTDOWN_WAIT_SEC: u64 = 30;
+pub const ACCEPT_RETRY_MS: u64 = 50;
+// The longest one request may take, its body's arrival included: a file's import and a slow
+// upload are the long ones. Past it the caller gets 408 and the work is dropped.
+pub const REQUEST_TIMEOUT_SEC: u64 = 330;
+// the most of a refusal written by the HTTP layer that is passed on as the message
+pub const REFUSAL_BYTES_MAX: usize = 4096;
 // The most a request body may hold; a larger one is refused (413).
 pub const REQUEST_BODY_BYTES_MAX: usize = 2 * 1024 * 1024;
 
@@ -77,6 +88,8 @@ pub const OBJECT_LIST_MAX: usize = 100;
 // and never a table (100 of the longest ids are about 2,000 characters of a query string)
 pub const OBJECT_DELETE_ID_MAX: usize = 100;
 // The same for `users`: written when the password changes, and when the user opens their profile.
+// `last_active_at` is written when the profile is opened, at most once in this long: opening it again sooner only reads
+pub const USERS_LAST_ACTIVE_SEC: i32 = 60;
 pub const USERS_SYSTEM_COLUMN: [&str; 2] = ["password_changed_at", "last_active_at"];
 // What `access.json` must block on `users` for the two update routes (/my/profile-update,
 // /admin/user-update): each has its own route (the password, the role and the permissions,

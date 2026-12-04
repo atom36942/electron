@@ -8,7 +8,7 @@ use axum::http::StatusCode;
 use deadpool_postgres::Pool;
 use tokio_postgres::error::SqlState;
 
-use crate::constant::{PASSWORD_HASH_CONCURRENT_MAX, PASSWORD_HASH_ITERATIONS, PASSWORD_HASH_MEMORY_KB, PASSWORD_HASH_PARALLELISM, PASSWORD_LENGTH_MAX, PASSWORD_LENGTH_MIN, ROOT_USER_ID, ROOT_USER_ROLE, ROOT_USER_USERNAME, TOKEN_CLOCK_TOLERANCE_SEC};
+use crate::constant::{PASSWORD_HASH_CONCURRENT_MAX, PASSWORD_HASH_ITERATIONS, PASSWORD_HASH_MEMORY_KB, PASSWORD_HASH_PARALLELISM, PASSWORD_LENGTH_MAX, PASSWORD_LENGTH_MIN, ROOT_USER_ID, ROOT_USER_ROLE, ROOT_USER_USERNAME, TOKEN_CLOCK_TOLERANCE_SEC, USERS_LAST_ACTIVE_SEC};
 use crate::response::Failure;
 use crate::token::{self, Pair};
 use crate::AppState;
@@ -215,7 +215,7 @@ fn profile_row(row: Option<tokio_postgres::Row>) -> Result<Vec<u8>, Failure> {
 pub async fn profile(app: &AppState, id: i64) -> Result<Vec<u8>, Failure> {
     let client = client(&app.pool).await?;
     let row = &app.users.my_row;
-    let statement = if app.config.config_is_read_only { format!("SELECT {row} FROM users u WHERE id = $1") } else { format!("UPDATE users u SET last_active_at = now() WHERE id = $1 RETURNING {row}") };
+    let statement = if app.config.config_is_read_only { format!("SELECT {row} FROM users u WHERE id = $1") } else { format!("WITH seen AS (UPDATE users u SET last_active_at = now() WHERE id = $1 AND (last_active_at IS NULL OR last_active_at < now() - make_interval(secs => {USERS_LAST_ACTIVE_SEC})) RETURNING {row} AS line) SELECT line FROM seen UNION ALL SELECT {row} FROM users u WHERE id = $1 AND NOT EXISTS (SELECT 1 FROM seen)") };
     profile_row(client.query_opt(&kept(&client, &statement).await?, &[&id]).await.map_err(refused)?)
 }
 

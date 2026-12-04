@@ -22,7 +22,6 @@ mod schema;
 mod token;
 mod users;
 
-use std::net::SocketAddr;
 use std::sync::Arc;
 
 use deadpool_postgres::Pool;
@@ -148,13 +147,56 @@ async fn main() {
     };
     println!("electron: listening on port {port}");
     // asked to stop (Ctrl+C, or the host's signal): requests in progress finish, then the waiting log lines are written
-    if let Err(error) = axum::serve(listener, router.into_make_service_with_connect_info::<SocketAddr>()).with_graceful_shutdown(stop_asked()).await {
-        stop(&[format!("server stopped: {error}")]);
-    }
+    serve(listener, router).await;
     if !app.config.config_is_read_only {
         log::flush(&app.pool, &app.log).await;
     }
     println!("electron: stopped");
+}
+
+// Every connection is served by itself. One that sends no request within CONNECTION_IDLE_SEC is
+// closed: a caller that opens connections and says nothing (or says it very slowly) cannot keep
+// them, and an idle one does not hold the server open when it is asked to stop. Asked to stop,
+// no new connection is taken, the requests in progress finish, and whatever is still open after
+// SHUTDOWN_WAIT_SEC is closed.
+async fn serve(listener: tokio::net::TcpListener, router: axum::Router) {
+    use hyper_util::rt::{TokioIo, TokioTimer};
+    use tower_service::Service;
+    // HTTP/1.1, which is what a browser, a tool and a proxy in front all speak to a server without TLS of its own
+    let mut builder = hyper::server::conn::http1::Builder::new();
+    builder.timer(TokioTimer::new()).header_read_timeout(std::time::Duration::from_secs(constant::CONNECTION_IDLE_SEC));
+    let graceful = hyper_util::server::graceful::GracefulShutdown::new();
+    let mut asked = std::pin::pin!(stop_asked());
+    loop {
+        let (stream, address) = tokio::select! {
+            accepted = listener.accept() => match accepted {
+                Ok(accepted) => accepted,
+                // no connection can be taken just now (the system's limit): the others go on, and it is tried again
+                Err(error) => {
+                    eprintln!("electron: a connection could not be taken: {error}");
+                    tokio::time::sleep(std::time::Duration::from_millis(constant::ACCEPT_RETRY_MS)).await;
+                    continue;
+                }
+            },
+            () = &mut asked => break,
+        };
+        // an answer is sent as it is written, not held back to be joined with the next
+        let _ = stream.set_nodelay(true);
+        let router = router.clone();
+        let service = hyper::service::service_fn(move |mut request: hyper::Request<hyper::body::Incoming>| {
+            // who connected, for the routes and the middleware that ask (`ConnectInfo`)
+            request.extensions_mut().insert(axum::extract::ConnectInfo(address));
+            router.clone().call(request.map(axum::body::Body::new))
+        });
+        let connection = graceful.watch(builder.serve_connection(TokioIo::new(stream), service));
+        tokio::spawn(async move {
+            let _ = connection.await;
+        });
+    }
+    drop(listener);
+    if tokio::time::timeout(std::time::Duration::from_secs(constant::SHUTDOWN_WAIT_SEC), graceful.shutdown()).await.is_err() {
+        eprintln!("electron: connections still open after {} seconds are closed", constant::SHUTDOWN_WAIT_SEC);
+    }
 }
 
 async fn stop_asked() {

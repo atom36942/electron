@@ -14,7 +14,7 @@ use axum::response::{IntoResponse, Response};
 use futures_util::FutureExt;
 use serde::{Deserialize, Serialize};
 
-use crate::constant::{IMPORT_BODY_BYTES_MAX, API_METHOD, CACHE_HEADER, CACHE_HEADER_HIT, CORS_ALLOW_HEADER, CORS_EXPOSE_HEADER, CORS_MAX_AGE_SEC, CORS_ORIGIN_ANY, CORS_ORIGIN_NONE, PROXY_ADDRESS_HEADER, RATE_LIMIT_CLEANUP_SEC, REQUEST_BODY_BYTES_MAX, COMPRESS_BYTES_MIN, PAGE_CONTENT_POLICY, REQUEST_ID_HEADER, SECURITY_HEADER};
+use crate::constant::{IMPORT_BODY_BYTES_MAX, API_METHOD, CACHE_HEADER, CACHE_HEADER_HIT, CORS_ALLOW_HEADER, CORS_EXPOSE_HEADER, CORS_MAX_AGE_SEC, CORS_ORIGIN_ANY, CORS_ORIGIN_NONE, PROXY_ADDRESS_HEADER, RATE_LIMIT_CLEANUP_SEC, REQUEST_BODY_BYTES_MAX, COMPRESS_BYTES_MIN, PAGE_CONTENT_POLICY, REQUEST_ID_HEADER, SECURITY_HEADER, REFUSAL_BYTES_MAX, REQUEST_TIMEOUT_SEC};
 use crate::load::written;
 use crate::log;
 use crate::response::{method_not_allowed, route_not_found, Failure, FailureMessage};
@@ -214,9 +214,18 @@ pub async fn check(State(app): State<App>, ConnectInfo(address): ConnectInfo<Soc
 
     // 2 to 5. the checks, the cache and the route
     let mut user_id = None;
-    let response = answer(&app, entry, address, request, next, &mut user_id).await;
+    let response = match tokio::time::timeout(Duration::from_secs(REQUEST_TIMEOUT_SEC), answer(&app, entry, address, request, next, &mut user_id)).await {
+        Ok(response) => response,
+        Err(_) => Failure::new(StatusCode::REQUEST_TIMEOUT, format!("the request took longer than {REQUEST_TIMEOUT_SEC} seconds")).into_response(),
+    };
     // a body over the limit is refused before the route reads it: answered in Electron's shape
     let mut response = if response.status() == StatusCode::PAYLOAD_TOO_LARGE { Failure::new(StatusCode::PAYLOAD_TOO_LARGE, format!("the body is larger than {body_bytes_max} bytes")).into_response() } else { response };
+    // a request refused before its route ran (a query string or a body that cannot be read) is answered in Electron's shape too
+    if response.status().is_client_error() && response.extensions().get::<FailureMessage>().is_none() && response.headers().get(header::CONTENT_TYPE).is_some_and(|kind| kind.as_bytes().starts_with(b"text/plain")) {
+        let status = response.status();
+        let words = axum::body::to_bytes(response.into_body(), REFUSAL_BYTES_MAX).await.ok().and_then(|bytes| String::from_utf8(bytes.to_vec()).ok()).filter(|words| !words.is_empty()).unwrap_or_else(|| "the request cannot be read".to_string());
+        response = Failure::new(status, words).into_response();
+    }
     if let Ok(value) = header::HeaderValue::from_str(&request_id) {
         response.headers_mut().insert(REQUEST_ID_HEADER, value);
     }
@@ -244,7 +253,7 @@ async fn answer(app: &App, entry: &Entry, address: IpAddr, mut request: Request,
     }
 
     // 2. the token, then who the caller is, their role and their permission
-    let mut counted = Counted::Address(address);
+    let mut counted = Counted::Address(network(address));
     if entry.is_token {
         match user_check(app, entry, request.headers()).await {
             Ok(user) => {
@@ -302,6 +311,15 @@ fn caller(is_behind_proxy: bool, connecting: IpAddr, headers: &HeaderMap) -> IpA
         last.parse::<IpAddr>().ok().or_else(|| last.parse::<SocketAddr>().ok().map(|address| address.ip()))
     };
     is_behind_proxy.then(forwarded).flatten().unwrap_or(connecting).to_canonical()
+}
+
+// Who an address is counted as: itself, or for IPv6 its network (the first 64 bits), since one
+// caller there holds a whole network of addresses and could take a new one for every call.
+fn network(address: IpAddr) -> IpAddr {
+    match address {
+        IpAddr::V4(_) => address,
+        IpAddr::V6(v6) => IpAddr::V6(std::net::Ipv6Addr::from(u128::from(v6) & !u128::from(u64::MAX))),
+    }
 }
 
 // A route that crashes answers 500 in the usual shape instead of closing the connection. The
@@ -400,6 +418,13 @@ pub fn rate_limit_cleanup_start(app: App) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    // An IPv6 caller is counted by its network, so a new address of the same network is the same caller.
+    #[test]
+    fn an_ipv6_caller_is_counted_by_its_network() {
+        let of = |text: &str| network(text.parse().unwrap()).to_string();
+        assert_eq!((of("2001:db8:1:2:aaaa:bbbb:cccc:dddd"), of("2001:db8:1:2::1"), of("2001:db8:1:3::1"), of("203.0.113.9")), ("2001:db8:1:2::".to_string(), "2001:db8:1:2::".to_string(), "2001:db8:1:3::".to_string(), "203.0.113.9".to_string()));
+    }
 
     const TWO_PER_MINUTE: RateLimit = RateLimit { limit: 2, window_sec: 60 };
 

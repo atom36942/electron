@@ -342,6 +342,8 @@ dependencies = [
  "flate2",
  "futures-util",
  "hmac",
+ "hyper",
+ "hyper-util",
  "rustls",
  "serde",
  "serde_json",
@@ -349,6 +351,7 @@ dependencies = [
  "tokio",
  "tokio-postgres",
  "tokio-postgres-rustls",
+ "tower-service",
  "webpki-roots 0.26.11",
 ]
 

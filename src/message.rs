@@ -130,22 +130,25 @@ pub async fn send(app: &AppState, caller: i64, user: i64, description: &str) -> 
     Err(if is_active { Failure::new(StatusCode::NOT_FOUND, "user not found") } else { Failure::new(StatusCode::FORBIDDEN, "account deactivated") })
 }
 
-// What the caller still sees of the messages: their own that they did not delete, and the ones
-// for them that they did not delete.
-const MINE: &str = "((m.created_by_id = $1 AND NOT m.is_creator_deleted) OR (m.received_by_id = $1 AND NOT m.is_receiver_deleted))";
-
 // `GET /my/message-inbox`: the caller's conversations, the one with the newest message
 // first. Each is its last message, the other user (`user_id`, `name`), whether the caller wrote
 // it, and how many messages from that user the caller has not read.
 pub async fn inbox(app: &AppState, caller: i64, query: &Query) -> Result<Vec<u8>, Failure> {
     let (limit, after) = (query.limit()?, query.number("after")?);
-    let sql = format!(
-        "WITH last AS (SELECT DISTINCT ON (user_id) * FROM (SELECT m.id, m.created_at, m.created_by_id, m.description, CASE WHEN m.created_by_id = $1 THEN m.received_by_id ELSE m.created_by_id END AS user_id FROM message m WHERE {MINE}) mine ORDER BY user_id, id DESC) \
-         SELECT row_to_json(x)::text, x.id FROM (SELECT l.user_id, u.name, l.id, l.description, l.created_at, (l.created_by_id = $1) AS is_mine, \
+    // The other users are found by stepping through the two indexes from one to the next, and each
+    // conversation's last message by the end of its index: the cost follows the number of
+    // conversations, not the number of messages.
+    const SQL: &str = "WITH RECURSIVE sent AS ((SELECT received_by_id AS user_id FROM message WHERE created_by_id = $1 ORDER BY received_by_id LIMIT 1) \
+         UNION ALL SELECT (SELECT m.received_by_id FROM message m WHERE m.created_by_id = $1 AND m.received_by_id > s.user_id ORDER BY m.received_by_id LIMIT 1) FROM sent s WHERE s.user_id IS NOT NULL), \
+         got AS ((SELECT created_by_id AS user_id FROM message WHERE received_by_id = $1 ORDER BY created_by_id LIMIT 1) \
+         UNION ALL SELECT (SELECT m.created_by_id FROM message m WHERE m.received_by_id = $1 AND m.created_by_id > g.user_id ORDER BY m.created_by_id LIMIT 1) FROM got g WHERE g.user_id IS NOT NULL), \
+         other AS (SELECT user_id FROM sent WHERE user_id IS NOT NULL UNION SELECT user_id FROM got WHERE user_id IS NOT NULL), \
+         last AS (SELECT o.user_id, greatest((SELECT max(m.id) FROM message m WHERE m.created_by_id = $1 AND m.received_by_id = o.user_id AND NOT m.is_creator_deleted), \
+         (SELECT max(m.id) FROM message m WHERE m.created_by_id = o.user_id AND m.received_by_id = $1 AND NOT m.is_receiver_deleted)) AS id FROM other o) \
+         SELECT row_to_json(x)::text, x.id FROM (SELECT l.user_id, u.name, m.id, m.description, m.created_at, (m.created_by_id = $1) AS is_mine, \
          (SELECT count(*) FROM message n WHERE n.created_by_id = l.user_id AND n.received_by_id = $1 AND n.read_at IS NULL AND NOT n.is_receiver_deleted) AS unread_count \
-         FROM last l LEFT JOIN users u ON u.id = l.user_id WHERE ($2::bigint IS NULL OR l.id < $2) ORDER BY l.id DESC LIMIT $3) x"
-    );
-    rows(app, &sql, &[&caller, &after, &(limit + 1)], limit).await
+         FROM last l JOIN message m ON m.id = l.id LEFT JOIN users u ON u.id = l.user_id WHERE ($2::bigint IS NULL OR l.id < $2) ORDER BY l.id DESC LIMIT $3) x";
+    rows(app, SQL, &[&caller, &after, &(limit + 1)], limit).await
 }
 
 // The messages between the caller ($1) and the other user ($2), as the caller still sees them.

@@ -2132,6 +2132,11 @@ fn every_answer_is_protected_named_and_a_large_one_compressed() {
     assert!(!head_of(PORT, &large, &[]).to_lowercase().contains("content-encoding"));
     assert_eq!(call(PORT, "GET", &large, None, Value::Null).1["message"]["rows"].as_array().unwrap().len(), 20);
 
+    // a request the HTTP layer itself refuses is answered in the same shape, and one bad character does not stop the log
+    let (code, message) = refused(PORT, "GET", "/public/object-read/test?filter=%ff", None, Value::Null);
+    assert!(code == 400 && !message.is_empty(), "{message}");
+    assert_eq!(refused(PORT, "GET", "/public/object-read/a%00b", None, Value::Null).0, 400);
+
     // the name on the answer is the one in the log, and no two requests share one
     let name = |head: &str| head.lines().find_map(|line| line.to_lowercase().strip_prefix("x-request-id: ").map(str::to_string)).expect("the answer names its request");
     let (first, second) = (name(&head_of(PORT, "/public/object-read/test?limit=1", &[])), name(&head_of(PORT, "/public/object-read/test?limit=1", &[])));

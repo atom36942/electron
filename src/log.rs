@@ -189,6 +189,14 @@ mod tests {
         assert_eq!(buffer.take().len(), LOG_BUFFER_ROWS_MAX);
     }
 
+    // What Postgres cannot store is taken out of a line, so one request cannot stop the log.
+    #[test]
+    fn a_character_that_cannot_be_stored_is_taken_out() {
+        let buffer = Buffer::new();
+        buffer.add(line(1, Some("table 'a\0b' cannot be read")));
+        assert_eq!(buffer.take()[0].error.as_deref(), Some("table 'ab' cannot be read"));
+    }
+
     #[test]
     fn a_method_has_its_code() {
         assert_eq!(["GET", "HEAD", "POST", "PUT", "PATCH", "DELETE"].map(method_code), [1, 1, 2, 3, 4, 5]);

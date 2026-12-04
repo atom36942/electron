@@ -298,6 +298,10 @@ async fn page(State(app): State<App>, Path(name): Path<String>, headers: HeaderM
 
 // One PgWeb action, named in the body.
 async fn pgweb_action(State(app): State<App>, ConnectInfo(address): ConnectInfo<SocketAddr>, headers: HeaderMap, body: String) -> Answer {
+    // behind a proxy every request comes from the proxy, so "from this machine" cannot be told: PgWeb is for a server reached directly
+    if app.config.config_is_behind_proxy {
+        return Err(Failure::new(StatusCode::FORBIDDEN, "PgWeb answers only on a server reached directly (config_is_behind_proxy is true)"));
+    }
     pgweb::action(&app.pgweb, address, &headers, &body).await
 }
 
