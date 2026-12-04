@@ -336,7 +336,7 @@ fn owner_only(mut query: Vec<(String, String)>) -> Result<Option<String>, Failur
 // `owner`: on a /my route, the caller, whose rows alone are read.
 async fn object_read(app: &App, route: &str, name: &str, query: Vec<(String, String)>, owner: Option<i64>) -> Answer {
     let (tables, table, request) = object_request(app, route, name, query, owner)?;
-    Ok(ok_raw(crate::read::rows(&app.pool, tables, table, &request).await?))
+    Ok(ok_raw(crate::read::rows(&app.shared, tables, table, &request).await?))
 }
 
 // The same read sent as a CSV file: every row found, passed on as Postgres writes it.
@@ -590,8 +590,8 @@ async fn admin_user_password_update(State(app): State<App>, Extension(user): Ext
 async fn user_read(app: &App, route: &str, query: Vec<(String, String)>) -> Answer {
     let request = crate::read::Request::read(query).map_err(|message| Failure::new(StatusCode::BAD_REQUEST, message))?;
     let tables = app.read.get(route).ok_or_else(|| Failure::new(StatusCode::NOT_FOUND, "the route reads no table"))?;
-    let table = tables.get(crate::schema::TABLE_USERS).ok_or_else(|| Failure::new(StatusCode::NOT_FOUND, "table users is not in schema.json"))?;
-    Ok(ok_raw(crate::read::rows(&app.pool, tables, table, &request).await?))
+    let table = tables.get(crate::schema::TABLE_USERS).ok_or_else(|| Failure::new(StatusCode::NOT_FOUND, "table users is not written under this route in access.json"))?;
+    Ok(ok_raw(crate::read::rows(&app.shared, tables, table, &request).await?))
 }
 
 async fn admin_user_read(State(app): State<App>, Query(query): Query<Vec<(String, String)>>) -> Answer {

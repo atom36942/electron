@@ -494,7 +494,7 @@ fn pgweb_is_switched_off_in_api_json() {
     deployment.api(&api_with("POST /pgweb", r#"{"id": 4, "is_active": false, "is_token": false, "role": null, "is_permission": false, "user_check_mode": null, "rate_limit": null, "is_log": false, "cache": null}"#));
     deployment.schema(&schema_plain("electron_test_pgweb_off"));
     let _server = deployment.serve(PORT);
-    assert_eq!(pgweb(PORT, json!({"action": "schema"})), (404, json!({"status": 0, "message": "route is switched off: its is_active is false in api.json"})));
+    assert_eq!(pgweb(PORT, json!({"action": "schema"})), (404, json!({"status": 0, "message": "route is switched off"})));
     sql("DROP TABLE IF EXISTS electron_test_pgweb_off");
 }
 
@@ -560,7 +560,7 @@ fn api_entry_is_enforced_on_each_request() {
     let _server = deployment.serve(PORT);
 
     // A route that is switched off answers as if it did not exist.
-    assert_eq!(request(PORT, "GET", "/"), (404, r#"{"status":0,"message":"route is switched off: its is_active is false in api.json"}"#.to_string()));
+    assert_eq!(request(PORT, "GET", "/"), (404, r#"{"status":0,"message":"route is switched off"}"#.to_string()));
 
     // The third call inside the window is refused; another route is not affected.
     assert_eq!(request(PORT, "GET", "/health").0, 200);
@@ -1152,19 +1152,25 @@ fn the_access_file_decides_what_the_users_routes_read_and_take() {
     sql(&format!("BEGIN; ALTER TABLE users DISABLE TRIGGER electron_delete_disabled; DELETE FROM users WHERE username = '{username}'; ALTER TABLE users ENABLE TRIGGER electron_delete_disabled; COMMIT"));
 }
 
-// /public/user-read and /private/user-read ship switched off; switched on, they show others only
-// `id` and `name`, and never a deactivated user.
+// Users are shown to others by the columns access.json allows. As shipped: to a logged-in caller
+// `id`, `username` and `name` (/private/user-read); to nobody without a token (/public/user-read
+// is off and names no table, until a project writes which columns). Never a deactivated user.
 #[test]
 fn users_are_shown_to_others_only_when_switched_on() {
     const PORT: u16 = 8064;
     let deployment = Deployment::new("user_read");
     deployment.schema(include_str!("../schema.json"));
     let mut api: Value = serde_json::from_str(&api_unlogged()).unwrap();
-    assert_eq!((&api["GET /public/user-read"]["is_active"], &api["GET /private/user-read"]["is_active"]), (&json!(false), &json!(false)));
+    assert_eq!((&api["GET /public/user-read"]["is_active"], &api["GET /private/user-read"]["is_active"]), (&json!(false), &json!(true)));
+    let shipped: Value = serde_json::from_str(include_str!("../access.json")).unwrap();
+    assert_eq!((&shipped["GET /public/user-read"], &shipped["GET /private/user-read"]), (&json!({}), &json!({"users": {"allowed_column": ["id", "username", "name"]}})));
+    // a project that shows users to everyone switches the route on and writes the columns
     api["GET /public/user-read"]["is_active"] = json!(true);
     api["GET /public/user-read"]["rate_limit"] = Value::Null;
-    api["GET /private/user-read"]["is_active"] = json!(true);
     deployment.api(&api.to_string());
+    let mut access = shipped.clone();
+    access["GET /public/user-read"] = json!({"users": {"allowed_column": ["id", "name"]}});
+    deployment.access(&access.to_string());
     let _server = deployment.serve(PORT);
     let username = format!("electron_test_shown_{}", std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos());
     let (code, pair) = call(PORT, "POST", "/signup", None, json!({"username": username, "password": "password-1", "role": 2}));
@@ -1174,13 +1180,13 @@ fn users_are_shown_to_others_only_when_switched_on() {
     let id = row["message"]["id"].clone();
     let mine = with_query("/private/user-read", &[("filter", &format!(r#"[["id","=",{id}]]"#))]);
 
-    // a logged-in user sees id and name; nothing else can be asked for, filtered on or ordered by
-    assert_eq!(call(PORT, "GET", &mine, Some(&user), Value::Null), (200, json!({"status": 1, "message": {"rows": [{"id": id, "name": "Shown To Others"}], "after": null}})));
+    // a logged-in user sees the allowed columns; nothing else can be asked for, filtered on or ordered by
+    assert_eq!(call(PORT, "GET", &mine, Some(&user), Value::Null), (200, json!({"status": 1, "message": {"rows": [{"id": id, "username": username, "name": "Shown To Others"}], "after": null}})));
     assert_eq!(refused(PORT, "GET", "/private/user-read", None, Value::Null), (401, "token missing".to_string()));
-    for (key, value) in [("column", "id,email"), ("filter", r#"[["email","=","shown@example.com"]]"#), ("order", "username"), ("filter", r#"[["deactivated_at","is null"]]"#)] {
+    for (key, value) in [("column", "id,email"), ("filter", r#"[["email","=","shown@example.com"]]"#), ("order", "mobile"), ("filter", r#"[["deactivated_at","is null"]]"#)] {
         assert_eq!(refused(PORT, "GET", &with_query("/private/user-read", &[(key, value)]), Some(&user), Value::Null).0, 400, "{key}={value}");
     }
-    // without a token the public route answers the same row
+    // without a token the public route answers the columns written for it
     let public = with_query("/public/user-read", &[("filter", &format!(r#"[["id","=",{id}]]"#))]);
     assert_eq!(call(PORT, "GET", &public, None, Value::Null).1["message"]["rows"], json!([{"id": id, "name": "Shown To Others"}]));
     // a deactivated user is shown to nobody by these two, as the row itself or through a relation
@@ -1236,7 +1242,7 @@ fn a_table_is_read_where_the_access_file_writes_it() {
     assert_eq!(refused(PORT, "GET", "/private/object-read/test", None, Value::Null), (401, "token missing".to_string()));
     let relation = r#"[{"table":"users","from":"created_by_id","to":"id","take":"row"}]"#;
     let found = rows(call(PORT, "GET", &marked("/private/object-read/test", "title", &[("column", "title,email"), ("relation", relation)]), Some(&second), Value::Null));
-    assert_eq!(found, [json!({"title": mark, "email": "kept@example.com", "users": {"id": first_id, "name": "Name a"}})]);
+    assert_eq!(found, [json!({"title": mark, "email": "kept@example.com", "users": {"id": first_id, "username": format!("{mark}_a"), "name": "Name a"}})]);
 
     // my: the caller's own rows, by the column the caller names; a filter cannot reach another's
     let mine = |token: &str, more: &[(&str, &str)]| rows(call(PORT, "GET", &marked("/my/object-read/message", "description", &[&[("column", "description"), ("order", "id asc")], more].concat()), Some(token), Value::Null));

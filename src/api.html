@@ -2234,6 +2234,13 @@ const setupEventListeners = () => {
 /* ==== boot ==== */
 // the spec as commands, the tag list and the table; on the first open also ?api=GET|/path, which opens that API's runner
 let specShown = false;
+// a page of the server in the Pages menu: its name as written, and its icon (a page not listed here shows its name as the server sends it)
+const PAGE_ICON_OTHER = '<path d="M14 3H7a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V8z"/><path d="M14 3v5h5"/>';
+const PAGE_SHOWN = {
+  api: ["API", '<path d="M8 7l-5 5 5 5"/><path d="M16 7l5 5-5 5"/><path d="M13.5 5l-3 14"/>'],
+  pgweb: ["PgWeb", '<ellipse cx="12" cy="6" rx="8" ry="3"/><path d="M4 6v6c0 1.7 3.6 3 8 3s8-1.3 8-3V6"/><path d="M4 12v6c0 1.7 3.6 3 8 3s8-1.3 8-3v-6"/>'],
+  monitor: ["Monitor", '<path d="M3 12h4l3-8 4 16 3-8h4"/>'],
+};
 const specApply = spec => {
   SPEC = spec;
   COMMANDS = Object.entries(spec.paths).flatMap(([path, methods]) => Object.entries(methods).map(([method, op]) => createCommandFromOperation(path, method, op)));
@@ -2241,7 +2248,13 @@ const specApply = spec => {
   if (spec.info?.version) d.querySelectorAll(".page-ver").forEach(e => { e.textContent = "v" + spec.info.version });
   // the pages the server holds (x-page), each opened in a new tab
   const pages = Array.isArray(spec["x-page"]) ? spec["x-page"] : [];
-  UI("pagesMenu").replaceChildren(...pages.map(name => { const a = d.createElement("a"); a.className = "account-item"; a.href = "/page/" + encodeURIComponent(name); a.target = "_blank"; a.rel = "noopener"; a.setAttribute("role", "menuitem"); a.textContent = name; return a }));
+  UI("pagesMenu").replaceChildren(...pages.map(name => {
+    const a = d.createElement("a"), [label, icon] = PAGE_SHOWN[name] || [name, PAGE_ICON_OTHER];
+    a.className = "account-item"; a.href = "/page/" + encodeURIComponent(name); a.target = "_blank"; a.rel = "noopener"; a.setAttribute("role", "menuitem");
+    a.innerHTML = `<svg viewBox="0 0 24 24" aria-hidden="true">${icon}</svg>`;
+    a.append(label);
+    return a;
+  }));
   UI("pagesWrap").hidden = !pages.length;
   PAGE.hasLogin = loginIndex() !== -1;
   if (!specShown) catalogTab = Page.read().tab;

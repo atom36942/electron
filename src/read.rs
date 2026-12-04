@@ -563,9 +563,9 @@ pub async fn groups(pool: &Pool, table: &Table, request: &GroupRequest) -> Resul
 
 // The rows asked for, as the JSON the route answers: {"rows": [...], "after": "..." or null}.
 // `after` is what the caller sends back to get the next page; null on the last one.
-pub async fn rows(pool: &Pool, tables: &Tables, table: &Table, request: &Request) -> Result<Vec<u8>, Failure> {
+pub async fn rows(shared: &std::sync::Arc<crate::postgres::Shared>, tables: &Tables, table: &Table, request: &Request) -> Result<Vec<u8>, Failure> {
     let plan = plan(table, tables, request).map_err(|message| Failure::new(StatusCode::BAD_REQUEST, message))?;
-    let client = pool.get().await.map_err(|error| {
+    let client = shared.get().await.map_err(|error| {
         eprintln!("electron: read: {error}");
         Failure::new(StatusCode::SERVICE_UNAVAILABLE, "postgres cannot be reached")
     })?;

@@ -159,7 +159,7 @@ pub fn stopped(error: &tokio_postgres::Error) -> Option<Failure> {
 // A path no route has, or a route that is switched off.
 // A route the server has, whose `api.json` entry has `is_active` false: said so, since "not found" sends whoever set it up looking for a wrong path.
 pub fn route_off() -> Failure {
-    Failure::new(StatusCode::NOT_FOUND, "route is switched off: its is_active is false in api.json")
+    Failure::new(StatusCode::NOT_FOUND, "route is switched off")
 }
 
 pub fn route_not_found() -> Failure {

@@ -98,8 +98,8 @@ A route is cached by its `api.json` entry, never by its own code: `"cache": {"tt
 Which columns a route does not read or write. `schema.json` says what the tables are, `api.json` who may call a route, `access.json` what the route then leaves out. A project edits it: it adds a column to `users` and decides here who reads and changes it.
 ```json
 {
-  "GET /public/user-read":  {"users": {"blocked_column": ["created_at", "...every column but id and name"]}},
-  "GET /private/user-read": {"users": {"blocked_column": ["created_at", "...every column but id and name"]}},
+  "GET /public/user-read":  {},
+  "GET /private/user-read": {"users": {"allowed_column": ["id", "username", "name"]}},
   "GET /my/profile":        {"users": {"blocked_column": ["password"]}},
   "PUT /my/profile-update": {"users": {"blocked_column": ["parent_id", "password", "role", "permissions", "deactivated_at", "deactivated_by_id", "deactivated_reason"]}},
   "GET /admin/user-read":   {"users": {"blocked_column": ["password"]}},
@@ -107,7 +107,7 @@ Which columns a route does not read or write. `schema.json` says what the tables
 }
 ```
 - One shape everywhere: the route (keyed like `api.json`), under it each table the route may touch, with `blocked_column`, and under a `/my` object route also `owner_column` (see below). On a `GET` a blocked column is never answered; on a `PUT` it is refused when sent (400 `'<column>' is not accepted`). A route's answer after a write is the row as that tier reads it (the owner: `GET /my/profile`'s list; an admin: `GET /admin/user-read`'s).
-- Closed unless written: a table not under a route is not reached by it (`/admin/user-read` reaches another table through `relation` only when that table is written under it). Block lists, so a column added to a table that is written is open at once on that route until it is blocked.
+- Closed unless written: a table not under a route is not reached by it (`/admin/user-read` reaches another table through `relation` only when that table is written under it). Block lists, so a column added to a table that is written is open at once on that route until it is blocked. The one exception is `users` where it is shown to others: under a `GET /public/...` or `GET /private/...` route (its own, or an object read that reaches it by a relation) it names `allowed_column`, the only columns answered, and no `blocked_column`, so a column added to `users` later is shown to nobody until it is written there; `password` can never be. Under `/my` (the caller's own row) and `/admin` it is a block list like every table.
 - Only the routes that take an entry are in the file (`access::ROUTE`), and each of them must be; a route with fixed fields (`/login`, the password, access and deactivate routes) has none. The four object routes (`GET /<tier>/object-read/{table}`) take theirs in the same shape and ship with only the table `test` under each (whole, so the routes can be tried; a project replaces it with its own tables): tables are an allow list (a table is read only where it is written under the route), its columns a block list. `users` is never the table such a route reads (it has its own routes, on every tier; 400 `table 'users' has its own routes (user-read)`); written under one, it is only what a `relation` may bring, with `password` blocked, and never a deactivated user except for an admin. A table under a `/my` object route that finds the caller's own rows (`object-read`, `object-update`) names its `owner_column`.
 - `owner_column`: whose row it is. A list of bigint columns of that table, each holding a user's id (`["created_by_id", "received_by_id"]`); a row is the caller's when the column used holds them. The first is used unless the caller sends `owner=<one of the list>`; one column a call. It is per route, so the actions differ: a message is read by who sent or received it and changed only by who sent it. Mandatory, with at least one column, for every table but `users` under `GET /my/object-read/{table}`, `GET /my/object-group/{table}`, `GET /my/object-export/{table}`, `PUT /my/object-update/{table}` and `DELETE /my/object-delete/{table}`; refused anywhere else. Ownership is nowhere in `constant.rs`: a project adds a column to its table and names it here.
 - Not in the file, because no caller ever sends them (`constant.rs`): `SYSTEM_COLUMN` (`id`, `created_at`, `created_by_id`, `updated_at`, `updated_by_id`, on every table) and `USERS_SYSTEM_COLUMN` (`password_changed_at`, `last_active_at`). An update route never takes them. A read route answers them unless the file blocks them.
@@ -163,8 +163,8 @@ Every route is listed there once with what it takes (`.add(Method::GET, "/page/{
 | `POST /token-refresh` | A new token pair for the refresh token. |
 | `GET /page/{name}` | A page packed inside the program: `pgweb`, `api`, `monitor`. |
 | `POST /pgweb` | One PgWeb action, named in the body (see PgWeb). |
-| `GET /public/user-read` | Users as anyone may see them (`id`, `name`), never a deactivated one. Off as shipped. |
-| `GET /private/user-read` | The same for any logged-in user. Off as shipped. |
+| `GET /public/user-read` | Users as anyone may see them, never a deactivated one. Off as shipped, and its entry names no table: a project that wants it writes the columns (`{"users": {"allowed_column": [...]}}`) and switches it on. |
+| `GET /private/user-read` | Users as any logged-in user may see them: the columns its entry allows (`id`, `username`, `name` as shipped), never a deactivated one. |
 | `GET /public/object-read/{table}` | The rows of a table `access.json` writes under it, for anyone. |
 | `GET /private/object-read/{table}` | The same for any logged-in user. |
 | `GET /public/object-group/{table}` | A table's rows counted by the values of columns, for anyone. |
@@ -208,7 +208,7 @@ Every route is listed there once with what it takes (`.add(Method::GET, "/page/{
 | `PUT /admin/object-update/{table}` | Any row, changed. |
 | `DELETE /admin/object-delete/{table}` | Any rows, removed. |
 
-Every answer has one shape (`src/response.rs`): `{"status": 1, "message": ...}` when it worked, `{"status": 0, "message": ...}` when it did not, with the HTTP code saying why. An unknown path is 404 `route not found`; a route whose entry has `is_active` false is 404 too, and says so (`route is switched off: its is_active is false in api.json`), so whoever set it up does not look for a wrong path; a wrong method is 405 `method not allowed`. A route returns `Answer`: `Ok(ok(...))` or `Err(Failure(code, message))`.
+Every answer has one shape (`src/response.rs`): `{"status": 1, "message": ...}` when it worked, `{"status": 0, "message": ...}` when it did not, with the HTTP code saying why. An unknown path is 404 `route not found`; a route whose entry has `is_active` false is 404 too, and says so (`route is switched off`), so whoever set it up does not look for a wrong path; a wrong method is 405 `method not allowed`. A route returns `Answer`: `Ok(ok(...))` or `Err(Failure(code, message))`.
 
 ## Read (`src/read.rs`)
 One engine for every route that reads rows of a table. A route says which table and which of its columns may be read (`read::Table`, made at startup); the caller says the rest in the query string. It knows no table: `/admin/user-read` reads the tables written under it in `access.json`, each without its `blocked_column`.

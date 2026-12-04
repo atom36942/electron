@@ -7,7 +7,7 @@ use tokio_postgres::types::{ToSql, Type};
 use tokio_postgres::{Error, Row, Statement};
 use tokio_postgres_rustls::MakeRustlsConnect;
 
-use crate::constant::{POSTGRES_KEEPALIVE_IDLE_SEC, POSTGRES_KEEPALIVE_INTERVAL_SEC, POSTGRES_KEEPALIVE_RETRIES, POSTGRES_POOL_WARM, POSTGRES_UNANSWERED_TIMEOUT_SEC, POSTGRES_CONNECT_TIMEOUT_SEC, POSTGRES_POOL_WAIT_TIMEOUT_SEC, POSTGRES_READ_ONLY_OPTION, POSTGRES_IDLE_TRANSACTION_TIMEOUT_SEC, POSTGRES_LOCK_TIMEOUT_SEC, POSTGRES_STATEMENT_KEPT_MAX, POSTGRES_STATEMENT_TIMEOUT_SEC};
+use crate::constant::{POSTGRES_SHARED_DEPTH, POSTGRES_SHARED_MAX, POSTGRES_KEEPALIVE_IDLE_SEC, POSTGRES_KEEPALIVE_INTERVAL_SEC, POSTGRES_KEEPALIVE_RETRIES, POSTGRES_POOL_WARM, POSTGRES_UNANSWERED_TIMEOUT_SEC, POSTGRES_CONNECT_TIMEOUT_SEC, POSTGRES_POOL_WAIT_TIMEOUT_SEC, POSTGRES_READ_ONLY_OPTION, POSTGRES_IDLE_TRANSACTION_TIMEOUT_SEC, POSTGRES_LOCK_TIMEOUT_SEC, POSTGRES_STATEMENT_KEPT_MAX, POSTGRES_STATEMENT_TIMEOUT_SEC};
 
 // How a connection is encrypted. The URL decides whether it is: `sslmode=require` (it must be),
 // `sslmode=disable` (never), or nothing written (when the server offers it). An encrypted
@@ -101,4 +101,114 @@ pub async fn rows(client: &Object, sql: &str, values: &[(&(dyn ToSql + Sync), Ty
     let statement = kept(client, sql, &types).await?;
     let values: Vec<&(dyn ToSql + Sync)> = values.iter().map(|(value, _)| *value).collect();
     client.query(&statement, &values).await
+}
+
+// Connections that many requests use at once. A statement that stands alone (a read, one write)
+// needs no connection of its own: it is sent on one that others are using too, and Postgres
+// answers each in turn (pipelining). So a request never waits for a free connection, and a
+// database far away is not asked one statement per connection per trip: POSTGRES_SHARED_MAX
+// connections carry what the whole pool carried, many times over.
+//
+// What needs a connection alone (a transaction, a copy, a read that may run long) takes one from
+// the pool as before (`Pool::get`); the shared ones are taken from that same pool, and kept.
+// A statement that runs long holds up the ones sent after it on its connection, never the others:
+// each request goes to the connection with the fewest statements in flight.
+pub struct Shared {
+    pool: Pool,
+    slots: Vec<Slot>,
+    // how many statements may be in flight on all of them together; the next ones wait their turn
+    turns: tokio::sync::Semaphore,
+}
+
+#[derive(Default)]
+struct Slot {
+    client: std::sync::RwLock<Option<std::sync::Arc<Object>>>,
+    flying: std::sync::atomic::AtomicUsize,
+    is_opening: std::sync::atomic::AtomicBool,
+}
+
+// One use of a shared connection: counted while held.
+pub struct Lent<'a> {
+    client: std::sync::Arc<Object>,
+    slot: &'a Slot,
+    _turn: tokio::sync::SemaphorePermit<'a>,
+}
+
+impl std::ops::Deref for Lent<'_> {
+    type Target = Object;
+
+    fn deref(&self) -> &Object {
+        &self.client
+    }
+}
+
+impl Drop for Lent<'_> {
+    fn drop(&mut self) {
+        self.slot.flying.fetch_sub(1, std::sync::atomic::Ordering::Relaxed);
+    }
+}
+
+impl Shared {
+    pub fn new(pool: Pool) -> std::sync::Arc<Shared> {
+        let slots = (0..POSTGRES_SHARED_MAX).map(|_| Slot::default()).collect();
+        std::sync::Arc::new(Shared { pool, slots, turns: tokio::sync::Semaphore::new(POSTGRES_SHARED_MAX * POSTGRES_SHARED_DEPTH) })
+    }
+
+    // The open connection with the fewest statements in flight. While every open one is in use
+    // and more may be opened, one more is, behind the request: it does not wait for it.
+    pub async fn get(self: &std::sync::Arc<Shared>) -> Result<Lent<'_>, String> {
+        use std::sync::atomic::Ordering::{Acquire, Relaxed, Release};
+        let turn = tokio::time::timeout(Duration::from_secs(POSTGRES_POOL_WAIT_TIMEOUT_SEC), self.turns.acquire()).await.map_err(|_| "every shared connection is full".to_string())?.map_err(|error| error.to_string())?;
+        loop {
+            let (mut best, mut closed) = (None, None);
+            for (position, slot) in self.slots.iter().enumerate() {
+                let held = slot.client.read().unwrap_or_else(std::sync::PoisonError::into_inner).clone();
+                match held.filter(|client| !client.is_closed()) {
+                    Some(client) => {
+                        let flying = slot.flying.load(Relaxed);
+                        if best.as_ref().is_none_or(|(_, fewest, _)| flying < *fewest) {
+                            best = Some((slot, flying, client));
+                        }
+                    }
+                    None if closed.is_none() => closed = Some(position),
+                    None => {}
+                }
+            }
+            match (best, closed) {
+                (Some((slot, flying, client)), closed) => {
+                    if let (true, Some(position)) = (flying > 0, closed) {
+                        if self.slots[position].is_opening.compare_exchange(false, true, Acquire, Relaxed).is_ok() {
+                            let shared = self.clone();
+                            tokio::spawn(async move {
+                                let _ = shared.open(position).await;
+                                shared.slots[position].is_opening.store(false, Release);
+                            });
+                        }
+                    }
+                    slot.flying.fetch_add(1, Relaxed);
+                    return Ok(Lent { client, slot, _turn: turn });
+                }
+                // none is open (the first request, or the database went away): this request opens one
+                (None, Some(position)) => {
+                    let slot = &self.slots[position];
+                    if slot.is_opening.compare_exchange(false, true, Acquire, Relaxed).is_ok() {
+                        let opened = self.open(position).await;
+                        slot.is_opening.store(false, Release);
+                        let client = opened?;
+                        slot.flying.fetch_add(1, Relaxed);
+                        return Ok(Lent { client, slot, _turn: turn });
+                    }
+                    // another request is opening it
+                    tokio::time::sleep(Duration::from_millis(2)).await;
+                }
+                (None, None) => return Err("no shared connection can be opened".to_string()),
+            }
+        }
+    }
+
+    async fn open(&self, position: usize) -> Result<std::sync::Arc<Object>, String> {
+        let client = std::sync::Arc::new(self.pool.get().await.map_err(|error| error.to_string())?);
+        *self.slots[position].client.write().unwrap_or_else(std::sync::PoisonError::into_inner) = Some(client.clone());
+        Ok(client)
+    }
 }

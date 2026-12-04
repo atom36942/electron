@@ -1,10 +1,10 @@
 {
-  "GET /public/user-read":                    {"users": {"blocked_column": ["created_at", "created_by_id", "updated_at", "updated_by_id", "deactivated_at", "deactivated_by_id", "deactivated_reason", "username", "password", "password_changed_at", "role", "permissions", "last_active_at", "email", "mobile", "parent_id"]}},
+  "GET /public/user-read":                    {},
   "GET /public/object-read/{table}":          {"test": {"blocked_column": []}},
   "GET /public/object-group/{table}":         {"test": {"blocked_column": []}},
   "GET /public/object-export/{table}":        {"test": {"blocked_column": []}},
   "POST /public/object-create/{table}":       {"test": {"blocked_column": []}},
-  "GET /private/user-read":                   {"users": {"blocked_column": ["created_at", "created_by_id", "updated_at", "updated_by_id", "deactivated_at", "deactivated_by_id", "deactivated_reason", "username", "password", "password_changed_at", "role", "permissions", "last_active_at", "email", "mobile", "parent_id"]}},
+  "GET /private/user-read":                   {"users": {"allowed_column": ["id", "username", "name"]}},
   "GET /private/object-read/{table}":         {"test": {"blocked_column": []}},
   "GET /private/object-group/{table}":        {"test": {"blocked_column": []}},
   "GET /private/object-export/{table}":       {"test": {"blocked_column": []}},

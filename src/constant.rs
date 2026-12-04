@@ -39,6 +39,10 @@ pub const ROOT_USER_PASSWORD_LENGTH_MIN: usize = 8;
 pub const POSTGRES_POOL_SIZE_MAX: usize = 20;
 // how many prepared statements one connection keeps (`postgres::kept`)
 pub const POSTGRES_STATEMENT_KEPT_MAX: usize = 256;
+// how many of the pool's connections are shared by the statements that stand alone, and how many
+// statements may be in flight on each (`postgres::Shared`)
+pub const POSTGRES_SHARED_MAX: usize = 12;
+pub const POSTGRES_SHARED_DEPTH: usize = 32;
 // how many connections are open before the first request: opening one to a database far away
 // takes a dozen trips (encryption, sign-in), which the first callers after a start would wait for
 pub const POSTGRES_POOL_WARM: usize = 5;
