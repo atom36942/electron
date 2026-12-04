@@ -32,7 +32,7 @@ fn routes() -> Routes {
         .add(Method::GET, "/page/{name}", page, PAGE)
         // pgweb
         .add(Method::POST, "/pgweb", pgweb_action, PGWEB)
-        // public and private: the users as others may see them (off in api.json until a project needs them)
+        // public and private: the users as others may see them (the public one off in api.json until a project needs it)
         .add(Method::GET, "/public/user-read", public_user_read, READ)
         .add(Method::GET, "/private/user-read", private_user_read, READ)
         // the rows of a table written under the route in access.json; never `users`, which has its own routes

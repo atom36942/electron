@@ -2080,11 +2080,15 @@ fn the_log_is_read_by_its_user_and_by_the_monitor() {
 #[test]
 fn an_admin_runs_sql_that_only_reads() {
     const PORT: u16 = 8077;
-    const OFF: [&str; 4] = ["POST /admin/query-read", "POST /admin/query-export", "GET /public/object-export/{table}", "GET /private/object-export/{table}"];
+    // the query routes reach every table, the password hashes too: they ship switched off. The
+    // two exports reach only the table `test`, and ship on
     let mut api: Value = serde_json::from_str(&api_unlogged()).unwrap();
-    for key in OFF {
+    for key in ["POST /admin/query-read", "POST /admin/query-export"] {
         assert_eq!(api[key]["is_active"], json!(false), "{key} ships switched off");
         api[key]["is_active"] = json!(true);
+    }
+    for key in ["GET /public/object-export/{table}", "GET /private/object-export/{table}"] {
+        assert_eq!(api[key]["is_active"], json!(true), "{key} ships switched on");
     }
     let deployment = Deployment::new("query");
     deployment.schema(include_str!("../schema.json"));
@@ -2302,7 +2306,12 @@ fn rows_are_written_later_where_the_access_file_buffers_the_table() {
     let deployment = Deployment::new("buffer");
     deployment.schema(include_str!("../schema.json"));
     let mut access: Value = serde_json::from_str(include_str!("../access.json")).unwrap();
+    // as shipped the table `test` may be written later through every create route
+    for route in ["POST /public/object-create/{table}", "POST /my/object-create/{table}", "POST /admin/object-create/{table}"] {
+        assert_eq!(access[route]["test"]["buffer_rows"], json!(100), "{route}");
+    }
     access["POST /my/object-create/{table}"] = json!({"test": {"blocked_column": [], "buffer_rows": 3}});
+    access["POST /public/object-create/{table}"] = json!({"test": {"blocked_column": []}});
     deployment.access(&access.to_string());
     let mut api: Value = serde_json::from_str(&api_unlogged()).unwrap();
     api["POST /my/object-create/{table}"]["rate_limit"] = Value::Null;
@@ -2320,8 +2329,7 @@ fn rows_are_written_later_where_the_access_file_buffers_the_table() {
         other.access(&wrong.to_string());
         assert!(other.stops(&postgres_url()).1.contains(problem), "{problem}");
     }
-    let mut server = deployment.command(&postgres_url()).env("PORT", PORT.to_string()).stdout(Stdio::null()).stderr(Stdio::null()).spawn().expect("the server binary starts");
-    wait_until_listening(PORT);
+    let mut server = deployment.serve(PORT);
     let mark = format!("electron_test_buffer_{}", std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos());
     let (code, pair) = call(PORT, "POST", "/signup", None, json!({"username": mark, "password": "password-1", "role": 2}));
     assert_eq!(code, 200, "{pair}");
@@ -2355,8 +2363,8 @@ fn rows_are_written_later_where_the_access_file_buffers_the_table() {
     // asked to stop with rows waiting (several in one body), the server writes them before it does
     assert_eq!(call(PORT, "POST", "/my/object-create/test?mode=buffer", Some(&token), json!({"obj_list": [{"title": mark}, {"title": mark}]})).1["message"], json!("buffered"));
     let before = written();
-    assert!(Command::new("kill").args(["-TERM", &server.id().to_string()]).status().unwrap().success());
-    assert!(server.wait().unwrap().success());
+    assert!(Command::new("kill").args(["-TERM", &server.0.id().to_string()]).status().unwrap().success());
+    assert!(server.0.wait().unwrap().success());
     assert_eq!((before <= 5, written()), (true, 5));
 
     sql(&format!("DELETE FROM test WHERE title = '{mark}'"));
