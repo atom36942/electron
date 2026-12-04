@@ -23,8 +23,9 @@ pub fn tls() -> MakeRustlsConnect {
 }
 
 // In read-only mode every connection is opened read-only, so Postgres itself refuses any write.
-// `is_timed`: Postgres stops what runs or waits too long on these connections (the server's own
-// pool; PgWeb, a person's tool, times its work itself).
+// `is_timed`: the server's own pool. Postgres stops what runs or waits too long on these
+// connections, and writes every time in UTC, as `encode` does: an answer never depends on the
+// database's time zone. (PgWeb, a person's tool, times its work itself.)
 pub fn pool_create(postgres_url: &str, is_read_only: bool, size_max: usize, is_timed: bool) -> Result<Pool, String> {
     let mut config: tokio_postgres::Config = postgres_url.parse().map_err(|error| format!("not a valid Postgres URL: {error}"))?;
     config.connect_timeout(Duration::from_secs(POSTGRES_CONNECT_TIMEOUT_SEC));
@@ -33,6 +34,7 @@ pub fn pool_create(postgres_url: &str, is_read_only: bool, size_max: usize, is_t
         added.push(POSTGRES_READ_ONLY_OPTION.to_string());
     }
     if is_timed {
+        added.push("-c timezone=UTC".to_string());
         added.push(format!("-c statement_timeout={}", POSTGRES_STATEMENT_TIMEOUT_SEC * 1000));
         added.push(format!("-c lock_timeout={}", POSTGRES_LOCK_TIMEOUT_SEC * 1000));
         added.push(format!("-c idle_in_transaction_session_timeout={}", POSTGRES_IDLE_TRANSACTION_TIMEOUT_SEC * 1000));

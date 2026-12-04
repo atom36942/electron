@@ -15,6 +15,7 @@ use deadpool_postgres::Pool;
 use serde_json::Value;
 use tokio_postgres::types::{ToSql, Type};
 
+use crate::encode::{Style, Writer};
 use crate::constant::{EXPORT_ROW_MAX, GROUP_COLUMN_MAX, GROUP_TIMEOUT_SEC, READ_FILTER_MAX, READ_LIMIT_DEFAULT, READ_LIMIT_MAX, READ_LIST_MAX, READ_RELATION_MAX, READ_RELATION_ROWS_DEFAULT, READ_RELATION_ROWS_MAX};
 use crate::response::Failure;
 
@@ -374,8 +375,9 @@ fn plan(table: &Table, tables: &Tables, request: &Request) -> Result<Plan, Strin
     let order: Vec<String> = keys.iter().map(|(column, is_descending, _)| format!("t.\"{column}\"{}", if *is_descending { " DESC" } else { "" })).collect();
     let key_texts: String = keys.iter().map(|(column, _, _)| format!(", t.\"{column}\"::text")).collect();
     let filter = if conditions.is_empty() { String::new() } else { format!(" WHERE {}", conditions.join(" AND ")) };
-    let sql = format!("SELECT (SELECT row_to_json(r) FROM (SELECT {}) r)::text{key_texts} FROM \"{}\" t{filter} ORDER BY {} LIMIT {place}", selected.join(", "), table.name, order.join(", "));
     let flat = format!("SELECT {} FROM \"{}\" t{filter} ORDER BY {} LIMIT {place}", selected.join(", "), table.name, order.join(", "));
+    // the columns as they are, then each key as text for `after`: the rows become JSON here (`encode`), not in Postgres
+    let sql = format!("SELECT {}{key_texts} FROM \"{}\" t{filter} ORDER BY {} LIMIT {place}", selected.join(", "), table.name, order.join(", "));
     Ok(Plan { sql, flat, values: build.values, limit, keys: keys.len() })
 }
 
@@ -579,18 +581,27 @@ pub async fn rows(pool: &Pool, tables: &Tables, table: &Table, request: &Request
     })?;
 
     let page = &found[..found.len().min(plan.limit)];
-    let mut answer = Vec::with_capacity(page.iter().map(|row| row.get::<_, &str>(0).len() + 1).sum::<usize>() + 64);
+    let mut answer = Vec::with_capacity(page.len() * 256 + 64);
     answer.extend_from_slice(b"{\"rows\":[");
-    for (position, row) in page.iter().enumerate() {
-        if position > 0 {
-            answer.push(b',');
+    if let Some(first) = page.first() {
+        // what the read selected, without the keys that follow it
+        let columns = &first.columns()[..first.len() - plan.keys];
+        let keys = Writer::keys(&columns.iter().map(|column| column.name().to_string()).collect::<Vec<_>>());
+        let writer = Writer::new(columns, Style::Api).ok_or_else(|| {
+            eprintln!("electron: read: a column of '{}' has a type that cannot be written", table.name);
+            Failure::new(StatusCode::INTERNAL_SERVER_ERROR, "something went wrong")
+        })?;
+        for (position, row) in page.iter().enumerate() {
+            if position > 0 {
+                answer.push(b',');
+            }
+            writer.row_keyed(&mut answer, row, &keys);
         }
-        answer.extend_from_slice(row.get::<_, &str>(0).as_bytes());
     }
     answer.extend_from_slice(b"],\"after\":");
     match page.last().filter(|_| found.len() > plan.limit) {
         Some(last) => {
-            let key: Vec<Option<String>> = (1..=plan.keys).map(|position| last.get(position)).collect();
+            let key: Vec<Option<String>> = (last.len() - plan.keys..last.len()).map(|position| last.get(position)).collect();
             let after = URL_SAFE_NO_PAD.encode(serde_json::to_vec(&key).expect("texts are written as JSON"));
             answer.extend_from_slice(format!("\"{after}\"").as_bytes());
         }
@@ -636,7 +647,7 @@ mod tests {
     fn a_read_of_owned_rows_takes_the_owners_only() {
         let owned = Request { owner: Some(("created_by_id".to_string(), 7)), relation: Some(r#"[{"table": "note", "from": "id", "to": "item_id", "take": "count"}]"#.to_string()), column: Some("id".to_string()), ..Request::default() };
         let plan = plan(&table(), &tables(), &owned).unwrap();
-        assert_eq!(plan.sql, r#"SELECT (SELECT row_to_json(r) FROM (SELECT t."id", (SELECT count(*) FROM "note" o WHERE o."item_id" = t."id" AND o."created_by_id" = ($1::text)::bigint) AS "note_count") r)::text, t."id"::text FROM "item" t WHERE t."created_by_id" = ($1::text)::bigint ORDER BY t."id" DESC LIMIT ($2::text)::bigint"#);
+        assert_eq!(plan.sql, r#"SELECT t."id", (SELECT count(*) FROM "note" o WHERE o."item_id" = t."id" AND o."created_by_id" = ($1::text)::bigint) AS "note_count", t."id"::text FROM "item" t WHERE t."created_by_id" = ($1::text)::bigint ORDER BY t."id" DESC LIMIT ($2::text)::bigint"#);
         assert_eq!(plan.values, ["7", "101"]);
         let other = Request { owner: Some(("user_id".to_string(), 7)), ..Request::default() };
         assert_eq!(super::plan(&table(), &tables(), &other).unwrap_err(), "table 'item' has no owner column 'user_id'");
@@ -687,7 +698,7 @@ mod tests {
     #[test]
     fn a_plain_read_takes_every_column_newest_first() {
         let plan = plan(&table(), &tables(), &Request::default()).unwrap();
-        assert_eq!(plan.sql, r#"SELECT (SELECT row_to_json(r) FROM (SELECT t."id", t."name", t."role", t."created_at", t."tags", t."data") r)::text, t."id"::text FROM "item" t ORDER BY t."id" DESC LIMIT ($1::text)::bigint"#);
+        assert_eq!(plan.sql, r#"SELECT t."id", t."name", t."role", t."created_at", t."tags", t."data", t."id"::text FROM "item" t ORDER BY t."id" DESC LIMIT ($1::text)::bigint"#);
         assert_eq!((plan.values, plan.limit, plan.keys), (vec![(READ_LIMIT_DEFAULT + 1).to_string()], READ_LIMIT_DEFAULT, 1));
     }
 
@@ -709,7 +720,7 @@ mod tests {
         assert_eq!(
             plan.sql,
             concat!(
-                r#"SELECT (SELECT row_to_json(r) FROM (SELECT t."id", t."name") r)::text, t."role"::text, t."created_at"::text, t."id"::text FROM "item" t WHERE "#,
+                r#"SELECT t."id", t."name", t."role"::text, t."created_at"::text, t."id"::text FROM "item" t WHERE "#,
                 r#"t."role" = ($1::text)::smallint AND t."name" ILIKE ($2::text)::text AND t."id" = ANY(ARRAY(SELECT jsonb_array_elements_text(($3::text)::jsonb))::bigint[]) AND "#,
                 r#"t."created_at" BETWEEN ($4::text)::timestamptz AND ($5::text)::timestamptz AND t."name" IS NOT NULL AND t."tags" @> ARRAY(SELECT jsonb_array_elements_text(($6::text)::jsonb))::text[] AND "#,
                 r#"t."data" @> ($7::text)::jsonb AND (t."role" <> ($8::text)::smallint OR (t."id" > ($9::text)::bigint AND t."tags" && ARRAY(SELECT jsonb_array_elements_text(($10::text)::jsonb))::text[])) "#,
@@ -773,12 +784,12 @@ mod tests {
         assert_eq!(
             sql,
             concat!(
-                r#"SELECT (SELECT row_to_json(r) FROM (SELECT t."id", "#,
+                r#"SELECT t."id", "#,
                 r#"(SELECT row_to_json(x) FROM (SELECT o."id", o."name" FROM "item" o WHERE o."role" = t."role" LIMIT 1) x) AS "item", "#,
                 r#"(SELECT coalesce(json_agg(x), '[]'::json) FROM (SELECT o."id", o."item_id", o."text", o."score", o."data" FROM "note" o WHERE o."item_id" = t."id" ORDER BY o."item_id" DESC, o."id" DESC LIMIT 3) x) AS "note", "#,
                 r#"(SELECT count(*) FROM "note" o WHERE o."item_id" = t."id") AS "note_count", "#,
                 r#"(SELECT sum(o."score") FROM "note" o WHERE o."item_id" = t."id") AS "note_sum", "#,
-                r#"(SELECT max(o."text") FROM "note" o WHERE o."item_id" = t."id") AS "note_max") r)::text, t."id"::text FROM "item" t ORDER BY t."id" DESC LIMIT ($1::text)::bigint"#
+                r#"(SELECT max(o."text") FROM "note" o WHERE o."item_id" = t."id") AS "note_max", t."id"::text FROM "item" t ORDER BY t."id" DESC LIMIT ($1::text)::bigint"#
             )
         );
         let refused = |relation: &str| with(relation).expect_err("the relation is refused");

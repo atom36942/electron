@@ -2191,3 +2191,67 @@ fn the_schema_plan_shows_what_a_start_would_change() {
     let (code, _, error) = run("plan");
     assert!(code == Some(1) && error.contains("'plan' is not a command"), "{error}");
 }
+
+// A read's JSON is written by Electron from the bytes Postgres sends, not by Postgres. For every
+// datatype a column may have, with the values hardest to write, it is the JSON Postgres itself
+// writes for the row (`row_to_json`, in UTC): the same values, and for a number the same digits.
+#[test]
+fn a_row_is_written_as_postgres_would_write_it() {
+    const PORT: u16 = 8079;
+    const TABLE: &str = "electron_test_types";
+    let columns = [("t", "text"), ("s", "smallint"), ("i", "integer"), ("b", "bigint"), ("n", "numeric"), ("d", "double precision"), ("f", "boolean"), ("dt", "date"), ("ts", "timestamptz"), ("j", "jsonb"), ("u", "uuid"), ("ta", "text[]"), ("ia", "integer[]"), ("ba", "bigint[]")];
+    let deployment = Deployment::new("types");
+    let mut all = vec![column("id", "bigint", true, None)];
+    all.extend(columns.iter().map(|(name, datatype)| column(name, datatype, false, None)));
+    deployment.schema(&schema(false, json!({TABLE: table(all)})).to_string());
+    let mut access: Value = serde_json::from_str(ACCESS_EMPTY).unwrap();
+    access["GET /public/object-read/{table}"] = json!({TABLE: {"blocked_column": []}});
+    deployment.access(&access.to_string());
+    let mut api: Value = serde_json::from_str(&api_unlogged()).unwrap();
+    api["GET /public/object-read/{table}"]["rate_limit"] = Value::Null;
+    deployment.api(&api.to_string());
+    let _server = deployment.serve(PORT);
+
+    let rows = [
+        r#"'plain', 1, 1, 1, 1.50, 1.5, true, '2026-12-04', '2026-12-04 10:05:09.5+00', '{"a": [1, {"b": null}], "é": "x"}', 'a0eebc99-9c0b-4ef8-bb6d-6bb9bd380a11', '{a,b}', '{1,2}', '{1,2}'"#,
+        r#"E'quote " slash \\ line\nbreak\ttab \x01 control, é and 😀', -32768, -2147483648, -9223372036854775808, -0.000123, 1e20, false, '0001-01-01', '1999-12-31 23:59:59.999999+00', '[]', '00000000-0000-0000-0000-000000000000', '{}', '{}', '{}'"#,
+        "NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL",
+        r#"'', 32767, 2147483647, 9223372036854775807, 12345678901234567890.123456789000, 'NaN', NULL, 'infinity', 'infinity', '"just text"', NULL, '{NULL,"x y","q\"uote",""}', '{NULL,-5}', '{9223372036854775807,NULL}'"#,
+        r#"'n', 0, 0, 0, 1000000, '-Infinity', NULL, '-infinity', '-infinity', 'null', NULL, '{{a,b},{c,d}}', '{{1,2},{3,4}}', NULL"#,
+        r#"'n', NULL, NULL, NULL, 0.0001, 0.1, NULL, '1900-02-28', '1900-01-01 00:00:00+00', '12.50', NULL, NULL, NULL, NULL"#,
+        r#"'n', NULL, NULL, NULL, -99999999.9999, -0.0, NULL, '2024-02-29', '2026-12-04 10:05:09.00012+05:30', 'true', NULL, NULL, NULL, NULL"#,
+        r#"'n', NULL, NULL, NULL, 0.0000000001, 123456.789, NULL, '9999-12-31', '2026-12-04 23:59:59+00', '{"deep": {"er": [[], {}]}}', NULL, NULL, NULL, NULL"#,
+        r#"'n', NULL, NULL, NULL, 123456789012345678901234567890, 5e-324, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL"#,
+        r#"'n', NULL, NULL, NULL, 'NaN', 1.7976931348623157e308, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL"#,
+        r#"'n', NULL, NULL, NULL, 0, 0, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL"#,
+        r#"'n', NULL, NULL, NULL, 100, 100, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL"#,
+        r#"'n', NULL, NULL, NULL, 0.50, 3, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL"#,
+        r#"'n', NULL, NULL, NULL, 10000.0001, 1e-7, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL"#,
+    ];
+    let names: Vec<&str> = columns.iter().map(|(name, _)| *name).collect();
+    // a run that failed before its end leaves its rows
+    sql(&format!("DELETE FROM {TABLE}"));
+    for (position, row) in rows.iter().enumerate() {
+        sql(&format!("INSERT INTO {TABLE} (id, {}) VALUES ({}, {row})", names.join(", "), position + 1));
+    }
+    let by_postgres = sql(&format!("SET TimeZone = 'UTC'; SELECT row_to_json(x)::text FROM (SELECT id, {} FROM {TABLE} ORDER BY id) x", names.join(", ")));
+    let numbers = sql(&format!("SELECT coalesce(n::text, 'null') FROM {TABLE} ORDER BY id"));
+    let (code, text) = send(PORT, "GET", &with_query(&format!("/public/object-read/{TABLE}"), &[("order", "id")]), &[], "");
+    assert_eq!(code, 200, "{text}");
+    let answer: Value = serde_json::from_str(&text).unwrap();
+    let by_electron = answer["message"]["rows"].as_array().unwrap();
+    assert_eq!(by_electron.len(), rows.len());
+    for (position, (ours, theirs)) in by_electron.iter().zip(&by_postgres).enumerate() {
+        let theirs: Value = serde_json::from_str(theirs).unwrap();
+        assert_eq!(ours, &theirs, "row {}", position + 1);
+        // the keys in the order asked, as Postgres writes them
+        assert_eq!(ours.as_object().unwrap().keys().collect::<Vec<_>>(), theirs.as_object().unwrap().keys().collect::<Vec<_>>());
+    }
+    // a number keeps every digit: as text in the answer it is what Postgres shows, not a rounded one
+    for (position, number) in numbers.iter().enumerate() {
+        let written = if number == "NaN" { "\"n\":\"NaN\"".to_string() } else { format!("\"n\":{number}") };
+        assert!(text.contains(&format!("{{\"id\":{},\"t\":", position + 1)) && text.contains(&written), "row {}: {written} is not in {text}", position + 1);
+    }
+
+    sql(&format!("DROP TABLE {TABLE}"));
+}

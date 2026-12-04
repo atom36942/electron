@@ -15,7 +15,7 @@ use tokio_postgres::{Row, SimpleQueryMessage};
 
 use deadpool_postgres::GenericClient;
 
-use super::encode::{self, Raw, Writer};
+use crate::encode::{self, Raw, Style, Writer};
 use super::{flag, flag_or, ident, lock, pool_error, query_error, readable_once, text, timed, Connection};
 use crate::constant::{PGWEB_CHUNK_BYTES, PGWEB_STREAM_QUEUE_CHUNKS, PGWEB_INSERT_ROWS, PGWEB_QUERY_TIMEOUT_SEC, PGWEB_RESULT_BYTES_MAX, PGWEB_RESULT_ROWS_MAX, PGWEB_STREAM_TIMEOUT_SEC};
 
@@ -191,7 +191,7 @@ pub async fn query(connection: &Connection, body: &Value) -> Result<Vec<u8>, Str
             let read = async {
                 let rows = client.query_typed(&limited, &[]).await?;
                 let names: Option<Vec<String>> = rows.first().map(|row| row.columns().iter().map(|column| column.name().to_string()).collect());
-                match rows.first().and_then(|row| Writer::new(row.columns())).zip(names) {
+                match rows.first().and_then(|row| Writer::new(row.columns(), Style::Page)).zip(names) {
                     Some((writer, names)) => Ok::<_, tokio_postgres::Error>(result(&writer, &names, &rows)),
                     None => {
                         let cast = readable_once(&client, &limited).await?;

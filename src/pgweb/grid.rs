@@ -9,7 +9,7 @@ use tokio_postgres::types::{ToSql, Type};
 use deadpool_postgres::GenericClient;
 use tokio_postgres::Row;
 
-use super::encode::{self, Raw};
+use crate::encode::{self, Raw};
 use super::{flag, flag_or, ident, is_latest_first, lock, pool_error, query_error, query_kept, readable, regclass, text, timed, value_text, Connection, Readable, Table};
 use crate::constant::{PGWEB_CUT_BYTES, PGWEB_CUT_PREVIEW_CHARS, PGWEB_FILTER_MAX, PGWEB_FILTER_OPERATOR, PGWEB_PAGE_ROWS, PGWEB_PAGE_ROWS_MAX, PGWEB_QUERY_TIMEOUT_SEC};
 

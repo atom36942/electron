@@ -7,7 +7,6 @@
 // writes the rows.
 
 mod console;
-mod encode;
 mod grid;
 mod health;
 
@@ -26,7 +25,7 @@ use tokio_postgres::{CancelToken, Row, Statement};
 use crate::constant::{PGWEB_HOST, PGWEB_POOL_SIZE_MAX, PGWEB_PROXY_HEADER, PGWEB_SCHEMA};
 use crate::postgres;
 use crate::response::{ok_raw, Answer, Failure};
-use encode::Writer;
+use crate::encode::{self, Style, Writer};
 
 pub const PAGE_NAME: &str = "pgweb";
 pub const PAGE: &str = include_str!("pgweb/pgweb.html");
@@ -323,7 +322,7 @@ async fn readable_once<C: GenericClient>(client: &C, sql: &str) -> Result<Readab
 async fn readable_with<C: GenericClient>(client: &C, sql: &str, is_kept: bool) -> Result<Readable, tokio_postgres::Error> {
     let statement = if is_kept { client.prepare_cached(sql).await? } else { client.prepare(sql).await? };
     let names: Vec<String> = statement.columns().iter().map(|column| column.name().to_string()).collect();
-    if let Some(writer) = Writer::new(statement.columns()) {
+    if let Some(writer) = Writer::new(statement.columns(), Style::Page) {
         return Ok(Readable { statement, writer, names });
     }
     // by position: a result may repeat a name
@@ -331,7 +330,7 @@ async fn readable_with<C: GenericClient>(client: &C, sql: &str, is_kept: bool) -
     let selected: Vec<String> = statement.columns().iter().zip(&aliases).map(|(column, alias)| if encode::is_known(column.type_()) { alias.clone() } else { format!("{alias}::text") }).collect();
     let cast = format!("WITH pgweb_cast({}) AS ({}\n) SELECT {} FROM pgweb_cast", aliases.join(", "), sql.trim().trim_end_matches(';'), selected.join(", "));
     let statement = if is_kept { client.prepare_cached(&cast).await? } else { client.prepare(&cast).await? };
-    let writer = Writer::new(statement.columns()).expect("every column is now a known type or text");
+    let writer = Writer::new(statement.columns(), Style::Page).expect("every column is now a known type or text");
     Ok(Readable { statement, writer, names })
 }
 

@@ -1,7 +1,10 @@
 // Writes Postgres values straight from the bytes the server sent into JSON bytes: no value is
-// built in between, so a page of rows costs one pass over the data. A value is written the way
-// the page expects it: whole numbers as numbers (as text beyond what a browser keeps exactly),
-// numeric as text, dates in ISO form, json as its text.
+// built in between, so a page of rows costs one pass over the data, and Postgres does not spend
+// its time making JSON. Two styles:
+// - `Style::Api`, what a route answers: the JSON Postgres itself would write for the row
+//   (`row_to_json`): every number a number, json and jsonb as they are, a time in UTC.
+// - `Style::Page`, what PgWeb's page shows: whole numbers as text beyond what a browser keeps
+//   exactly, numeric as text, json as its text.
 
 use std::io::Write;
 
@@ -34,6 +37,12 @@ impl<'a> FromSql<'a> for Raw<'a> {
     }
 }
 
+#[derive(Clone, Copy, PartialEq)]
+pub enum Style {
+    Api,
+    Page,
+}
+
 #[derive(Clone, Copy)]
 enum Shape {
     Bool,
@@ -46,6 +55,7 @@ enum Shape {
     Numeric,
     Text,
     Char,
+    Json,
     Jsonb,
     Uuid,
     Bytea,
@@ -77,7 +87,8 @@ fn shape(type_: &Type) -> Option<Shape> {
         Type::FLOAT4 => Shape::Float4,
         Type::FLOAT8 => Shape::Float8,
         Type::NUMERIC => Shape::Numeric,
-        Type::TEXT | Type::VARCHAR | Type::BPCHAR | Type::NAME | Type::UNKNOWN | Type::JSON | Type::XML => Shape::Text,
+        Type::TEXT | Type::VARCHAR | Type::BPCHAR | Type::NAME | Type::UNKNOWN | Type::XML => Shape::Text,
+        Type::JSON => Shape::Json,
         Type::CHAR => Shape::Char,
         Type::JSONB => Shape::Jsonb,
         Type::UUID => Shape::Uuid,
@@ -105,19 +116,20 @@ fn column(type_: &Type) -> Option<Column> {
 // The columns of one result, worked out once; then every row is written with no lookup.
 pub struct Writer {
     columns: Vec<Column>,
+    style: Style,
 }
 
 impl Writer {
     // None when a column has a type this file cannot write.
-    pub fn new(columns: &[tokio_postgres::Column]) -> Option<Writer> {
-        columns.iter().map(|one| column(one.type_())).collect::<Option<Vec<Column>>>().map(|columns| Writer { columns })
+    pub fn new(columns: &[tokio_postgres::Column], style: Style) -> Option<Writer> {
+        columns.iter().map(|one| column(one.type_())).collect::<Option<Vec<Column>>>().map(|columns| Writer { columns, style })
     }
 
     pub fn cell(&self, out: &mut Vec<u8>, row: &Row, index: usize) {
         match (row.get::<_, Raw>(index).0, self.columns[index]) {
             (None, _) => out.extend_from_slice(b"null"),
-            (Some(raw), Column::One(shape)) => one(out, shape, raw),
-            (Some(raw), Column::Array(shape)) => array(out, shape, raw),
+            (Some(raw), Column::One(shape)) => one(out, self.style, shape, raw),
+            (Some(raw), Column::Array(shape)) => array(out, self.style, shape, raw),
         }
     }
 
@@ -131,6 +143,32 @@ impl Writer {
             self.cell(out, row, index);
         }
         out.push(b']');
+    }
+
+    // Each name as an object's key (`"name":`), made once for every row of a result.
+    pub fn keys(names: &[String]) -> Vec<Vec<u8>> {
+        names
+            .iter()
+            .map(|name| {
+                let mut key = Vec::with_capacity(name.len() + 3);
+                string(&mut key, name.as_bytes());
+                key.push(b':');
+                key
+            })
+            .collect()
+    }
+
+    // The row as a JSON object, with the keys `keys` made.
+    pub fn row_keyed(&self, out: &mut Vec<u8>, row: &Row, keys: &[Vec<u8>]) {
+        out.push(b'{');
+        for (index, key) in keys.iter().enumerate() {
+            if index > 0 {
+                out.push(b',');
+            }
+            out.extend_from_slice(key);
+            self.cell(out, row, index);
+        }
+        out.push(b'}');
     }
 
     // The row as a JSON object, keyed by `names`.
@@ -148,19 +186,22 @@ impl Writer {
     }
 }
 
-fn one(out: &mut Vec<u8>, shape: Shape, raw: &[u8]) {
+fn one(out: &mut Vec<u8>, style: Style, shape: Shape, raw: &[u8]) {
     match shape {
         Shape::Bool => out.extend_from_slice(if raw[0] != 0 { b"true" } else { b"false" }),
-        Shape::Int2 => whole(out, i16::from_be_bytes(fixed(raw)) as i64),
-        Shape::Int4 => whole(out, i32::from_be_bytes(fixed(raw)) as i64),
-        Shape::Int8 => whole(out, i64::from_be_bytes(fixed(raw))),
-        Shape::Oid => whole(out, u32::from_be_bytes(fixed(raw)) as i64),
-        Shape::Float4 => float(out, f32::from_be_bytes(fixed(raw)) as f64, f32::from_be_bytes(fixed(raw)).to_string()),
-        Shape::Float8 => float(out, f64::from_be_bytes(fixed(raw)), f64::from_be_bytes(fixed(raw)).to_string()),
-        Shape::Numeric => numeric(out, raw),
+        Shape::Int2 => whole(out, style, i16::from_be_bytes(fixed(raw)) as i64),
+        Shape::Int4 => whole(out, style, i32::from_be_bytes(fixed(raw)) as i64),
+        Shape::Int8 => whole(out, style, i64::from_be_bytes(fixed(raw))),
+        Shape::Oid => whole(out, style, u32::from_be_bytes(fixed(raw)) as i64),
+        Shape::Float4 => float(out, style, f32::from_be_bytes(fixed(raw)) as f64, shortest(f32::from_be_bytes(fixed(raw)), f32::from_be_bytes(fixed(raw)) as f64)),
+        Shape::Float8 => float(out, style, f64::from_be_bytes(fixed(raw)), shortest(f64::from_be_bytes(fixed(raw)), f64::from_be_bytes(fixed(raw)))),
+        Shape::Numeric => numeric(out, style, raw),
         Shape::Text => string(out, raw),
         Shape::Char => string(out, &raw[..1]),
-        // jsonb arrives as a version byte and then its text
+        // jsonb arrives as a version byte and then its text; an answer holds it as it is, the page shows its text
+        Shape::Json if style == Style::Api => out.extend_from_slice(raw),
+        Shape::Jsonb if style == Style::Api => out.extend_from_slice(&raw[1..]),
+        Shape::Json => string(out, raw),
         Shape::Jsonb => string(out, &raw[1..]),
         Shape::Uuid => uuid(out, raw),
         Shape::Bytea => {
@@ -179,7 +220,7 @@ fn one(out: &mut Vec<u8>, shape: Shape, raw: &[u8]) {
         }
         Shape::Time => {
             out.push(b'"');
-            time(out, i64::from_be_bytes(fixed(raw)));
+            time(out, style, i64::from_be_bytes(fixed(raw)));
             out.push(b'"');
         }
         Shape::Timestamp | Shape::Timestamptz => {
@@ -190,7 +231,7 @@ fn one(out: &mut Vec<u8>, shape: Shape, raw: &[u8]) {
                 micros => {
                     date(out, micros.div_euclid(MICROS_PER_DAY) + DAYS_FROM_1970_TO_2000);
                     out.push(b'T');
-                    time(out, micros.rem_euclid(MICROS_PER_DAY));
+                    time(out, style, micros.rem_euclid(MICROS_PER_DAY));
                     if matches!(shape, Shape::Timestamptz) {
                         out.extend_from_slice(b"+00:00");
                     }
@@ -205,8 +246,8 @@ fn fixed<const N: usize>(raw: &[u8]) -> [u8; N] {
     raw[..N].try_into().expect("the server sends a fixed-size value at its size")
 }
 
-fn whole(out: &mut Vec<u8>, value: i64) {
-    let is_safe = (-INT_SAFE_MAX..=INT_SAFE_MAX).contains(&value);
+fn whole(out: &mut Vec<u8>, style: Style, value: i64) {
+    let is_safe = style == Style::Api || (-INT_SAFE_MAX..=INT_SAFE_MAX).contains(&value);
     if !is_safe {
         out.push(b'"');
     }
@@ -230,21 +271,37 @@ fn whole(out: &mut Vec<u8>, value: i64) {
     }
 }
 
-// JSON has no NaN or infinity: they are written as null.
-fn float(out: &mut Vec<u8>, value: f64, text: String) {
-    if value.is_finite() {
-        out.extend_from_slice(text.as_bytes());
+// The fewest digits that read back as the same value. A very large or very small one is written
+// with an exponent (1e20, not twenty-one digits), which every JSON reader takes.
+fn shortest<T: std::fmt::Display + std::fmt::LowerExp>(value: T, size: f64) -> String {
+    if size == 0.0 || (1e-5..1e16).contains(&size.abs()) {
+        value.to_string()
     } else {
-        out.extend_from_slice(b"null");
+        format!("{value:e}")
     }
 }
 
-// The exact decimal text, in quotes: a number here would be rounded by the browser.
+// JSON has no NaN or infinity: the page shows null, an answer names them as Postgres does.
+fn float(out: &mut Vec<u8>, style: Style, value: f64, text: String) {
+    if value.is_finite() {
+        out.extend_from_slice(text.as_bytes());
+    } else if style == Style::Page {
+        out.extend_from_slice(b"null");
+    } else {
+        out.extend_from_slice(if value.is_nan() { b"\"NaN\"" as &[u8] } else if value > 0.0 { b"\"Infinity\"" } else { b"\"-Infinity\"" });
+    }
+}
+
+// The exact decimal text. The page shows it in quotes (a number would be rounded by the browser);
+// an answer holds it as a number, every digit kept, and names what is not a number.
 // The server sends the digits in groups of four (base 10000), with the position of the first group.
-fn numeric(out: &mut Vec<u8>, raw: &[u8]) {
+fn numeric(out: &mut Vec<u8>, style: Style, raw: &[u8]) {
     let field = |index: usize| u16::from_be_bytes([raw[index * 2], raw[index * 2 + 1]]);
     let (count, weight, sign, scale) = (field(0) as usize, field(1) as i16 as i64, field(2), field(3) as usize);
-    out.push(b'"');
+    let is_quoted = style == Style::Page || matches!(sign, NUMERIC_NAN | NUMERIC_INFINITY | NUMERIC_NEGATIVE_INFINITY);
+    if is_quoted {
+        out.push(b'"');
+    }
     match sign {
         NUMERIC_NAN => out.extend_from_slice(b"NaN"),
         NUMERIC_INFINITY => out.extend_from_slice(b"Infinity"),
@@ -274,34 +331,45 @@ fn numeric(out: &mut Vec<u8>, raw: &[u8]) {
             }
         }
     }
+    if is_quoted {
+        out.push(b'"');
+    }
+}
+
+// A JSON string from UTF-8 bytes: runs that need no escape are found and copied whole.
+pub fn string(out: &mut Vec<u8>, text: &[u8]) {
+    out.push(b'"');
+    let mut rest = text;
+    while let Some(index) = rest.iter().position(|byte| ESCAPED[usize::from(*byte)]) {
+        out.extend_from_slice(&rest[..index]);
+        match rest[index] {
+            b'"' => out.extend_from_slice(b"\\\""),
+            b'\\' => out.extend_from_slice(b"\\\\"),
+            b'\n' => out.extend_from_slice(b"\\n"),
+            b'\r' => out.extend_from_slice(b"\\r"),
+            b'\t' => out.extend_from_slice(b"\\t"),
+            byte => {
+                let _ = write!(out, "\\u{byte:04x}");
+            }
+        }
+        rest = &rest[index + 1..];
+    }
+    out.extend_from_slice(rest);
     out.push(b'"');
 }
 
-// A JSON string from UTF-8 bytes: runs that need no escape are copied whole.
-pub fn string(out: &mut Vec<u8>, text: &[u8]) {
-    out.push(b'"');
-    let mut start = 0;
-    for (index, byte) in text.iter().enumerate() {
-        let escape: &[u8] = match byte {
-            b'"' => b"\\\"",
-            b'\\' => b"\\\\",
-            b'\n' => b"\\n",
-            b'\r' => b"\\r",
-            b'\t' => b"\\t",
-            0..=0x1f => b"",
-            _ => continue,
-        };
-        out.extend_from_slice(&text[start..index]);
-        if escape.is_empty() {
-            let _ = write!(out, "\\u{:04x}", byte);
-        } else {
-            out.extend_from_slice(escape);
-        }
-        start = index + 1;
+// The bytes a JSON string cannot hold as they are: the quote, the backslash and the control characters.
+const ESCAPED: [bool; 256] = {
+    let mut escaped = [false; 256];
+    let mut byte = 0;
+    while byte < 0x20 {
+        escaped[byte] = true;
+        byte += 1;
     }
-    out.extend_from_slice(&text[start..]);
-    out.push(b'"');
-}
+    escaped[b'"' as usize] = true;
+    escaped[b'\\' as usize] = true;
+    escaped
+};
 
 fn hex(out: &mut Vec<u8>, raw: &[u8]) {
     const DIGITS: &[u8; 16] = b"0123456789abcdef";
@@ -327,7 +395,7 @@ pub fn utc_text(seconds: i64) -> String {
     let mut out = Vec::new();
     date(&mut out, seconds.div_euclid(86_400));
     out.push(b' ');
-    time(&mut out, seconds.rem_euclid(86_400) * 1_000_000);
+    time(&mut out, Style::Page, seconds.rem_euclid(86_400) * 1_000_000);
     String::from_utf8(out).expect("digits and punctuation")
 }
 
@@ -342,21 +410,50 @@ fn date(out: &mut Vec<u8>, days: i64) {
     let day = day_of_year - (153 * month_index + 2) / 5 + 1;
     let month = if month_index < 10 { month_index + 3 } else { month_index - 9 };
     let year = year_of_era + era * 400 + if month <= 2 { 1 } else { 0 };
-    let _ = write!(out, "{year:04}-{month:02}-{day:02}");
+    // a year before 0 or past 9999 is rare: only then is it written the slow way
+    if (0..=9999).contains(&year) {
+        digits(out, year, 4);
+    } else {
+        let _ = write!(out, "{year:04}");
+    }
+    out.push(b'-');
+    digits(out, month, 2);
+    out.push(b'-');
+    digits(out, day, 2);
 }
 
-// HH:MM:SS, with the six fraction digits only when they are not zero.
-fn time(out: &mut Vec<u8>, micros: i64) {
+// HH:MM:SS, with the fraction only when it is not zero: all six digits on the page, and in an
+// answer without the zeros at its end, as Postgres writes it.
+fn time(out: &mut Vec<u8>, style: Style, micros: i64) {
     let (seconds, fraction) = (micros / 1_000_000, micros % 1_000_000);
-    let _ = write!(out, "{:02}:{:02}:{:02}", seconds / 3600, seconds / 60 % 60, seconds % 60);
+    digits(out, seconds / 3600, 2);
+    out.push(b':');
+    digits(out, seconds / 60 % 60, 2);
+    out.push(b':');
+    digits(out, seconds % 60, 2);
     if fraction != 0 {
-        let _ = write!(out, ".{fraction:06}");
+        out.push(b'.');
+        digits(out, fraction, 6);
+        while style == Style::Api && out.last() == Some(&b'0') {
+            out.pop();
+        }
+    }
+}
+
+// A number that is not negative, in exactly `width` digits (zeros in front).
+fn digits(out: &mut Vec<u8>, value: i64, width: usize) {
+    let start = out.len();
+    out.resize(start + width, b'0');
+    let mut rest = value;
+    for place in out[start..].iter_mut().rev() {
+        *place = b'0' + (rest % 10) as u8;
+        rest /= 10;
     }
 }
 
 // An array as nested JSON lists. The server sends the number of dimensions, each one's size,
 // then every element in order with its length (-1 for NULL).
-fn array(out: &mut Vec<u8>, shape: Shape, raw: &[u8]) {
+fn array(out: &mut Vec<u8>, style: Style, shape: Shape, raw: &[u8]) {
     let number = |position: usize| i32::from_be_bytes(fixed(&raw[position..]));
     let dimensions = number(0) as usize;
     if dimensions == 0 {
@@ -365,17 +462,17 @@ fn array(out: &mut Vec<u8>, shape: Shape, raw: &[u8]) {
     }
     let sizes: Vec<usize> = (0..dimensions).map(|index| number(12 + index * 8) as usize).collect();
     let mut position = 12 + dimensions * 8;
-    array_level(out, shape, raw, &sizes, &mut position);
+    array_level(out, style, shape, raw, &sizes, &mut position);
 }
 
-fn array_level(out: &mut Vec<u8>, shape: Shape, raw: &[u8], sizes: &[usize], position: &mut usize) {
+fn array_level(out: &mut Vec<u8>, style: Style, shape: Shape, raw: &[u8], sizes: &[usize], position: &mut usize) {
     out.push(b'[');
     for index in 0..sizes[0] {
         if index > 0 {
             out.push(b',');
         }
         if sizes.len() > 1 {
-            array_level(out, shape, raw, &sizes[1..], position);
+            array_level(out, style, shape, raw, &sizes[1..], position);
             continue;
         }
         let length = i32::from_be_bytes(fixed(&raw[*position..]));
@@ -383,7 +480,7 @@ fn array_level(out: &mut Vec<u8>, shape: Shape, raw: &[u8], sizes: &[usize], pos
         if length < 0 {
             out.extend_from_slice(b"null");
         } else {
-            one(out, shape, &raw[*position..*position + length as usize]);
+            one(out, style, shape, &raw[*position..*position + length as usize]);
             *position += length as usize;
         }
     }
@@ -395,8 +492,12 @@ mod tests {
     use super::*;
 
     fn written(shape: Shape, raw: &[u8]) -> String {
+        styled(Style::Page, shape, raw)
+    }
+
+    fn styled(style: Style, shape: Shape, raw: &[u8]) -> String {
         let mut out = Vec::new();
-        one(&mut out, shape, raw);
+        one(&mut out, style, shape, raw);
         String::from_utf8(out).unwrap()
     }
 
@@ -473,10 +574,33 @@ mod tests {
         raw.extend_from_slice(&4i32.to_be_bytes());
         raw.extend_from_slice(&3i32.to_be_bytes());
         let mut out = Vec::new();
-        array(&mut out, Shape::Int4, &raw);
+        array(&mut out, Style::Page, Shape::Int4, &raw);
         assert_eq!(out, b"[1,null,3]");
         let mut out = Vec::new();
-        array(&mut out, Shape::Int4, &[0u8; 12]);
+        array(&mut out, Style::Page, Shape::Int4, &[0u8; 12]);
         assert_eq!(out, b"[]");
     }
+
+    // What a route answers is the JSON Postgres itself writes for the value.
+    #[test]
+    fn an_answer_holds_numbers_as_numbers_and_json_as_it_is() {
+        assert_eq!(styled(Style::Api, Shape::Int8, &i64::MIN.to_be_bytes()), "-9223372036854775808");
+        assert_eq!(styled(Style::Api, Shape::Numeric, &numeric_raw(1, NUMERIC_NEGATIVE, 3, &[12, 3456, 7890])), "-123456.789");
+        assert_eq!(styled(Style::Api, Shape::Numeric, &numeric_raw(0, 0, 2, &[1, 5000])), "1.50");
+        assert_eq!(styled(Style::Api, Shape::Numeric, &numeric_raw(0, NUMERIC_NAN, 0, &[])), "\"NaN\"");
+        assert_eq!(styled(Style::Api, Shape::Float8, &f64::NAN.to_be_bytes()), "\"NaN\"");
+        assert_eq!(styled(Style::Api, Shape::Float8, &f64::NEG_INFINITY.to_be_bytes()), "\"-Infinity\"");
+        assert_eq!(styled(Style::Api, Shape::Float8, &f64::MAX.to_be_bytes()), "1.7976931348623157e308");
+        assert_eq!(styled(Style::Api, Shape::Float8, &1e20f64.to_be_bytes()), "1e20");
+        assert_eq!(styled(Style::Api, Shape::Float8, &5e-324f64.to_be_bytes()), "5e-324");
+        assert_eq!(styled(Style::Api, Shape::Float8, &123456.789f64.to_be_bytes()), "123456.789");
+        assert_eq!(styled(Style::Api, Shape::Float8, &(-0.0f64).to_be_bytes()), "-0");
+        assert_eq!(styled(Style::Api, Shape::Jsonb, b"\x01{\"a\": 1}"), "{\"a\": 1}");
+        assert_eq!(styled(Style::Api, Shape::Json, b"[1, 2]"), "[1, 2]");
+        let micros: i64 = 9_832 * MICROS_PER_DAY + (10 * 3600 + 5 * 60 + 9) * 1_000_000;
+        assert_eq!(styled(Style::Api, Shape::Timestamptz, &(micros + 500_000).to_be_bytes()), "\"2026-12-02T10:05:09.5+00:00\"");
+        assert_eq!(styled(Style::Api, Shape::Timestamptz, &(micros + 120).to_be_bytes()), "\"2026-12-02T10:05:09.00012+00:00\"");
+        assert_eq!(styled(Style::Api, Shape::Timestamptz, &micros.to_be_bytes()), "\"2026-12-02T10:05:09+00:00\"");
+    }
+
 }
