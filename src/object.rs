@@ -6,7 +6,7 @@ use std::collections::HashMap;
 
 use axum::http::StatusCode;
 use tokio_postgres::error::SqlState;
-use tokio_postgres::types::ToSql;
+use tokio_postgres::types::{ToSql, Type};
 
 use crate::access::Access;
 use crate::constant::{CREATOR_COLUMN, OBJECT_DELETE_ID_MAX, SYSTEM_COLUMN, UPDATER_COLUMN};
@@ -136,9 +136,11 @@ pub async fn create(app: &AppState, route: &str, table: &str, body: &str, caller
     let statement = format!("INSERT INTO \"{table}\" AS t ({}) SELECT {} FROM jsonb_populate_record(NULL::\"{table}\", $1::text::jsonb) r RETURNING {}", columns.join(", "), values.join(", "), writable.row);
     let client = client(app).await?;
     let body = serde_json::Value::Object(given).to_string();
-    // not kept: each set of columns sent is its own statement, and a connection would collect them
-    let row = if writable.is_creator_set { client.query_one(&statement, &[&body, &caller]).await } else { client.query_one(&statement, &[&body]).await }.map_err(refused)?;
-    Ok(row.get::<_, String>(0).into_bytes())
+    // not kept (each set of columns sent is its own statement, and a connection would collect
+    // them); the types are said up front instead, so it still runs in one trip
+    let values: &[(&(dyn ToSql + Sync), Type)] = if writable.is_creator_set { &[(&body, Type::TEXT), (&caller, Type::INT8)] } else { &[(&body, Type::TEXT)] };
+    let rows = client.query_typed(&statement, values).await.map_err(refused)?;
+    Ok(rows.first().ok_or_else(|| Failure::new(StatusCode::INTERNAL_SERVER_ERROR, "something went wrong"))?.get::<_, String>(0).into_bytes())
 }
 
 // A row that is there, named by the table's key in the body: the other columns the body gave
@@ -169,9 +171,9 @@ pub async fn update(app: &AppState, route: &str, table: &str, body: &str, caller
     let statement = format!("UPDATE \"{table}\" AS t SET {} FROM jsonb_populate_record(NULL::\"{table}\", $1::text::jsonb) r WHERE t.\"{key}\" = r.\"{key}\"{only} RETURNING {}", sets.join(", "), writable.row);
     let client = client(app).await?;
     let body = serde_json::Value::Object(given).to_string();
-    let values: &[&(dyn ToSql + Sync)] = if is_caller_used { &[&body, &caller] } else { &[&body] };
+    let values: &[(&(dyn ToSql + Sync), Type)] = if is_caller_used { &[(&body, Type::TEXT), (&caller, Type::INT8)] } else { &[(&body, Type::TEXT)] };
     // a row that is not the caller's answers like a row that is not there: nothing is told of it
-    match client.query_opt(&statement, values).await.map_err(refused)? {
+    match client.query_typed(&statement, values).await.map_err(refused)?.first() {
         Some(row) => Ok(row.get::<_, String>(0).into_bytes()),
         None => Err(Failure::new(StatusCode::NOT_FOUND, "row not found")),
     }
@@ -197,19 +199,25 @@ pub async fn delete(app: &AppState, route: &str, table: &str, ids: &str, caller:
             return Err(refuse(format!("'{key}' names {value} twice")));
         }
     }
-    let only = owner.map(|column| format!(" AND t.\"{column}\" = $2::bigint")).unwrap_or_default();
-    let statement = format!("DELETE FROM \"{table}\" AS t WHERE t.\"{key}\" = ANY(($1::text[])::{}[]){only}", writable.key_datatype);
-    let mut client = client(app).await?;
-    // one transaction, so a row that is not found leaves every other row as it was
-    let transaction = client.transaction().await.map_err(refused)?;
-    let values: &[&(dyn ToSql + Sync)] = if owner.is_some() { &[&keys, &caller] } else { &[&keys] };
-    let removed = usize::try_from(transaction.execute(&statement, values).await.map_err(refused)?).unwrap_or(usize::MAX);
+    // one statement, so all or nothing: the rows are removed only when every key named is found
+    // (and, on /my, is the caller's)
+    let found = |alias: &str| format!("{alias}.\"{key}\" = ANY(($1::text[])::{}[]){}", writable.key_datatype, owner.map(|column| format!(" AND {alias}.\"{column}\" = $3::bigint")).unwrap_or_default());
+    let statement = format!("DELETE FROM \"{table}\" AS t WHERE {} AND (SELECT count(*) FROM \"{table}\" c WHERE {}) = $2::bigint RETURNING 1", found("t"), found("c"));
+    let named = i64::try_from(keys.len()).unwrap_or(i64::MAX);
+    let client = client(app).await?;
+    let values: &[(&(dyn ToSql + Sync), Type)] = if owner.is_some() { &[(&keys, Type::TEXT_ARRAY), (&named, Type::INT8), (&caller, Type::INT8)] } else { &[(&keys, Type::TEXT_ARRAY), (&named, Type::INT8)] };
+    let removed = client.query_typed(&statement, values).await.map_err(refused)?.len();
     if removed != keys.len() {
-        transaction.rollback().await.map_err(refused)?;
-        // a row that is not the caller's answers like a row that is not there: nothing is told of it
-        let message = if keys.len() == 1 { "row not found".to_string() } else { format!("{} of {} rows not found: nothing is deleted", keys.len() - removed, keys.len()) };
+        // a row that is not the caller's answers like a row that is not there: nothing is told of
+        // it. Of several, how many were not found is counted only now, when the call has failed.
+        let message = if keys.len() == 1 {
+            "row not found".to_string()
+        } else {
+            // the same values as the delete, so `$2` is named here too though it decides nothing
+            let there: i64 = client.query_typed(&format!("SELECT count(*) FROM \"{table}\" c WHERE {} AND $2::bigint IS NOT NULL", found("c")), values).await.map_err(refused)?.first().map_or(0, |row| row.get(0));
+            format!("{} of {} rows not found: nothing is deleted", named - there, keys.len())
+        };
         return Err(Failure::new(StatusCode::NOT_FOUND, message));
     }
-    transaction.commit().await.map_err(refused)?;
     Ok(removed)
 }

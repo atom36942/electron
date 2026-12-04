@@ -275,8 +275,10 @@ pub async fn update(app: &AppState, id: i64, changer: Changer, given: &serde_jso
     let statement = format!("UPDATE users u SET {}, updated_by_id = $2::bigint FROM jsonb_populate_record(NULL::users, $3::text::jsonb) r WHERE u.id = $1{} RETURNING {row}", sets.join(", "), changer.only());
     let values = serde_json::Value::Object(given.clone()).to_string();
     let client = client(&app.pool).await?;
-    // not kept: each set of columns sent is its own statement, and a connection would collect them
-    match client.query_opt(&statement, &[&id, &changer.by(id), &values]).await.map_err(refused)? {
+    // not kept (each set of columns sent is its own statement, and a connection would collect
+    // them); the types are said up front instead, so it still runs in one trip
+    use tokio_postgres::types::Type;
+    match client.query_typed(&statement, &[(&id, Type::INT8), (&changer.by(id), Type::INT8), (&values, Type::TEXT)]).await.map_err(refused)?.into_iter().next() {
         Some(row) => profile_row(Some(row)),
         None => Err(not_written(&client, id, changer).await),
     }
