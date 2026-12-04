@@ -36,13 +36,24 @@ pub const TOKEN_SECRET_KEY_LENGTH_MIN: usize = 32;
 pub const ROOT_USER_PASSWORD_LENGTH_MIN: usize = 8;
 
 // postgres
-pub const POSTGRES_POOL_SIZE_MAX: usize = 20;
+pub const POSTGRES_POOL_SIZE_MAX: usize = 24;
 // how many prepared statements one connection keeps (`postgres::kept`)
 pub const POSTGRES_STATEMENT_KEPT_MAX: usize = 256;
-// how many of the pool's connections are shared by the statements that stand alone, and how many
-// statements may be in flight on each (`postgres::Shared`)
-pub const POSTGRES_SHARED_MAX: usize = 12;
+// how many of the pool's connections are shared by the statements that stand alone
+// (`postgres::Shared`): by the ones found by a key, and by the reads of a table; the rest of the
+// pool is for what needs a connection alone. And how many statements may be in flight on each
+pub const POSTGRES_SHARED_KEYED_MAX: usize = 8;
+pub const POSTGRES_SHARED_READ_MAX: usize = 8;
 pub const POSTGRES_SHARED_DEPTH: usize = 32;
+// a shared connection with statements in flight that has answered none for this many times what a
+// statement usually takes, and this long more, is held up by a slow one: new ones pass it over
+pub const POSTGRES_SHARED_SILENT_TIMES: u64 = 8;
+// a read shares a connection while its statement usually takes no more than this many times what
+// a statement found by its key takes, and this long more; and how many statements are remembered
+pub const POSTGRES_SHARED_READ_TIMES: u64 = 2;
+pub const POSTGRES_SHARED_READ_MICROS: u64 = 20_000;
+pub const POSTGRES_SHARED_READ_KNOWN_MAX: usize = 4096;
+pub const POSTGRES_SHARED_SILENT_MICROS: u64 = 10_000;
 // how many connections are open before the first request: opening one to a database far away
 // takes a dozen trips (encryption, sign-in), which the first callers after a start would wait for
 pub const POSTGRES_POOL_WARM: usize = 5;

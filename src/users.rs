@@ -107,8 +107,8 @@ fn refused(error: tokio_postgres::Error) -> Failure {
     }
 }
 
-async fn client(pool: &Pool) -> Result<deadpool_postgres::Object, Failure> {
-    pool.get().await.map_err(|error| {
+async fn client(app: &AppState) -> Result<crate::postgres::Lent<'_>, Failure> {
+    app.shared.get(crate::postgres::Lane::Keyed).await.map_err(|error| {
         eprintln!("electron: users: {error}");
         Failure::new(StatusCode::SERVICE_UNAVAILABLE, "postgres cannot be reached")
     })
@@ -146,7 +146,7 @@ pub async fn signup(app: &AppState, username: &str, password: &str, role: i64) -
     password_check(password)?;
     // hashed before a connection is taken: waiting for a turn to hash never holds one
     let hashed = hash(password).await?;
-    let client = client(&app.pool).await?;
+    let client = client(app).await?;
     let row = client.query_one(&kept(&client, "INSERT INTO users (username, password, role, password_changed_at) VALUES ($1, $2, $3, now()) RETURNING id, permissions").await?, &[&username, &hashed, &role]).await.map_err(refused)?;
     Ok(pair_for(app, row.get(0), role, &row.get::<_, Vec<i32>>(1)))
 }
@@ -157,7 +157,7 @@ pub async fn create(app: &AppState, admin: i64, username: &str, password: &str, 
     let role = role_given(role)?;
     password_check(password)?;
     let hashed = hash(password).await?;
-    let client = client(&app.pool).await?;
+    let client = client(app).await?;
     let statement = format!("INSERT INTO users AS u (username, password, role, password_changed_at, created_by_id) VALUES ($1, $2, $3, now(), $4) RETURNING {}", app.users.admin_row);
     profile_row(Some(client.query_one(&kept(&client, &statement).await?, &[&username, &hashed, &role, &admin]).await.map_err(refused)?))
 }
@@ -166,7 +166,7 @@ pub async fn create(app: &AppState, admin: i64, username: &str, password: &str, 
 // neither the words nor the time say which usernames exist.
 pub async fn login(app: &AppState, username: &str, password: &str, role: i64) -> Result<Pair, Failure> {
     let wrong = || Failure::new(StatusCode::UNAUTHORIZED, "wrong username or password");
-    let client = client(&app.pool).await?;
+    let client = client(app).await?;
     let row = match i16::try_from(role) {
         Ok(role) => client.query_opt(&kept(&client, "SELECT id, password, role, permissions, deactivated_at IS NOT NULL FROM users WHERE username = $1 AND role = $2").await?, &[&username, &role]).await.map_err(refused)?,
         Err(_) => None,
@@ -190,7 +190,7 @@ pub async fn login(app: &AppState, username: &str, password: &str, role: i64) ->
 // as they are now. Refused once the user is deactivated or has changed their password since.
 pub async fn token_refresh(app: &AppState, refresh_token: &str) -> Result<Pair, Failure> {
     let claims = token::decode(&app.config.config_token_secret_key, refresh_token, token::Kind::Refresh, token::now_sec()).map_err(|message| Failure::new(StatusCode::UNAUTHORIZED, message))?;
-    let client = client(&app.pool).await?;
+    let client = client(app).await?;
     let row = client
         .query_opt(&kept(&client, "SELECT role, permissions, deactivated_at IS NOT NULL, COALESCE(extract(epoch FROM password_changed_at)::bigint, 0) FROM users WHERE id = $1").await?, &[&claims.id])
         .await
@@ -213,7 +213,7 @@ fn profile_row(row: Option<tokio_postgres::Row>) -> Result<Vec<u8>, Failure> {
 // `last_active_at` is written, in the same trip as the read. On a read replica nothing can be
 // written, so there it only reads.
 pub async fn profile(app: &AppState, id: i64) -> Result<Vec<u8>, Failure> {
-    let client = client(&app.pool).await?;
+    let client = client(app).await?;
     let row = &app.users.my_row;
     let statement = if app.config.config_is_read_only { format!("SELECT {row} FROM users u WHERE id = $1") } else { format!("WITH seen AS (UPDATE users u SET last_active_at = now() WHERE id = $1 AND (last_active_at IS NULL OR last_active_at < now() - make_interval(secs => {USERS_LAST_ACTIVE_SEC})) RETURNING {row} AS line) SELECT line FROM seen UNION ALL SELECT {row} FROM users u WHERE id = $1 AND NOT EXISTS (SELECT 1 FROM seen)") };
     profile_row(client.query_opt(&kept(&client, &statement).await?, &[&id]).await.map_err(refused)?)
@@ -280,7 +280,7 @@ pub async fn update(app: &AppState, id: i64, changer: Changer, given: &serde_jso
     };
     let statement = format!("UPDATE users u SET {}, updated_by_id = $2::bigint FROM jsonb_populate_record(NULL::users, $3::text::jsonb) r WHERE u.id = $1{} RETURNING {row}", sets.join(", "), changer.only());
     let values = serde_json::Value::Object(given.clone()).to_string();
-    let client = client(&app.pool).await?;
+    let client = client(app).await?;
     // kept on the connection like every statement (`postgres::kept`), with the types said up front
     use tokio_postgres::types::Type;
     match crate::postgres::rows(&client, &statement, &[(&id, Type::INT8), (&changer.by(id), Type::INT8), (&values, Type::TEXT)]).await.map_err(refused)?.into_iter().next() {
@@ -297,7 +297,7 @@ pub async fn password_update(app: &AppState, id: i64, changer: Changer, password
     }
     password_check(password)?;
     let hashed = hash(password).await?;
-    let client = client(&app.pool).await?;
+    let client = client(app).await?;
     let statement = format!("UPDATE users u SET password = $3, password_changed_at = now(), updated_by_id = $2 WHERE u.id = $1{} RETURNING role, permissions", changer.only());
     match client.query_opt(&kept(&client, &statement).await?, &[&id, &changer.by(id), &hashed]).await.map_err(refused)? {
         Some(row) => Ok(pair_for(app, id, row.get(0), &row.get::<_, Vec<i32>>(1))),
@@ -312,7 +312,7 @@ pub async fn deactivate(app: &AppState, id: i64, changer: Changer, reason: &str)
     if id == ROOT_USER_ID {
         return Err(Failure::new(StatusCode::FORBIDDEN, "the root user cannot be deactivated"));
     }
-    let client = client(&app.pool).await?;
+    let client = client(app).await?;
     let statement = "UPDATE users u SET deactivated_at = now(), deactivated_by_id = $2, deactivated_reason = $3, updated_by_id = $2 WHERE u.id = $1 AND u.deactivated_at IS NULL";
     match client.execute(&kept(&client, statement).await?, &[&id, &changer.by(id), &reason]).await.map_err(refused)? {
         0 => Err(not_written(&client, id, changer).await),
@@ -323,7 +323,7 @@ pub async fn deactivate(app: &AppState, id: i64, changer: Changer, reason: &str)
 // `PUT /admin/user-activate`: a deactivated account is switched on again; who deactivated it and why
 // are cleared with it.
 pub async fn activate(app: &AppState, id: i64, admin: i64) -> Result<(), Failure> {
-    let client = client(&app.pool).await?;
+    let client = client(app).await?;
     let statement = "UPDATE users u SET deactivated_at = NULL, deactivated_by_id = NULL, deactivated_reason = NULL, updated_by_id = $2 WHERE u.id = $1 AND u.deactivated_at IS NOT NULL";
     match client.execute(&kept(&client, statement).await?, &[&id, &admin]).await.map_err(refused)? {
         0 => match client.query_opt("SELECT 1 FROM users WHERE id = $1", &[&id]).await.map_err(refused)? {

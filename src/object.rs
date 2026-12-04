@@ -122,8 +122,9 @@ fn writable<'a>(app: &'a AppState, route: &str, table: &str, action: &str) -> Re
     app.write.get(route).and_then(|tables| tables.get(table)).ok_or_else(|| refuse(format!("table '{table}' cannot be {action}")))
 }
 
-async fn client(app: &AppState) -> Result<deadpool_postgres::Object, Failure> {
-    app.pool.get().await.map_err(|error| {
+// A write is one statement: it goes on a connection shared with other requests (`postgres::Shared`).
+async fn client(app: &AppState) -> Result<crate::postgres::Lent<'_>, Failure> {
+    app.shared.get(crate::postgres::Lane::Keyed).await.map_err(|error| {
         eprintln!("electron: object: {error}");
         Failure::new(StatusCode::SERVICE_UNAVAILABLE, "postgres cannot be reached")
     })
@@ -343,7 +344,11 @@ pub async fn import(app: &AppState, route: &str, table: &str, mode: Import, body
     let quoted = |names: &[&String]| names.iter().map(|name| format!("\"{name}\"")).collect::<Vec<_>>().join(", ");
     let all: Vec<&String> = columns.iter().collect();
 
-    let mut client = client(app).await?;
+    // a transaction needs a connection of its own
+    let mut client = app.pool.get().await.map_err(|error| {
+        eprintln!("electron: object: {error}");
+        Failure::new(StatusCode::SERVICE_UNAVAILABLE, "postgres cannot be reached")
+    })?;
     let transaction = client.transaction().await.map_err(refused)?;
     // a file takes longer than a request's statement may: it has its own time. Its columns go into
     // a table with the table's own types and none of its rules: the rules are the table's, met

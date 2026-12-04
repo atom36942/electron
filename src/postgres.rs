@@ -1,5 +1,8 @@
 // The one Postgres database: its connection pool, and the check that it answers.
 
+use std::sync::atomic::Ordering::{Acquire, Relaxed, Release};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize};
+use std::sync::Arc;
 use std::time::Duration;
 
 use deadpool_postgres::{Manager, ManagerConfig, Object, Pool, RecyclingMethod, Runtime};
@@ -7,7 +10,7 @@ use tokio_postgres::types::{ToSql, Type};
 use tokio_postgres::{Error, Row, Statement};
 use tokio_postgres_rustls::MakeRustlsConnect;
 
-use crate::constant::{POSTGRES_SHARED_DEPTH, POSTGRES_SHARED_MAX, POSTGRES_KEEPALIVE_IDLE_SEC, POSTGRES_KEEPALIVE_INTERVAL_SEC, POSTGRES_KEEPALIVE_RETRIES, POSTGRES_POOL_WARM, POSTGRES_UNANSWERED_TIMEOUT_SEC, POSTGRES_CONNECT_TIMEOUT_SEC, POSTGRES_POOL_WAIT_TIMEOUT_SEC, POSTGRES_READ_ONLY_OPTION, POSTGRES_IDLE_TRANSACTION_TIMEOUT_SEC, POSTGRES_LOCK_TIMEOUT_SEC, POSTGRES_STATEMENT_KEPT_MAX, POSTGRES_STATEMENT_TIMEOUT_SEC};
+use crate::constant::{POSTGRES_SHARED_READ_KNOWN_MAX, POSTGRES_SHARED_READ_MICROS, POSTGRES_SHARED_READ_TIMES, POSTGRES_SHARED_DEPTH, POSTGRES_SHARED_KEYED_MAX, POSTGRES_SHARED_READ_MAX, POSTGRES_SHARED_SILENT_MICROS, POSTGRES_SHARED_SILENT_TIMES, POSTGRES_KEEPALIVE_IDLE_SEC, POSTGRES_KEEPALIVE_INTERVAL_SEC, POSTGRES_KEEPALIVE_RETRIES, POSTGRES_POOL_WARM, POSTGRES_UNANSWERED_TIMEOUT_SEC, POSTGRES_CONNECT_TIMEOUT_SEC, POSTGRES_POOL_WAIT_TIMEOUT_SEC, POSTGRES_READ_ONLY_OPTION, POSTGRES_IDLE_TRANSACTION_TIMEOUT_SEC, POSTGRES_LOCK_TIMEOUT_SEC, POSTGRES_STATEMENT_KEPT_MAX, POSTGRES_STATEMENT_TIMEOUT_SEC};
 
 // How a connection is encrypted. The URL decides whether it is: `sslmode=require` (it must be),
 // `sslmode=disable` (never), or nothing written (when the server offers it). An encrypted
@@ -62,18 +65,6 @@ pub fn pool_create(postgres_url: &str, is_read_only: bool, size_max: usize, is_t
         .map_err(|error| format!("postgres pool cannot be created: {error}"))
 }
 
-// Opens POSTGRES_POOL_WARM connections (fewer when the pool is smaller) before the first request,
-// all at once. One that cannot be opened is only said: the pool opens connections as they are
-// needed anyway, and the database has already answered (`ping`).
-pub async fn warm(pool: &Pool) {
-    let wanted = POSTGRES_POOL_WARM.min(pool.status().max_size);
-    let opened = futures_util::future::join_all((0..wanted).map(|_| pool.get())).await;
-    let failed = opened.iter().filter(|connection| connection.is_err()).count();
-    if failed > 0 {
-        eprintln!("electron: postgres: {failed} of {wanted} connections could not be opened ahead of the first request");
-    }
-}
-
 // Takes a connection and runs one query: true only when Postgres really answers.
 pub async fn ping(pool: &Pool) -> Result<(), String> {
     let client = pool.get().await.map_err(|error| format!("postgres cannot be reached: {error}"))?;
@@ -105,32 +96,105 @@ pub async fn rows(client: &Object, sql: &str, values: &[(&(dyn ToSql + Sync), Ty
 
 // Connections that many requests use at once. A statement that stands alone (a read, one write)
 // needs no connection of its own: it is sent on one that others are using too, and Postgres
-// answers each in turn (pipelining). So a request never waits for a free connection, and a
-// database far away is not asked one statement per connection per trip: POSTGRES_SHARED_MAX
-// connections carry what the whole pool carried, many times over.
+// answers each in turn (pipelining). So a request does not wait for a free connection, and a
+// database far away is not asked one statement per connection per trip: a few connections carry
+// what the whole pool carried, many times over (48 ms away, 200 callers: 400 requests a second
+// became 3,400, each still one trip long).
 //
-// What needs a connection alone (a transaction, a copy, a read that may run long) takes one from
-// the pool as before (`Pool::get`); the shared ones are taken from that same pool, and kept.
-// A statement that runs long holds up the ones sent after it on its connection, never the others:
-// each request goes to the connection with the fewest statements in flight.
+// What needs a connection alone (a transaction, a copy, a read that may run long and be stopped)
+// takes one from the pool as before (`Pool::get`); the shared ones are taken from that same pool,
+// and kept.
+//
+// The price of sharing is that a statement waits for the ones sent before it on its connection.
+// Three rules keep that small:
+// - each request goes to the connection of its lane with the fewest statements in flight;
+// - a statement only shares with its own kind (`Lane`): one found by its key, quick by its
+//   making, never waits behind a read of a table, which a caller's filter can make slow;
+// - a read of a table shares only once its statement has shown itself quick (`Shared::read`):
+//   every statement is timed by its text, and one that is new, or takes much longer than a
+//   statement found by its key does, has a connection of the pool to itself, as it always had.
+//   So a statement earns its place among the others, and loses it when it turns slow;
+// - a connection that has answered nothing for far longer than a statement usually takes is
+//   passed over until it answers again, so a slow statement holds up only what was already
+//   sent behind it.
 pub struct Shared {
     pool: Pool,
     slots: Vec<Slot>,
-    // how many statements may be in flight on all of them together; the next ones wait their turn
-    turns: tokio::sync::Semaphore,
+    // how many statements may be in flight on a lane's connections together; the next wait their turn
+    turns: [tokio::sync::Semaphore; 2],
+    // where the last request began to look: the next begins one further, so requests that find
+    // the connections equally busy do not all take the same one
+    next: AtomicUsize,
+    // how long a statement found by its key usually takes, in microseconds (each new one moves
+    // it an eighth of the way): what a trip to this database costs, and little more
+    usual: AtomicU64,
+    // how long each read usually takes, by its text (hashed), in microseconds
+    reads: std::sync::Mutex<std::collections::HashMap<u64, u64>>,
+    started: std::time::Instant,
+}
+
+// A connection for one read: a shared one, or one of the pool's to itself. How long the read
+// took is kept when it is given back.
+pub struct Read<'a> {
+    client: ReadClient<'a>,
+    shared: &'a Shared,
+    statement: u64,
+    taken: u64,
+}
+
+enum ReadClient<'a> {
+    Shared(Lent<'a>),
+    Alone(Object),
+}
+
+impl std::ops::Deref for Read<'_> {
+    type Target = Object;
+
+    fn deref(&self) -> &Object {
+        match &self.client {
+            ReadClient::Shared(lent) => lent,
+            ReadClient::Alone(client) => client,
+        }
+    }
+}
+
+impl Drop for Read<'_> {
+    fn drop(&mut self) {
+        let took = self.shared.now().saturating_sub(self.taken);
+        let mut reads = self.shared.reads.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        // what a caller sends shapes the statements: past the limit all are forgotten, and learned again
+        if reads.len() >= POSTGRES_SHARED_READ_KNOWN_MAX && !reads.contains_key(&self.statement) {
+            reads.clear();
+        }
+        reads.entry(self.statement).and_modify(|usual| *usual = *usual - *usual / 4 + took / 4).or_insert(took);
+    }
+}
+
+// What a statement is, for who it shares a connection with.
+#[derive(Clone, Copy)]
+pub enum Lane {
+    // found or written by its key (a user's row, a login, one row changed): quick by its making
+    Keyed,
+    // rows of a table as a caller asks for them: as slow as the filter and the order make it
+    Read,
 }
 
 #[derive(Default)]
 struct Slot {
-    client: std::sync::RwLock<Option<std::sync::Arc<Object>>>,
-    flying: std::sync::atomic::AtomicUsize,
-    is_opening: std::sync::atomic::AtomicBool,
+    client: std::sync::RwLock<Option<Arc<Object>>>,
+    flying: AtomicUsize,
+    is_opening: AtomicBool,
+    // when it last answered a statement, or was last taken while resting: microseconds since `started`
+    answered: AtomicU64,
 }
 
 // One use of a shared connection: counted while held.
 pub struct Lent<'a> {
-    client: std::sync::Arc<Object>,
+    client: Arc<Object>,
+    shared: &'a Shared,
     slot: &'a Slot,
+    taken: u64,
+    is_keyed: bool,
     _turn: tokio::sync::SemaphorePermit<'a>,
 }
 
@@ -144,49 +208,88 @@ impl std::ops::Deref for Lent<'_> {
 
 impl Drop for Lent<'_> {
     fn drop(&mut self) {
-        self.slot.flying.fetch_sub(1, std::sync::atomic::Ordering::Relaxed);
+        let now = self.shared.now();
+        self.slot.answered.store(now, Relaxed);
+        self.slot.flying.fetch_sub(1, Relaxed);
+        if self.is_keyed {
+            let (took, usual) = (now.saturating_sub(self.taken), self.shared.usual.load(Relaxed));
+            self.shared.usual.store(if usual == 0 { took } else { usual - usual / 8 + took / 8 }, Relaxed);
+        }
     }
 }
 
 impl Shared {
-    pub fn new(pool: Pool) -> std::sync::Arc<Shared> {
-        let slots = (0..POSTGRES_SHARED_MAX).map(|_| Slot::default()).collect();
-        std::sync::Arc::new(Shared { pool, slots, turns: tokio::sync::Semaphore::new(POSTGRES_SHARED_MAX * POSTGRES_SHARED_DEPTH) })
+    pub fn new(pool: Pool) -> Arc<Shared> {
+        let slots = (0..POSTGRES_SHARED_KEYED_MAX + POSTGRES_SHARED_READ_MAX).map(|_| Slot::default()).collect();
+        let turns = [POSTGRES_SHARED_KEYED_MAX, POSTGRES_SHARED_READ_MAX].map(|connections| tokio::sync::Semaphore::new(connections * POSTGRES_SHARED_DEPTH));
+        Arc::new(Shared { pool, slots, turns, next: AtomicUsize::new(0), usual: AtomicU64::new(0), reads: std::sync::Mutex::default(), started: std::time::Instant::now() })
     }
 
-    // The open connection with the fewest statements in flight. While every open one is in use
-    // and more may be opened, one more is, behind the request: it does not wait for it.
-    pub async fn get(self: &std::sync::Arc<Shared>) -> Result<Lent<'_>, String> {
-        use std::sync::atomic::Ordering::{Acquire, Relaxed, Release};
-        let turn = tokio::time::timeout(Duration::from_secs(POSTGRES_POOL_WAIT_TIMEOUT_SEC), self.turns.acquire()).await.map_err(|_| "every shared connection is full".to_string())?.map_err(|error| error.to_string())?;
+    fn now(&self) -> u64 {
+        u64::try_from(self.started.elapsed().as_micros()).unwrap_or(u64::MAX)
+    }
+
+    // The connection for a read of a table, by the statement's text: a shared one when the
+    // statement has shown itself quick (no slower than POSTGRES_SHARED_READ_TIMES what one found
+    // by its key takes, and POSTGRES_SHARED_READ_MICROS more), else one of the pool's to itself.
+    pub async fn read(self: &Arc<Shared>, sql: &str) -> Result<Read<'_>, String> {
+        use std::hash::{Hash, Hasher};
+        let mut hasher = std::collections::hash_map::DefaultHasher::new();
+        sql.hash(&mut hasher);
+        let statement = hasher.finish();
+        let usual = self.reads.lock().unwrap_or_else(std::sync::PoisonError::into_inner).get(&statement).copied();
+        let is_quick = usual.is_some_and(|usual| usual <= self.usual.load(Relaxed) * POSTGRES_SHARED_READ_TIMES + POSTGRES_SHARED_READ_MICROS);
+        let client = if is_quick { ReadClient::Shared(self.get(Lane::Read).await?) } else { ReadClient::Alone(self.pool.get().await.map_err(|error| error.to_string())?) };
+        Ok(Read { client, shared: self, statement, taken: self.now() })
+    }
+
+    // The open connection of the lane with the fewest statements in flight, among those that
+    // are answering. While every one is in use and more may be opened, one more is, behind the
+    // request: it does not wait for it.
+    pub async fn get(self: &Arc<Shared>, lane: Lane) -> Result<Lent<'_>, String> {
+        let (lane, slots) = match lane {
+            Lane::Keyed => (0, 0..POSTGRES_SHARED_KEYED_MAX),
+            Lane::Read => (1, POSTGRES_SHARED_KEYED_MAX..self.slots.len()),
+        };
+        let turn = tokio::time::timeout(Duration::from_secs(POSTGRES_POOL_WAIT_TIMEOUT_SEC), self.turns[lane].acquire()).await.map_err(|_| "every shared connection is full".to_string())?.map_err(|error| error.to_string())?;
         loop {
-            let (mut best, mut closed) = (None, None);
-            for (position, slot) in self.slots.iter().enumerate() {
+            let now = self.now();
+            // silent for this long with statements in flight: held up by a slow one
+            let silent = self.usual.load(Relaxed) * POSTGRES_SHARED_SILENT_TIMES + POSTGRES_SHARED_SILENT_MICROS;
+            let (mut best, mut held_up, mut closed) = (None, None, None);
+            let first = self.next.fetch_add(1, Relaxed);
+            for position in (0..slots.len()).map(|step| slots.start + (first + step) % slots.len()) {
+                let slot = &self.slots[position];
                 let held = slot.client.read().unwrap_or_else(std::sync::PoisonError::into_inner).clone();
                 match held.filter(|client| !client.is_closed()) {
                     Some(client) => {
                         let flying = slot.flying.load(Relaxed);
-                        if best.as_ref().is_none_or(|(_, fewest, _)| flying < *fewest) {
-                            best = Some((slot, flying, client));
+                        let place = if flying > 0 && now.saturating_sub(slot.answered.load(Relaxed)) > silent { &mut held_up } else { &mut best };
+                        if place.as_ref().is_none_or(|(_, fewest, _)| flying < *fewest) {
+                            *place = Some((slot, flying, client));
                         }
                     }
                     None if closed.is_none() => closed = Some(position),
                     None => {}
                 }
             }
-            match (best, closed) {
-                (Some((slot, flying, client)), closed) => {
-                    if let (true, Some(position)) = (flying > 0, closed) {
-                        if self.slots[position].is_opening.compare_exchange(false, true, Acquire, Relaxed).is_ok() {
-                            let shared = self.clone();
-                            tokio::spawn(async move {
-                                let _ = shared.open(position).await;
-                                shared.slots[position].is_opening.store(false, Release);
-                            });
-                        }
+            // one more is opened behind the request while none rests
+            if let (true, Some(position)) = (best.as_ref().is_none_or(|(_, flying, _)| *flying > 0), closed) {
+                if (best.is_some() || held_up.is_some()) && self.slots[position].is_opening.compare_exchange(false, true, Acquire, Relaxed).is_ok() {
+                    let shared = self.clone();
+                    tokio::spawn(async move {
+                        let _ = shared.open(position).await;
+                        shared.slots[position].is_opening.store(false, Release);
+                    });
+                }
+            }
+            match (best.or(held_up), closed) {
+                (Some((slot, flying, client)), _) => {
+                    if flying == 0 {
+                        slot.answered.store(now, Relaxed);
                     }
                     slot.flying.fetch_add(1, Relaxed);
-                    return Ok(Lent { client, slot, _turn: turn });
+                    return Ok(Lent { client, shared: self, slot, taken: now, is_keyed: lane == 0, _turn: turn });
                 }
                 // none is open (the first request, or the database went away): this request opens one
                 (None, Some(position)) => {
@@ -195,8 +298,10 @@ impl Shared {
                         let opened = self.open(position).await;
                         slot.is_opening.store(false, Release);
                         let client = opened?;
+                        let now = self.now();
+                        slot.answered.store(now, Relaxed);
                         slot.flying.fetch_add(1, Relaxed);
-                        return Ok(Lent { client, slot, _turn: turn });
+                        return Ok(Lent { client, shared: self, slot, taken: now, is_keyed: lane == 0, _turn: turn });
                     }
                     // another request is opening it
                     tokio::time::sleep(Duration::from_millis(2)).await;
@@ -206,8 +311,23 @@ impl Shared {
         }
     }
 
-    async fn open(&self, position: usize) -> Result<std::sync::Arc<Object>, String> {
-        let client = std::sync::Arc::new(self.pool.get().await.map_err(|error| error.to_string())?);
+    // Opens POSTGRES_POOL_WARM of them before the first request, all at once, shared between the
+    // lanes: opening one to a database far away takes a dozen trips, which the first callers
+    // after a start would wait for. One that cannot be opened is only said: it is opened when it
+    // is needed anyway, and the database has already answered (`ping`).
+    pub async fn warm(&self) {
+        let keyed = (POSTGRES_POOL_WARM / 2).clamp(1, POSTGRES_SHARED_KEYED_MAX);
+        let read = POSTGRES_POOL_WARM.saturating_sub(keyed).clamp(1, POSTGRES_SHARED_READ_MAX);
+        let positions = (0..keyed).chain(POSTGRES_SHARED_KEYED_MAX..POSTGRES_SHARED_KEYED_MAX + read);
+        let opened = futures_util::future::join_all(positions.map(|position| self.open(position))).await;
+        let failed = opened.iter().filter(|connection| connection.is_err()).count();
+        if failed > 0 {
+            eprintln!("electron: postgres: {failed} of {} connections could not be opened ahead of the first request", opened.len());
+        }
+    }
+
+    async fn open(&self, position: usize) -> Result<Arc<Object>, String> {
+        let client = Arc::new(self.pool.get().await.map_err(|error| error.to_string())?);
         *self.slots[position].client.write().unwrap_or_else(std::sync::PoisonError::into_inner) = Some(client.clone());
         Ok(client)
     }

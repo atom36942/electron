@@ -8,7 +8,6 @@
 // have. Every statement is fixed, so each is prepared once on a connection and is one trip.
 
 use axum::http::StatusCode;
-use deadpool_postgres::Object;
 use serde_json::Value;
 use tokio_postgres::types::ToSql;
 
@@ -30,11 +29,21 @@ fn failed(error: tokio_postgres::Error) -> Failure {
     }
 }
 
-async fn client(app: &AppState) -> Result<Object, Failure> {
-    app.pool.get().await.map_err(|error| {
-        eprintln!("electron: message: {error}");
-        Failure::new(StatusCode::SERVICE_UNAVAILABLE, "postgres cannot be reached")
-    })
+// Every statement here stands alone: it goes on a connection shared with other requests
+// (`postgres::Shared`). A message sent is one row written, found by its keys.
+async fn client(app: &AppState) -> Result<crate::postgres::Lent<'_>, Failure> {
+    app.shared.get(crate::postgres::Lane::Keyed).await.map_err(unreachable)
+}
+
+// The rest read or change a whole conversation, as long as that is: each shares a connection
+// only while its statement shows itself quick (`Shared::read`).
+async fn reader<'a>(app: &'a AppState, sql: &str) -> Result<crate::postgres::Read<'a>, Failure> {
+    app.shared.read(sql).await.map_err(unreachable)
+}
+
+fn unreachable(error: String) -> Failure {
+    eprintln!("electron: message: {error}");
+    Failure::new(StatusCode::SERVICE_UNAVAILABLE, "postgres cannot be reached")
 }
 
 fn writable(app: &AppState) -> Result<(), Failure> {
@@ -109,7 +118,7 @@ fn page(found: &[tokio_postgres::Row], limit: i64) -> Vec<u8> {
 }
 
 async fn rows(app: &AppState, sql: &str, values: &[&(dyn ToSql + Sync)], limit: i64) -> Result<Vec<u8>, Failure> {
-    let client = client(app).await?;
+    let client = reader(app, sql).await?;
     let statement = crate::postgres::kept(&client, sql, &[]).await.map_err(failed)?;
     Ok(page(&client.query(&statement, values).await.map_err(failed)?, limit))
 }
@@ -168,7 +177,7 @@ pub async fn mark_read(app: &AppState, caller: i64, user: i64) -> Result<Value, 
     writable(app)?;
     let user = other(user, caller)?;
     const SQL: &str = "UPDATE message SET read_at = now(), updated_by_id = $1 WHERE created_by_id = $2 AND received_by_id = $1 AND read_at IS NULL AND NOT is_receiver_deleted";
-    let client = client(app).await?;
+    let client = reader(app, SQL).await?;
     let statement = crate::postgres::kept(&client, SQL, &[]).await.map_err(failed)?;
     Ok(serde_json::json!({"marked": client.execute(&statement, &[&caller, &user]).await.map_err(failed)?}))
 }
@@ -185,7 +194,7 @@ pub async fn thread_delete(app: &AppState, caller: i64, user: i64) -> Result<Val
          hidden AS (UPDATE message m SET is_creator_deleted = m.is_creator_deleted OR m.created_by_id = $1, is_receiver_deleted = m.is_receiver_deleted OR m.received_by_id = $1, updated_by_id = $1 WHERE {THREAD} AND NOT {gone_by_other} RETURNING 1) \
          SELECT (SELECT count(*) FROM removed) + (SELECT count(*) FROM hidden)"
     );
-    let client = client(app).await?;
+    let client = reader(app, &sql).await?;
     let statement = crate::postgres::kept(&client, &sql, &[]).await.map_err(failed)?;
     Ok(serde_json::json!({"deleted": client.query_one(&statement, &[&caller, &user]).await.map_err(failed)?.get::<_, i64>(0)}))
 }

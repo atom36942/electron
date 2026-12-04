@@ -358,7 +358,7 @@ async fn user_check(app: &App, entry: &Entry, headers: &HeaderMap) -> Result<Use
             eprintln!("electron: user check: {error}");
             Failure::new(StatusCode::SERVICE_UNAVAILABLE, "postgres cannot be reached")
         };
-        let client = app.shared.get().await.map_err(failed)?;
+        let client = app.shared.get(crate::postgres::Lane::Keyed).await.map_err(failed)?;
         let statement = crate::postgres::kept(&client, "SELECT role, permissions, deactivated_at IS NOT NULL FROM users WHERE id = $1", &[]).await.map_err(|error| failed(error.to_string()))?;
         let row = client.query_opt(&statement, &[&user.id]).await.map_err(|error| failed(error.to_string()))?.ok_or_else(|| Failure::new(StatusCode::UNAUTHORIZED, "token invalid"))?;
         if row.get::<_, bool>(2) {

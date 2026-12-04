@@ -565,15 +565,22 @@ pub async fn groups(pool: &Pool, table: &Table, request: &GroupRequest) -> Resul
 // `after` is what the caller sends back to get the next page; null on the last one.
 pub async fn rows(shared: &std::sync::Arc<crate::postgres::Shared>, tables: &Tables, table: &Table, request: &Request) -> Result<Vec<u8>, Failure> {
     let plan = plan(table, tables, request).map_err(|message| Failure::new(StatusCode::BAD_REQUEST, message))?;
-    let client = shared.get().await.map_err(|error| {
-        eprintln!("electron: read: {error}");
-        Failure::new(StatusCode::SERVICE_UNAVAILABLE, "postgres cannot be reached")
-    })?;
     // every value is text, said so up front; the statement is kept on the connection (`postgres::kept`)
     let values: Vec<(&(dyn ToSql + Sync), Type)> = plan.values.iter().map(|value| (value as &(dyn ToSql + Sync), Type::TEXT)).collect();
-    let found = crate::postgres::rows(&client, &plan.sql, &values).await.map_err(|error| match error.as_db_error() {
+    let unreachable = |error: String| {
+        eprintln!("electron: read: {error}");
+        Failure::new(StatusCode::SERVICE_UNAVAILABLE, "postgres cannot be reached")
+    };
+    let mut asked = crate::postgres::rows(&*shared.read(&plan.sql).await.map_err(unreachable)?, &plan.sql, &values).await;
+    // the connection went away under the read (the database restarted, or changed over to its
+    // standby): a read changes nothing, so it is asked once more, on another connection
+    if asked.as_ref().is_err_and(tokio_postgres::Error::is_closed) {
+        asked = crate::postgres::rows(&*shared.read(&plan.sql).await.map_err(unreachable)?, &plan.sql, &values).await;
+    }
+    let found = asked.map_err(|error| match error.as_db_error() {
         // a value Postgres cannot turn into the column's type: its own words say which and why
         Some(database) if database.code().code().starts_with("22") => Failure::new(StatusCode::BAD_REQUEST, database.message().to_string()),
+        _ if error.is_closed() => unreachable(error.to_string()),
         _ => crate::response::stopped(&error).unwrap_or_else(|| {
             eprintln!("electron: read: {error}");
             Failure::new(StatusCode::INTERNAL_SERVER_ERROR, "something went wrong")
