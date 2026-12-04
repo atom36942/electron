@@ -161,6 +161,7 @@ const ACCESS_EMPTY: &str = r#"{"DELETE /my/object-delete/{table}": {}, "DELETE /
 struct Deployment {
     folder: PathBuf,
     is_read_only: bool,
+    cors_origin: String,
 }
 
 impl Deployment {
@@ -169,7 +170,7 @@ impl Deployment {
         // Empty on every run: a file left by an earlier run would change the result.
         let _ = std::fs::remove_dir_all(&folder);
         std::fs::create_dir_all(&folder).unwrap();
-        let deployment = Deployment { folder, is_read_only: false };
+        let deployment = Deployment { folder, is_read_only: false, cors_origin: "none".to_string() };
         deployment.api(&api_unlogged());
         deployment.access(ACCESS_EMPTY);
         deployment
@@ -201,7 +202,8 @@ impl Deployment {
             .env("config_root_user_password", root_password())
             .env("config_is_read_only", self.is_read_only.to_string())
             .env("config_signup_role", "2")
-            .env("config_is_behind_proxy", "false");
+            .env("config_is_behind_proxy", "false")
+            .env("config_cors_origin", &self.cors_origin);
         command
     }
 
@@ -1495,4 +1497,61 @@ fn a_cached_route_answers_from_memory_until_its_time_ends() {
 
     sql(&format!("DELETE FROM test WHERE title = '{mark}'"));
     sql(&format!("BEGIN; ALTER TABLE users DISABLE TRIGGER electron_delete_disabled; DELETE FROM users WHERE id IN ({first_id}, {second_id}); ALTER TABLE users ENABLE TRIGGER electron_delete_disabled; COMMIT"));
+}
+
+// config_cors_origin: which pages on another address a browser lets call. `none` (every other
+// test) says nothing to a browser; a list answers only its origins.
+#[test]
+fn a_browser_page_on_a_listed_origin_may_call() {
+    const PORT: u16 = 8070;
+    let raw = |port: u16, method: &str, path: &str, headers: &[(&str, &str)]| {
+        let mut stream = TcpStream::connect(("127.0.0.1", port)).expect("the server accepts a connection");
+        let extra: String = headers.iter().map(|(name, value)| format!("{name}: {value}\r\n")).collect();
+        write!(stream, "{method} {path} HTTP/1.1\r\nHost: localhost\r\n{extra}Content-Length: 0\r\nConnection: close\r\n\r\n").unwrap();
+        let mut response = Vec::new();
+        stream.read_to_end(&mut response).unwrap();
+        String::from_utf8_lossy(&response).to_lowercase()
+    };
+    let mut deployment = Deployment::new("cors");
+    deployment.schema(include_str!("../schema.json"));
+    deployment.cors_origin = "https://app.example.com,http://localhost:5173".to_string();
+    {
+        let _server = deployment.serve(PORT);
+        const MINE: (&str, &str) = ("Origin", "https://app.example.com");
+        const OTHER: (&str, &str) = ("Origin", "https://other.example.com");
+        const ASKS: (&str, &str) = ("Access-Control-Request-Method", "PUT");
+        // the question a browser asks first: answered for a listed origin, with what may be sent
+        let answer = raw(PORT, "OPTIONS", "/my/profile-update", &[MINE, ASKS]);
+        assert!(answer.starts_with("http/1.1 204"), "{answer}");
+        for line in ["access-control-allow-origin: https://app.example.com", "access-control-allow-methods: get, post, put, patch, delete", "access-control-allow-headers: authorization, content-type", "access-control-max-age: 600", "vary: origin"] {
+            assert!(answer.contains(line), "{line} in {answer}");
+        }
+        let answer = raw(PORT, "OPTIONS", "/my/profile-update", &[OTHER, ASKS]);
+        assert!(answer.starts_with("http/1.1 403") && answer.contains("origin not allowed (config_cors_origin)") && !answer.contains("access-control-allow-origin"), "{answer}");
+        // every answer to a listed origin names it, a refusal too; another origin, or none, is named nothing
+        let answer = raw(PORT, "GET", "/health", &[MINE]);
+        assert!(answer.starts_with("http/1.1 200") && answer.contains("access-control-allow-origin: https://app.example.com") && answer.contains("access-control-expose-headers: retry-after, x-cache"), "{answer}");
+        let answer = raw(PORT, "GET", "/my/profile", &[("Origin", "http://localhost:5173")]);
+        assert!(answer.starts_with("http/1.1 401") && answer.contains("access-control-allow-origin: http://localhost:5173"), "{answer}");
+        for headers in [&[OTHER][..], &[]] {
+            let answer = raw(PORT, "GET", "/health", headers);
+            assert!(answer.starts_with("http/1.1 200") && !answer.contains("access-control-allow-origin") && answer.contains("vary: origin"), "{answer}");
+        }
+    }
+    // `*`: any origin; `none`: nothing is said, and the browser's question is no route's method
+    deployment.cors_origin = "*".to_string();
+    {
+        let _server = deployment.serve(PORT);
+        let answer = raw(PORT, "GET", "/health", &[("Origin", "https://anything.example.com")]);
+        assert!(answer.contains("access-control-allow-origin: *") && !answer.contains("vary: origin"), "{answer}");
+    }
+    deployment.cors_origin = "none".to_string();
+    {
+        let _server = deployment.serve(PORT);
+        let answer = raw(PORT, "GET", "/health", &[("Origin", "https://app.example.com")]);
+        assert!(answer.starts_with("http/1.1 200") && !answer.contains("access-control") && !answer.contains("vary: origin"), "{answer}");
+        assert!(raw(PORT, "OPTIONS", "/health", &[("Origin", "https://app.example.com"), ("Access-Control-Request-Method", "GET")]).starts_with("http/1.1 405"));
+    }
+    deployment.cors_origin = "app.example.com".to_string();
+    assert!(deployment.stops(&postgres_url()).1.contains("'config_cors_origin' must be none, *, or origins separated by commas"));
 }

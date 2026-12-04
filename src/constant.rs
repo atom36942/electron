@@ -118,6 +118,13 @@ pub const API_TITLE: &str = "Electron";
 pub const OPENAPI_VERSION: &str = "3.1.0";
 pub const API_METHOD: [&str; 5] = ["GET", "POST", "PUT", "PATCH", "DELETE"];
 pub const RATE_LIMIT_CLEANUP_SEC: u64 = 60;
+// cors: `config_cors_origin` is one of these two words or a list of origins. A browser keeps the
+// answer to its question for this long, and a page reads these headers besides the usual ones.
+pub const CORS_ORIGIN_NONE: &str = "none";
+pub const CORS_ORIGIN_ANY: &str = "*";
+pub const CORS_MAX_AGE_SEC: u64 = 600;
+pub const CORS_ALLOW_HEADER: &str = "authorization, content-type";
+pub const CORS_EXPOSE_HEADER: &str = "retry-after, x-cache";
 // cache: the answers kept in memory. All of them together, one alone (a larger one is not kept),
 // and the longest a route may keep one.
 pub const CACHE_BYTES_MAX: usize = 64 * 1024 * 1024;

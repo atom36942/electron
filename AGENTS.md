@@ -19,7 +19,7 @@ A minimal Postgres-first server in Rust: Postgres and one server, nothing else. 
 ## Settings
 The single source of truth is `src/config.rs`: the `Config` struct holds exactly the settings needed to start the project, each field named as its `.env` key, and nothing else. Anything derived from them (the loaded schema, its shape) is internal and lives in the code that uses it. `src/load.rs` reads and checks them; a test fails when a key is not a field of `Config`. The code reads a setting only as `config.<key>` (`config.config_is_read_only`).
 
-This project has 6 settings, all mandatory, all in `.env`:
+This project has 7 settings, all mandatory, all in `.env`:
 | Key | Value |
 |---|---|
 | `config_postgres_url` | The one Postgres database |
@@ -28,6 +28,7 @@ This project has 6 settings, all mandatory, all in `.env`:
 | `config_is_read_only` | `false`: the main database. `true`: a read replica |
 | `config_signup_role` | The roles anyone may sign up as: `2`, or `2,3`; `none`: no signup. Never role 1 |
 | `config_is_behind_proxy` | `false`: reached directly. `true`: a proxy (Azure, nginx) stands in front |
+| `config_cors_origin` | The origins whose pages a browser lets call: `none`, `*`, or a list (`https://app.example.com,http://localhost:5173`) |
 
 - `.env`: one `key=value` per line, no quotes. A missing, empty, repeated or unknown key stops startup. There is no `.env.example`; this table and `src/config.rs` are the list.
 - A value that fits on one line is written in `.env`. A value with structure is a JSON file beside it, with a fixed name: `schema.json` (the tables), `api.json` (one entry per route) and `access.json` (the columns a route leaves out), read from the folder Electron is started from (`SCHEMA_FILE`, `API_FILE`). How a project extends them is decided once Electron is complete.
@@ -78,6 +79,7 @@ One entry per route, keyed `"METHOD /path"` exactly as `router.rs` lists it. Eve
 | `cache` | `null` or `{"ttl_sec": 60, "is_per_user": false}` | A `GET` route's 200 answer is kept in memory and served again for `ttl_sec` (see Cache) |
 
 - The closed loop, checked at startup (`src/load.rs`): every route has an entry and every entry has a route; ids are unique. A test fails when the repo's `api.json` and the routes differ.
+- `config_cors_origin` (`middleware::cors`, `Cors`): a browser asks before a page on another origin sends a request (`OPTIONS` with `Access-Control-Request-Method`), and hands the page an answer only when it names the page's origin. `none`: nothing is said, so only pages served by Electron itself can call from a browser. A list: the question is answered 204 for a listed origin (the methods, `authorization, content-type`, kept `CORS_MAX_AGE_SEC`) and 403 for another, and every answer to a listed origin names it, a refusal too. `*`: the same for any origin. An origin is `http://` or `https://` with its host and no path. It is a layer around the whole router, so it runs before a route is looked for; a caller that is not a browser (curl, a server) is not concerned. No cookies are used (the token is a header), so credentials are never allowed.
 - One middleware (`middleware::check`) runs before every route, in this order: 1 the entry (`HEAD` uses the `GET` entry), 2 the token, the user, the role, the permission, 3 the rate limit, 4 the cache (an answer kept for the request is sent and the route does not run), 5 the route, 6 the log (a route that crashes answers 500 `something went wrong`; the crash is printed with its file and line). A route behind a token finds the caller as `Extension<User>` (`id`, `role`, `permissions`). Every user is checked the same way: no id skips a check. The root user reaches a route by its role (1) and by the permissions it is given at each start. Nothing else decides whether a request may proceed. A path or method no route has never reaches it.
 - State is in memory, one process: rate limit windows start at a caller's first call; ended ones are removed on a timer. On a token route the token is checked first, so a call without a valid one answers 401 and is not counted; guessing is limited where it happens, on `/login` and `/signup`, by address.
 - The token keys must agree, checked at startup: `is_token: false` needs `role` and `user_check_mode` `null` and `is_permission: false`; `is_token: true` needs a `user_check_mode`; `is_permission: true` needs `postgres`; `role` is never `[]`.

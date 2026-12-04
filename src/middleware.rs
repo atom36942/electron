@@ -14,7 +14,7 @@ use axum::response::{IntoResponse, Response};
 use futures_util::FutureExt;
 use serde::{Deserialize, Serialize};
 
-use crate::constant::{CACHE_HEADER, CACHE_HEADER_HIT, PROXY_ADDRESS_HEADER, RATE_LIMIT_CLEANUP_SEC, REQUEST_BODY_BYTES_MAX};
+use crate::constant::{API_METHOD, CACHE_HEADER, CACHE_HEADER_HIT, CORS_ALLOW_HEADER, CORS_EXPOSE_HEADER, CORS_MAX_AGE_SEC, CORS_ORIGIN_ANY, CORS_ORIGIN_NONE, PROXY_ADDRESS_HEADER, RATE_LIMIT_CLEANUP_SEC, REQUEST_BODY_BYTES_MAX};
 use crate::load::written;
 use crate::log;
 use crate::response::{method_not_allowed, route_not_found, Failure, FailureMessage};
@@ -87,6 +87,70 @@ pub fn bearer(headers: &HeaderMap) -> Result<&str, Failure> {
 pub struct RateLimit {
     pub limit: u32,
     pub window_sec: u64,
+}
+
+// Which pages on another address may call from a browser (`config_cors_origin`). A browser asks
+// before it sends a request from such a page, and refuses to hand the answer to the page unless
+// the answer names the page's origin; a caller that is not a browser is not concerned.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Cors {
+    None,
+    Any,
+    Only(Vec<String>),
+}
+
+impl Cors {
+    pub fn read(text: &str) -> Result<Cors, String> {
+        let wrong = || format!("must be {CORS_ORIGIN_NONE}, {CORS_ORIGIN_ANY}, or origins separated by commas, each http:// or https:// with its host and no path, each once (https://app.example.com)");
+        match text.trim() {
+            CORS_ORIGIN_NONE => return Ok(Cors::None),
+            CORS_ORIGIN_ANY => return Ok(Cors::Any),
+            _ => {}
+        }
+        let mut origins: Vec<String> = Vec::new();
+        for origin in text.split(',').map(str::trim) {
+            let host = origin.strip_prefix("https://").or_else(|| origin.strip_prefix("http://")).ok_or_else(wrong)?;
+            if host.is_empty() || host.contains(|character: char| character == '/' || character.is_whitespace()) || origins.iter().any(|known| known == origin) {
+                return Err(wrong());
+            }
+            origins.push(origin.to_string());
+        }
+        Ok(Cors::Only(origins))
+    }
+
+    // What the answer says to the browser for a request from this origin; nothing: not allowed.
+    fn allow(&self, origin: Option<&str>) -> Option<header::HeaderValue> {
+        match (self, origin?) {
+            (Cors::None, _) => None,
+            (Cors::Any, _) => Some(header::HeaderValue::from_static(CORS_ORIGIN_ANY)),
+            (Cors::Only(origins), origin) => origins.iter().any(|known| known == origin).then(|| header::HeaderValue::from_str(origin).ok()).flatten(),
+        }
+    }
+}
+
+// Around every request, before a route is looked for: the browser's question is answered here
+// (it comes as OPTIONS, which is no route's method), and every answer to an allowed origin names it.
+pub async fn cors(State(app): State<App>, request: Request, next: Next) -> Response {
+    if app.cors == Cors::None {
+        return next.run(request).await;
+    }
+    let allowed = app.cors.allow(request.headers().get(header::ORIGIN).and_then(|origin| origin.to_str().ok()));
+    // the question a browser asks before a request from another origin: answered here, no route runs
+    let is_question = request.method() == Method::OPTIONS && request.headers().contains_key(header::ACCESS_CONTROL_REQUEST_METHOD);
+    let mut response = match (is_question, &allowed) {
+        (true, Some(_)) => (StatusCode::NO_CONTENT, [(header::ACCESS_CONTROL_ALLOW_METHODS, API_METHOD.join(", ")), (header::ACCESS_CONTROL_ALLOW_HEADERS, CORS_ALLOW_HEADER.to_string()), (header::ACCESS_CONTROL_MAX_AGE, CORS_MAX_AGE_SEC.to_string())]).into_response(),
+        (true, None) => Failure::new(StatusCode::FORBIDDEN, "origin not allowed (config_cors_origin)").into_response(),
+        (false, _) => next.run(request).await,
+    };
+    if let Some(allowed) = allowed {
+        response.headers_mut().insert(header::ACCESS_CONTROL_ALLOW_ORIGIN, allowed);
+        response.headers_mut().insert(header::ACCESS_CONTROL_EXPOSE_HEADERS, header::HeaderValue::from_static(CORS_EXPOSE_HEADER));
+    }
+    // the answer differs by who asks, so nothing between keeps one origin's for another
+    if app.cors != Cors::Any {
+        response.headers_mut().append(header::VARY, header::HeaderValue::from_static("origin"));
+    }
+    response
 }
 
 pub async fn check(State(app): State<App>, ConnectInfo(address): ConnectInfo<SocketAddr>, request: Request, next: Next) -> Response {

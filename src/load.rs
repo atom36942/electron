@@ -13,7 +13,8 @@ const KEY_ROOT_USER_PASSWORD: &str = "config_root_user_password";
 const KEY_IS_READ_ONLY: &str = "config_is_read_only";
 const KEY_SIGNUP_ROLE: &str = "config_signup_role";
 const KEY_IS_BEHIND_PROXY: &str = "config_is_behind_proxy";
-const KEYS: [&str; 6] = [KEY_POSTGRES_URL, KEY_TOKEN_SECRET_KEY, KEY_ROOT_USER_PASSWORD, KEY_IS_READ_ONLY, KEY_SIGNUP_ROLE, KEY_IS_BEHIND_PROXY];
+const KEY_CORS_ORIGIN: &str = "config_cors_origin";
+const KEYS: [&str; 7] = [KEY_POSTGRES_URL, KEY_TOKEN_SECRET_KEY, KEY_ROOT_USER_PASSWORD, KEY_IS_READ_ONLY, KEY_SIGNUP_ROLE, KEY_IS_BEHIND_PROXY, KEY_CORS_ORIGIN];
 
 // One source, never both: the `.env` file in the folder Electron is started from; only when that
 // file does not exist, the process environment (how a host such as Azure passes settings).
@@ -136,6 +137,13 @@ fn check(pairs: Vec<(String, String)>) -> Result<(Config, Vec<i16>), Vec<String>
             }
         }
     }
+    // which pages on another address may call from a browser
+    let cors_origin = value(KEY_CORS_ORIGIN);
+    if !cors_origin.is_empty() {
+        if let Err(error) = crate::middleware::Cors::read(&cors_origin) {
+            errors.push(format!("'{KEY_CORS_ORIGIN}' {error}; got '{cors_origin}'"));
+        }
+    }
     if !errors.is_empty() {
         return Err(errors);
     }
@@ -146,6 +154,7 @@ fn check(pairs: Vec<(String, String)>) -> Result<(Config, Vec<i16>), Vec<String>
         config_is_read_only: is_read_only,
         config_signup_role: signup_role_text,
         config_is_behind_proxy: is_behind_proxy,
+        config_cors_origin: cors_origin,
     }, signup_role))
 }
 
@@ -252,7 +261,7 @@ fn api_check(api: &Api, route_keys: &[String]) -> Vec<String> {
 mod tests {
     use super::*;
 
-    const GOOD: &str = "# electron\nconfig_postgres_url=postgres://localhost/electron_agent?sslmode=disable\n\nconfig_token_secret_key=0123456789abcdef0123456789abcdef\nconfig_root_user_password=password-1\nconfig_is_read_only=false\nconfig_signup_role=2,3\nconfig_is_behind_proxy=false\n";
+    const GOOD: &str = "# electron\nconfig_postgres_url=postgres://localhost/electron_agent?sslmode=disable\n\nconfig_token_secret_key=0123456789abcdef0123456789abcdef\nconfig_root_user_password=password-1\nconfig_is_read_only=false\nconfig_signup_role=2,3\nconfig_is_behind_proxy=false\nconfig_cors_origin=none\n";
 
     fn keys(text: &str) -> Result<Config, Vec<String>> {
         check(file_pairs(text)?).map(|(config, _)| config)
@@ -276,7 +285,7 @@ mod tests {
     }
 
     #[test]
-    fn six_keys_are_read() {
+    fn seven_keys_are_read() {
         let config = keys(GOOD).ok().expect("the settings are accepted");
         assert_eq!(config.config_postgres_url, "postgres://localhost/electron_agent?sslmode=disable");
         assert_eq!(config.config_token_secret_key, "0123456789abcdef0123456789abcdef");
@@ -284,6 +293,20 @@ mod tests {
         assert!(!config.config_is_read_only);
         assert_eq!(config.config_signup_role, "2,3");
         assert!(!config.config_is_behind_proxy);
+        assert_eq!(config.config_cors_origin, "none");
+    }
+
+    #[test]
+    fn cors_origins_are_none_any_or_a_list_of_origins() {
+        use crate::middleware::Cors;
+        assert_eq!(Cors::read("none"), Ok(Cors::None));
+        assert_eq!(Cors::read("*"), Ok(Cors::Any));
+        assert_eq!(Cors::read("https://app.example.com, http://localhost:5173"), Ok(Cors::Only(vec!["https://app.example.com".to_string(), "http://localhost:5173".to_string()])));
+        for wrong in ["app.example.com", "https://app.example.com/", "https://app.example.com/page", "https://a.example.com,https://a.example.com", "https://a.example.com,*", "https://", "ftp://a.example.com", "https://a b.example.com", ""] {
+            assert!(Cors::read(wrong).is_err(), "{wrong}");
+        }
+        let text = GOOD.replace("config_cors_origin=none", "config_cors_origin=app.example.com");
+        assert_eq!(keys(&text).err().unwrap(), ["'config_cors_origin' must be none, *, or origins separated by commas, each http:// or https:// with its host and no path, each once (https://app.example.com); got 'app.example.com'"]);
     }
 
     #[test]
@@ -330,7 +353,7 @@ mod tests {
 
     #[test]
     fn line_without_equals_stops() {
-        assert_eq!(errors(&format!("{GOOD}hello\n")), [".env line 9: expected key=value"]);
+        assert_eq!(errors(&format!("{GOOD}hello\n")), [".env line 10: expected key=value"]);
     }
 
     #[test]

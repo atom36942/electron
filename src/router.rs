@@ -175,6 +175,8 @@ pub fn create(app: App) -> Router {
         .layer(axum::extract::DefaultBodyLimit::max(REQUEST_BODY_BYTES_MAX))
         .fallback(async || route_not_found())
         .method_not_allowed_fallback(async || method_not_allowed())
+        // last, so it is around everything: the answers above for no route and no method too
+        .layer(axum::middleware::from_fn_with_state(app.clone(), middleware::cors))
         .with_state(app)
 }
 
