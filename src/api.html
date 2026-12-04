@@ -1237,6 +1237,17 @@ const routeAccess = op => {
     cache: cache?.ttl_sec ? `${cache.ttl_sec} s` : "", cacheTip: cache?.ttl_sec ? `Responses kept ${cache.ttl_sec} s, ${cache.is_per_user ? "per user" : "shared by all callers"}; kept in memory` : ""
   };
 };
+// what a command shows for one of its tables: the rows of its JSON body, and its owner box
+const tableRows = (command, name) => {
+  const table = command.tables?.[name];
+  return Object.entries(table?.properties || {}).map(([key, schema]) => ({ k: key, v: "", t: mapSchemaType(schema), e: getSchemaEnum(schema), req: (table.required || []).includes(key) }));
+};
+const tableOwner = (command, name) => command.tables?.[name]?.owner_column?.[0] || "";
+const tableApply = (command, name) => {
+  if (Object.values(command.tables || {}).some(table => table.properties)) command.j = tableRows(command, name);
+  const owner = command.q.find(x => x.k === "owner");
+  if (owner) owner.v = tableOwner(command, name);
+};
 const createCommandFromOperation = (path, method, op) => {
   const command = { p: path, m: method.toUpperCase(), h: [], q: [], f: [], u: [], j: [], ...routeAccess(op) };
   (op.parameters || []).forEach(param => {
@@ -1247,6 +1258,9 @@ const createCommandFromOperation = (path, method, op) => {
   const bodyContent = op.requestBody?.content;
   command.j = getBodyRows(bodyContent, "application/json", mapSchemaType);
   command.f = getBodyRows(bodyContent, "multipart/form-data", s => s.format === "binary" || s.type === "file" ? "file" : "string");
+  // an object route: the tables access.json writes under it (x-tables). The table box is a list of them (its schema's enum), and what depends on the table follows the one chosen: the body's fields, and the owner column used when none is named
+  command.tables = op["x-tables"] && typeof op["x-tables"] === "object" ? op["x-tables"] : null;
+  if (command.tables) tableApply(command, command.u.find(x => x.k === "table")?.v);
   command._hj = command.j.length > 0 || !!bodyContent?.["application/json"];
   command._hf = command.f.length > 0 || !!bodyContent?.["multipart/form-data"];
   const security = op.security !== undefined ? op.security : SPEC.security || [];
@@ -1295,6 +1309,9 @@ const ParamManager = {
   }
 };
 
+// a JSON body row is sent when it holds something; an empty box is left out, as in the query string. null is sent by choosing the type null
+const jsonSent = x => String(x.v ?? "") !== "" || x.t === "null";
+
 /* ==== cURL text ==== */
 // one shell word in single quotes: quotes, $, backslashes and newlines reach curl unchanged
 const shellQuote = s => `'${String(s).replace(/'/g, `'\\''`)}'`;
@@ -1340,7 +1357,7 @@ const generateCurl = (cmdOrIdx, opts = {}) => {
   else if (jData.length || c._hj) {
     const b = {};
     jData.forEach(x => {
-      if (!x.k) return;
+      if (!x.k || !usePlaceholders && !jsonSent(x)) return;
       try { b[x.k] = usePlaceholders ? placeholder(x) : ParamManager.cast(x.v, x.t, x.k) } catch { b[x.k] = usePlaceholders ? placeholder(x) : x.v }
     });
     body = [`-d ${shellQuote(JSON.stringify(b))}`];
@@ -1744,6 +1761,19 @@ const load = i => {
   if (curr._hf && !UI("formList").children.length) { UI("formSection").classList.add("active"); mkRow(UI("formList")) }
   if (curr._hj && !UI("jsonList").children.length) { UI("jsonSection").classList.add("active"); mkRow(UI("jsonList")) }
   if (curr.raw != null) rawShow(curr.raw);
+  UI("pathList").onchange = event => {    // another table chosen: its body fields and its owner column
+    const row = event.target.closest(".input-row");
+    if (!curr?.tables || row?.querySelector(".row-key")?.value !== "table") return;
+    const name = event.target.value;
+    const owner = [...UI("queryList").querySelectorAll(".input-row")].find(r => r.querySelector(".row-key")?.value === "owner")?.querySelector(".row-val");
+    if (owner) { owner.value = tableOwner(curr, name); owner.dispatchEvent(new Event("input", { bubbles: true })) }
+    if (curr._hj && Object.values(curr.tables).some(table => table.properties)) {
+      UI("jsonList").innerHTML = "";
+      const rows = tableRows(curr, name);
+      rows.forEach(x => mkRow(UI("jsonList"), { ...x, fixed: true }));
+      if (!rows.length) mkRow(UI("jsonList"));
+    }
+  };
   const saved = Store.responses.get(routeKey(curr));
   UI("runnerResetBtn").disabled = !saved;
   if (saved) ResponseView.render(saved.data, saved.status, saved.time, saved.headers);
@@ -1806,7 +1836,7 @@ const executeCurrentApi = async () => {
       opts.body = fd;
     } else if (params.j.length || command._hj) {
       const body = {};
-      params.j.forEach(x => { if (x.k) body[x.k] = ParamManager.cast(x.v, x.t, x.k) });
+      params.j.forEach(x => { if (x.k && jsonSent(x)) body[x.k] = ParamManager.cast(x.v, x.t, x.k) });
       opts.body = JSON.stringify(body);
       h["Content-Type"] = "application/json";
     }

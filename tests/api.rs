@@ -1404,6 +1404,19 @@ fn rows_are_deleted_only_by_who_the_access_file_lets() {
     deployment.access(include_str!("../access.json"));
     deployment.api(&api_unlogged());
     let _server = deployment.serve(PORT);
+    let document: Value = serde_json::from_str(&request(PORT, "GET", "/openapi.json").1).expect("the API list is JSON");
+    // an object route lists the tables access.json writes under it: its table box is a list of
+    // them, and for each the body's fields (a write) and the owner columns (a /my route)
+    let update = &document["paths"]["/my/object-update/{table}"]["put"];
+    assert_eq!(update["parameters"][0], json!({"name": "table", "in": "path", "required": true, "schema": {"type": "string", "enum": ["test"], "default": "test"}}));
+    assert_eq!((&update["x-tables"]["test"]["owner_column"], &update["x-tables"]["test"]["required"]), (&json!(["created_by_id"]), &json!(["id"])));
+    assert_eq!((&update["x-tables"]["test"]["properties"]["id"], &update["x-tables"]["test"]["properties"]["tags"], &update["x-tables"]["test"]["properties"]["metadata"]), (&json!({"type": "integer"}), &json!({"type": "array"}), &json!({"type": "object"})));
+    assert!(update["x-tables"]["test"]["properties"].get("created_at").is_none());
+    assert_eq!(document["paths"]["/my/object-read/{table}"]["get"]["x-tables"], json!({"test": {"owner_column": ["created_by_id"]}}));
+    assert_eq!(document["paths"]["/public/object-read/{table}"]["get"]["x-tables"], json!({"test": {"owner_column": []}}));
+    assert!(document["paths"]["/admin/user-read"]["get"].get("x-tables").is_none());
+    // a route with no table written under it keeps a plain box
+    assert!(document["paths"]["/admin/user-read"]["get"]["parameters"].as_array().unwrap().iter().all(|parameter| parameter["schema"].get("enum").is_none()));
     let mark = format!("electron_test_delete_{}", std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos());
     let signup = |name: &str| {
         let (code, pair) = call(PORT, "POST", "/signup", None, json!({"username": format!("{mark}_{name}"), "password": "password-1", "role": 2}));

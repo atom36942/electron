@@ -38,8 +38,35 @@ fn schema(field: &crate::input::Field) -> Value {
     schema
 }
 
+// The tables `access.json` writes under each object route, by the route's key: for each table the
+// columns its body takes (a write route) and its owner columns (a /my route). The page makes the
+// `table` box a list of them, and fills what depends on the table chosen.
+pub type Tables = std::collections::BTreeMap<String, Value>;
+
+pub fn tables(read: &std::collections::HashMap<&'static str, crate::read::Tables>, write: &crate::object::Writables) -> Tables {
+    let mut all = Tables::new();
+    let is_object = |key: &str| key.contains("{table}");
+    for (route, found) in read.iter().filter(|(route, _)| is_object(route)) {
+        // `users` under an object route is only what a relation may bring, never the table read
+        let named: std::collections::BTreeMap<&str, Value> = found.iter().filter(|(name, _)| **name != crate::schema::TABLE_USERS).map(|(name, table)| (*name, json!({"owner_column": table.owner}))).collect();
+        all.insert(route.to_string(), json!(named));
+    }
+    for (route, found) in write.iter().filter(|(route, _)| is_object(route)) {
+        let named: std::collections::BTreeMap<&str, Value> = found
+            .iter()
+            .map(|(name, table)| {
+                let properties: Map<String, Value> = table.fields().iter().map(|field| (field.name.to_string(), if field.kind == Kind::Json { json!({"type": "object"}) } else { kind(field.kind) })).collect();
+                let required: Vec<&str> = table.fields().iter().filter(|field| field.is_required).map(|field| field.name).collect();
+                (name.as_str(), json!({"properties": properties, "required": required, "owner_column": table.owner()}))
+            })
+            .collect();
+        all.insert(route.to_string(), json!(named));
+    }
+    all
+}
+
 // Each entry's own keys are given as `x-` keys, which is how OpenAPI carries what it has no word for.
-pub fn document(routes: &[Route], api: &Api) -> Vec<u8> {
+pub fn document(routes: &[Route], api: &Api, tables: &Tables) -> Vec<u8> {
     let mut paths: Map<String, Value> = Map::new();
     for route in routes {
         let (method, path) = route.key.split_once(' ').expect("a route key is a method, a space and a path");
@@ -59,6 +86,16 @@ pub fn document(routes: &[Route], api: &Api) -> Vec<u8> {
             "parameters": route.input.path.iter().map(|field| (field, "path")).chain(route.input.query.iter().map(|field| (field, "query"))).map(|(field, place)| json!({"name": field.name, "in": place, "required": field.is_required, "schema": schema(field)})).collect::<Vec<_>>(),
             "responses": {"200": {"description": "ok"}},
         });
+        // an object route: the tables it takes, and its `table` box a list of them, the first shown
+        if let Some(Value::Object(named)) = tables.get(&route.key) {
+            let names: Vec<&String> = named.keys().collect();
+            // with no table written under it, the box stays a plain one
+            if let Some(parameter) = operation["parameters"].as_array_mut().and_then(|parameters| parameters.iter_mut().find(|parameter| !names.is_empty() && parameter["in"] == "path" && parameter["name"] == "table")) {
+                parameter["schema"]["enum"] = json!(names);
+                parameter["schema"]["default"] = json!(names.first());
+            }
+            operation["x-tables"] = json!(named);
+        }
         if let Some(body) = &route.input.body {
             let properties: Map<String, Value> = body.field.iter().map(|field| (field.name.to_string(), kind(field.kind))).collect();
             let required: Vec<&str> = body.field.iter().filter(|field| field.is_required).map(|field| field.name).collect();
@@ -85,7 +122,7 @@ mod tests {
         };
         let routes = [Route { key: "GET /a".to_string(), input: NONE }, Route { key: "POST /a/{name}".to_string(), input: TAKES }];
         let api: Api = serde_json::from_str(r#"{"GET /a": {"id": 1, "is_active": true, "is_token": false, "role": null, "is_permission": false, "user_check_mode": null, "rate_limit": null, "is_log": false, "cache": null}, "POST /a/{name}": {"id": 2, "is_active": false, "is_token": true, "role": [1, 2], "is_permission": true, "user_check_mode": "postgres", "rate_limit": {"limit": 5, "window_sec": 60}, "is_log": false, "cache": null}}"#).unwrap();
-        let document: Value = serde_json::from_slice(&document(&routes, &api)).unwrap();
+        let document: Value = serde_json::from_slice(&document(&routes, &api, &Tables::new())).unwrap();
         assert_eq!(document["info"]["title"], API_TITLE);
         assert_eq!(document["paths"]["/a"]["get"]["x-id"], 1);
         assert_eq!(document["paths"]["/a"]["get"]["x-rate-limit"], Value::Null);

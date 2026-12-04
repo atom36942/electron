@@ -32,6 +32,17 @@ pub struct Writable {
     is_updater_set: bool,
 }
 
+impl Writable {
+    // What the route takes of the table, for the API list: the body's fields and the owner columns.
+    pub fn fields(&self) -> &'static [Field] {
+        self.input.body.as_ref().map_or(&[], |body| body.field)
+    }
+
+    pub fn owner(&self) -> &[String] {
+        &self.owner
+    }
+}
+
 // The tables each write route takes, by the route's key, then by the table's name.
 pub type Writables = HashMap<&'static str, HashMap<String, Writable>>;
 
