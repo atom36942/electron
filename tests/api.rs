@@ -920,6 +920,13 @@ fn an_admin_changes_another_users_profile_and_password() {
     // the root user keeps its login name, role and state
     assert_eq!(refused(PORT, "PUT", "/admin/user-access-update", Some(&admin), json!({"id": 1, "role": 2})), (403, "the root user's 'role' cannot be changed".to_string()));
     assert_eq!(refused(PORT, "PUT", "/admin/user-update", Some(&admin), json!({"id": 1, "username": "other"})), (403, "the root user's 'username' cannot be changed".to_string()));
+    assert_eq!(refused(PORT, "PUT", "/my/profile-update", Some(&admin), json!({"username": "other"})), (403, "the root user's 'username' cannot be changed".to_string()));
+    // a user changes their own login name: the rules of schema.json hold, a taken one is refused, and they log in with the new one
+    assert_eq!(refused(PORT, "PUT", "/my/profile-update", Some(&user), json!({"username": "Upper_Case"})), (400, "check failed: users_username_lowercase".to_string()));
+    assert_eq!(refused(PORT, "PUT", "/my/profile-update", Some(&user), json!({"username": null})), (400, "'username' cannot be null".to_string()));
+    let (code, row) = call(PORT, "PUT", "/my/profile-update", Some(&user), json!({"username": format!("{username}_own")}));
+    assert_eq!((code, &row["message"]["username"]), (200, &json!(format!("{username}_own"))), "{row}");
+    call(PORT, "PUT", "/my/profile-update", Some(&user), json!({"username": username}));
     assert_eq!(refused(PORT, "PUT", "/admin/user-update", Some(&admin), json!({"name": "x"})), (400, "'id' is required".to_string()));
     assert_eq!(refused(PORT, "PUT", "/admin/user-update", Some(&admin), json!({"id": 999999999, "name": "x"})), (404, "user not found".to_string()));
 

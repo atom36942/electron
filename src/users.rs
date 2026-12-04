@@ -261,7 +261,7 @@ pub async fn update(app: &AppState, id: i64, changer: Changer, given: &serde_jso
     }
     // two refusals that hold whoever asks: the root user keeps its login name, role and state (so
     // nobody can lock it out), and its role is given to no one else through a route
-    if let Some(column) = given.keys().find(|column| id == ROOT_USER_ID && !app.users.my_update_column.contains(column)) {
+    if let Some(column) = given.keys().find(|column| id == ROOT_USER_ID && (column.as_str() == "username" || !app.users.my_update_column.contains(column))) {
         return Err(Failure::new(StatusCode::FORBIDDEN, format!("the root user's '{column}' cannot be changed")));
     }
     if let Some(role) = given.get("role").and_then(serde_json::Value::as_i64) {

@@ -164,13 +164,13 @@ mod tests {
         parse(text, &schema()).err().expect("the access file is refused")
     }
 
-    // The repo's access.json: the owner changes name, email and mobile, an admin also the login
-    // name and the parent, and nobody reads the password.
+    // The repo's access.json: the owner changes their login name, name, email and mobile, an admin
+    // also the parent, and nobody reads the password.
     #[test]
     fn the_repo_file_gives_the_users_routes_their_columns() {
         let (schema, access) = (schema(), parse(include_str!("../access.json"), &schema()).expect("the repo's access.json is accepted"));
         let names = |route: &str| users_update_column(&access, &schema, route).into_iter().map(|(name, _)| name).collect::<Vec<_>>();
-        assert_eq!(names(MY_PROFILE_UPDATE), ["name", "email", "mobile"]);
+        assert_eq!(names(MY_PROFILE_UPDATE), ["username", "name", "email", "mobile"]);
         assert_eq!(names(ADMIN_USER_UPDATE), ["username", "name", "email", "mobile", "parent_id"]);
         assert_eq!(users_row(&access, MY_PROFILE), "(to_jsonb(u) - ARRAY['password']::text[])::text");
         let tables = read_tables(&access, &schema, ADMIN_USER_READ);
@@ -180,7 +180,7 @@ mod tests {
     // A project blocks more: a column of its own is then not read, and not taken by the update.
     #[test]
     fn a_project_blocks_more_columns_and_tables_are_closed_unless_written() {
-        let text = include_str!("../access.json").replace(r#""GET /admin/user-read":   {"users": {"blocked_column": ["password"]}}"#, r#""GET /admin/user-read": {"users": {"blocked_column": ["password", "mobile"]}, "message": {"blocked_column": []}}"#).replace(r#"["username", "parent_id", "#, r#"["username", "parent_id", "email", "#);
+        let text = include_str!("../access.json").replace(r#""GET /admin/user-read":   {"users": {"blocked_column": ["password"]}}"#, r#""GET /admin/user-read": {"users": {"blocked_column": ["password", "mobile"]}, "message": {"blocked_column": []}}"#).replace(r#"["parent_id", "password", "role", "#, r#"["parent_id", "username", "email", "password", "role", "#);
         let (schema, access) = (schema(), parse(&text, &schema()).expect("the changed file is accepted"));
         assert_eq!(users_update_column(&access, &schema, MY_PROFILE_UPDATE).into_iter().map(|(name, _)| name).collect::<Vec<_>>(), ["name", "mobile"]);
         let tables = read_tables(&access, &schema, ADMIN_USER_READ);

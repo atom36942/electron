@@ -1,6 +1,6 @@
 {
   "GET /my/profile":        {"users": {"blocked_column": ["password"]}},
-  "PUT /my/profile-update": {"users": {"blocked_column": ["username", "parent_id", "password", "role", "permissions", "deactivated_at", "deactivated_by_id", "deactivated_reason"]}},
+  "PUT /my/profile-update": {"users": {"blocked_column": ["parent_id", "password", "role", "permissions", "deactivated_at", "deactivated_by_id", "deactivated_reason"]}},
   "GET /admin/user-read":   {"users": {"blocked_column": ["password"]}},
   "PUT /admin/user-update": {"users": {"blocked_column": ["password", "role", "permissions", "deactivated_at", "deactivated_by_id", "deactivated_reason"]}}
 }

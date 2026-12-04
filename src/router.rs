@@ -353,6 +353,6 @@ mod tests {
         }
         // the owner takes the same columns but the ones the file blocks for them, and no id
         let fields = users_update_fields(&schema, &access, crate::access::MY_PROFILE_UPDATE, &[]);
-        assert_eq!(fields.iter().map(|field| field.name).collect::<Vec<_>>(), ["name", "email", "mobile", "city", "tags"]);
+        assert_eq!(fields.iter().map(|field| field.name).collect::<Vec<_>>(), ["username", "name", "email", "mobile", "city", "tags"]);
     }
 }
