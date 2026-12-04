@@ -227,13 +227,17 @@ mod tests {
     // columns it has; `users` there is only what a relation may bring, and has no owner.
     #[test]
     fn a_table_written_under_an_object_route_is_reached() {
-        let text = include_str!("../access.json").replace(r#""GET /my/object-read/{table}":      {}"#, r#""GET /my/object-read/{table}": {"message": {"blocked_column": ["description"]}, "users": {"blocked_column": ["password", "email"]}}"#);
+        let text = include_str!("../access.json").replace(r#""GET /my/object-read/{table}":      {"test": {"blocked_column": []}}"#, r#""GET /my/object-read/{table}": {"message": {"blocked_column": ["description"]}, "users": {"blocked_column": ["password", "email"]}}"#);
         let (schema, access) = (schema(), parse(&text, &schema()).expect("the changed file is accepted"));
         let tables = read_tables(&access, &schema, MY_OBJECT_READ, Some(USERS_ACTIVE_ONLY));
         assert_eq!(tables["message"].owner, ["created_by_id", "received_by_id"]);
         assert!(!tables["message"].column.iter().any(|(name, _)| name == "description") && tables["message"].only.is_none());
         assert!(tables[TABLE_USERS].owner.is_empty() && tables[TABLE_USERS].only == Some(USERS_ACTIVE_ONLY) && !tables.contains_key("test"));
-        assert!(read_tables(&access, &schema, ADMIN_OBJECT_READ, None).is_empty());
+        // the repo's file opens the table `test` on every tier, whole, so the routes can be tried
+        for route in [PUBLIC_OBJECT_READ, PRIVATE_OBJECT_READ, ADMIN_OBJECT_READ] {
+            let tables = read_tables(&access, &schema, route, None);
+            assert!(tables.len() == 1 && tables["test"].column.len() == schema.table["test"].column.len(), "{route}");
+        }
     }
 
     // The two routes that show users to others ship with only `id` and `name` open, and never a deactivated user.
