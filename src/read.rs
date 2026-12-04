@@ -24,6 +24,9 @@ pub struct Table {
     pub name: String,
     pub column: Vec<(String, String)>,
     pub key: Option<String>,
+    // a condition every row read must meet, whatever the caller asks, written with `{t}` where the
+    // table's name in the statement goes (`{t}."deactivated_at" IS NULL`); none: every row
+    pub only: Option<&'static str>,
 }
 
 // What the caller sent, each as its text in the query string.
@@ -183,7 +186,8 @@ fn relation(table: &Table, tables: &Tables, entry: &Value) -> Result<(String, St
     if datatype_of(table, from)? != datatype_of(other, to)? {
         return Err(format!("relation: '{from}' and '{other_name}.{to}' are not of the same datatype"));
     }
-    let joined = format!("FROM \"{other_name}\" o WHERE o.\"{to}\" = t.\"{from}\"");
+    let only = other.only.map(|only| format!(" AND {}", only.replace("{t}", "o"))).unwrap_or_default();
+    let joined = format!("FROM \"{other_name}\" o WHERE o.\"{to}\" = t.\"{from}\"{only}");
     let columns = || -> Result<String, String> {
         let names: Vec<&str> = match text("column") {
             Some(named) => named.split(',').map(str::trim).collect(),
@@ -269,8 +273,8 @@ fn plan(table: &Table, tables: &Tables, request: &Request) -> Result<Plan, Strin
         }
     }
 
-    // 2. the rows: every entry of the filter must hold
-    let mut conditions = Vec::new();
+    // 2. the rows: the table's own condition, and every entry of the filter, must hold
+    let mut conditions: Vec<String> = table.only.iter().map(|only| only.replace("{t}", "t")).collect();
     if let Some(filter) = request.filter.as_deref() {
         let Ok(Value::Array(entries)) = serde_json::from_str::<Value>(filter) else { return Err("filter is a JSON list of entries".to_string()) };
         for entry in &entries {
@@ -393,7 +397,7 @@ mod tests {
 
     fn table() -> Table {
         let column = [("id", "bigint"), ("name", "text"), ("role", "smallint"), ("created_at", "timestamptz"), ("tags", "text[]"), ("data", "jsonb")];
-        Table { name: "item".to_string(), column: column.iter().map(|(name, datatype)| (name.to_string(), datatype.to_string())).collect(), key: Some("id".to_string()) }
+        Table { name: "item".to_string(), column: column.iter().map(|(name, datatype)| (name.to_string(), datatype.to_string())).collect(), key: Some("id".to_string()), only: None }
     }
 
     // the tables a relation may reach: `item` itself, and `note`, whose rows belong to an item
@@ -401,7 +405,7 @@ mod tests {
         let note = [("id", "bigint"), ("item_id", "bigint"), ("text", "text"), ("score", "integer"), ("data", "jsonb")];
         let mut tables = Tables::new();
         tables.insert("item", table());
-        tables.insert("note", Table { name: "note".to_string(), column: note.iter().map(|(name, datatype)| (name.to_string(), datatype.to_string())).collect(), key: Some("id".to_string()) });
+        tables.insert("note", Table { name: "note".to_string(), column: note.iter().map(|(name, datatype)| (name.to_string(), datatype.to_string())).collect(), key: Some("id".to_string()), only: None });
         tables
     }
 

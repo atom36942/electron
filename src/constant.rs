@@ -101,8 +101,11 @@ pub const READ_LIST_MAX: usize = 1000;
 pub const READ_RELATION_MAX: usize = 5;
 pub const READ_RELATION_ROWS_DEFAULT: usize = 10;
 pub const READ_RELATION_ROWS_MAX: usize = 100;
-// what `access.json` must block on `users` for the two routes that read it (/my/profile, /admin/user-read)
+// what `access.json` must block on `users` for every route that reads it
 pub const USERS_READ_BLOCKED_COLUMN: [&str; 1] = ["password"];
+// what /public/user-read and /private/user-read read of `users`: never a deactivated user
+// (`{t}` is the table's name in the statement)
+pub const USERS_ACTIVE_ONLY: &str = "{t}.\"deactivated_at\" IS NULL";
 
 // api
 pub const API_TITLE: &str = "Electron";

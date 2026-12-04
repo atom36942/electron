@@ -32,6 +32,9 @@ fn routes() -> Routes {
         .add(Method::GET, "/page/{name}", page, PAGE)
         // pgweb
         .add(Method::POST, "/pgweb", pgweb_action, PGWEB)
+        // public and private: the users as others may see them (off in api.json until a project needs them)
+        .add(Method::GET, "/public/user-read", public_user_read, READ)
+        .add(Method::GET, "/private/user-read", private_user_read, READ)
         // my: the logged-in user; every route here needs the access token
         .add(Method::GET, "/my/profile", my_profile, NONE)
         .add(Method::PUT, "/my/profile-update", my_profile_update, my_profile_update_input())
@@ -255,11 +258,28 @@ async fn admin_user_password_update(State(app): State<App>, Extension(user): Ext
     Ok(ok("password updated"))
 }
 
-// The users, a page at a time: the columns, filter, order and limit the caller asks for; never the password.
-async fn admin_user_read(State(app): State<App>, Query(query): Query<Vec<(String, String)>>) -> Answer {
+// The users, a page at a time: the columns, filter, order and limit the caller asks for; never
+// the password. Which columns, and which other tables through `relation`, is the route's entry in
+// `access.json`.
+async fn user_read(app: &App, route: &str, query: Vec<(String, String)>) -> Answer {
     let request = crate::read::Request::read(query).map_err(|message| Failure::new(StatusCode::BAD_REQUEST, message))?;
-    let table = app.read.get(crate::schema::TABLE_USERS).ok_or_else(|| Failure::new(StatusCode::NOT_FOUND, "table users is not in schema.json"))?;
-    Ok(ok_raw(crate::read::rows(&app.pool, &app.read, table, &request).await?))
+    let tables = app.read.get(route).ok_or_else(|| Failure::new(StatusCode::NOT_FOUND, "the route reads no table"))?;
+    let table = tables.get(crate::schema::TABLE_USERS).ok_or_else(|| Failure::new(StatusCode::NOT_FOUND, "table users is not in schema.json"))?;
+    Ok(ok_raw(crate::read::rows(&app.pool, tables, table, &request).await?))
+}
+
+async fn admin_user_read(State(app): State<App>, Query(query): Query<Vec<(String, String)>>) -> Answer {
+    user_read(&app, crate::access::ADMIN_USER_READ, query).await
+}
+
+// public and private: the users as others may see them, never a deactivated one
+
+async fn public_user_read(State(app): State<App>, Query(query): Query<Vec<(String, String)>>) -> Answer {
+    user_read(&app, crate::access::PUBLIC_USER_READ, query).await
+}
+
+async fn private_user_read(State(app): State<App>, Query(query): Query<Vec<(String, String)>>) -> Answer {
+    user_read(&app, crate::access::PRIVATE_USER_READ, query).await
 }
 
 // A new user: a login name, a password and a role. Answers their row.

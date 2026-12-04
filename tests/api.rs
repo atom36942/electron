@@ -130,7 +130,7 @@ fn api_unlogged() -> String {
     api.to_string()
 }
 
-const ACCESS_EMPTY: &str = r#"{"GET /my/profile": {}, "PUT /my/profile-update": {}, "GET /admin/user-read": {}, "PUT /admin/user-update": {}}"#;
+const ACCESS_EMPTY: &str = r#"{"GET /public/user-read": {}, "GET /private/user-read": {}, "GET /my/profile": {}, "PUT /my/profile-update": {}, "GET /admin/user-read": {}, "PUT /admin/user-update": {}}"#;
 
 // A deployment in its own empty folder: no .env there, so the settings come from the environment.
 struct Deployment {
@@ -1105,4 +1105,43 @@ fn the_access_file_decides_what_the_users_routes_read_and_take() {
     let relation = r#"[{"table":"message","from":"id","to":"created_by_id","take":"count"}]"#;
     assert_eq!(refused(PORT, "GET", &with_query("/admin/user-read", &[("relation", relation)]), Some(&admin), Value::Null), (400, "relation: table 'message' cannot be read".to_string()));
     sql(&format!("BEGIN; ALTER TABLE users DISABLE TRIGGER electron_delete_disabled; DELETE FROM users WHERE username = '{username}'; ALTER TABLE users ENABLE TRIGGER electron_delete_disabled; COMMIT"));
+}
+
+// /public/user-read and /private/user-read ship switched off; switched on, they show others only
+// `id` and `name`, and never a deactivated user.
+#[test]
+fn users_are_shown_to_others_only_when_switched_on() {
+    const PORT: u16 = 8064;
+    let deployment = Deployment::new("user_read");
+    deployment.schema(include_str!("../schema.json"));
+    let mut api: Value = serde_json::from_str(&api_unlogged()).unwrap();
+    assert_eq!((&api["GET /public/user-read"]["is_active"], &api["GET /private/user-read"]["is_active"]), (&json!(false), &json!(false)));
+    api["GET /public/user-read"]["is_active"] = json!(true);
+    api["GET /public/user-read"]["rate_limit"] = Value::Null;
+    api["GET /private/user-read"]["is_active"] = json!(true);
+    deployment.api(&api.to_string());
+    let _server = deployment.serve(PORT);
+    let username = format!("electron_test_shown_{}", std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos());
+    let (code, pair) = call(PORT, "POST", "/signup", None, json!({"username": username, "password": "password-1", "role": 2}));
+    assert_eq!(code, 200, "{pair}");
+    let user = pair["message"]["access_token"].as_str().unwrap().to_string();
+    let (_, row) = call(PORT, "PUT", "/my/profile-update", Some(&user), json!({"name": "Shown To Others", "email": "shown@example.com"}));
+    let id = row["message"]["id"].clone();
+    let mine = with_query("/private/user-read", &[("filter", &format!(r#"[["id","=",{id}]]"#))]);
+
+    // a logged-in user sees id and name; nothing else can be asked for, filtered on or ordered by
+    assert_eq!(call(PORT, "GET", &mine, Some(&user), Value::Null), (200, json!({"status": 1, "message": {"rows": [{"id": id, "name": "Shown To Others"}], "after": null}})));
+    assert_eq!(refused(PORT, "GET", "/private/user-read", None, Value::Null), (401, "token missing".to_string()));
+    for (key, value) in [("column", "id,email"), ("filter", r#"[["email","=","shown@example.com"]]"#), ("order", "username"), ("filter", r#"[["deactivated_at","is null"]]"#)] {
+        assert_eq!(refused(PORT, "GET", &with_query("/private/user-read", &[(key, value)]), Some(&user), Value::Null).0, 400, "{key}={value}");
+    }
+    // without a token the public route answers the same row
+    let public = with_query("/public/user-read", &[("filter", &format!(r#"[["id","=",{id}]]"#))]);
+    assert_eq!(call(PORT, "GET", &public, None, Value::Null).1["message"]["rows"], json!([{"id": id, "name": "Shown To Others"}]));
+    // a deactivated user is shown to nobody by these two, as the row itself or through a relation
+    let relation = r#"[{"table":"users","from":"id","to":"id","take":"count"}]"#;
+    assert_eq!(call(PORT, "GET", &format!("{public}&{}", &with_query("", &[("relation", relation)])[1..]), None, Value::Null).1["message"]["rows"][0]["users_count"], json!(1));
+    sql(&format!("UPDATE users SET deactivated_at = now() WHERE id = {id}"));
+    assert_eq!(call(PORT, "GET", &public, None, Value::Null).1["message"]["rows"], json!([]));
+    sql(&format!("BEGIN; ALTER TABLE users DISABLE TRIGGER electron_delete_disabled; DELETE FROM users WHERE id = {id}; ALTER TABLE users ENABLE TRIGGER electron_delete_disabled; COMMIT"));
 }
