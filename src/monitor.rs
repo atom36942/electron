@@ -216,6 +216,7 @@ fn memory(app: &AppState) -> Vec<u8> {
             {"name": "cache", "kind": "cache", "what": "answers of the routes with cache in api.json", "entries": cache_count, "bytes": cache_bytes, "bytes_max": crate::constant::CACHE_BYTES_MAX},
             {"name": "pages", "kind": "cache", "what": "the pages and the API list, plain and compressed", "entries": app.page.len() + 1, "bytes": kept, "bytes_max": null},
             {"name": "log", "kind": "buffer", "what": "log lines waiting to be written", "entries": app.log.waiting(), "bytes": null, "bytes_max": null},
+            {"name": "create", "kind": "buffer", "what": "rows of creates written later (mode=buffer) waiting to be written", "entries": app.buffer.waiting(), "bytes": null, "bytes_max": null},
             {"name": "rate_limit", "kind": "other", "what": "callers counted in their current window", "entries": app.rate_limit_counters.len(), "bytes": null, "bytes_max": null},
         ],
     })

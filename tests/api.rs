@@ -2292,25 +2292,25 @@ fn the_root_address_serves_the_page_named_in_the_settings() {
     assert_eq!(list["x-page"], json!(["api", "pgweb", "monitor"]));
 }
 
-// A create written later (`mode=buffer`): only for a table whose entry under the route has
-// `buffer_rows`. The caller is answered "buffered" at once; the rows are written together when
-// that many wait (or every few seconds), each with who created it; a row the table refuses is
-// left out alone, and takes no other with it.
+// A create written later (`mode=buffer`): only for a table whose entry under the route says
+// `is_buffer`. The caller is answered "buffered" at once; a worker writes the rows together every
+// few seconds, each with who created it; a row the table refuses is left out alone and takes no
+// other with it; and a server asked to stop writes every row that waits before it does.
 #[test]
 fn rows_are_written_later_where_the_access_file_buffers_the_table() {
     const PORT: u16 = 8081;
     let deployment = Deployment::new("buffer");
     deployment.schema(include_str!("../schema.json"));
     let mut access: Value = serde_json::from_str(include_str!("../access.json")).unwrap();
-    access["POST /my/object-create/{table}"] = json!({"test": {"blocked_column": [], "buffer_rows": 3}});
+    access["POST /my/object-create/{table}"] = json!({"test": {"blocked_column": [], "is_buffer": true}});
     deployment.access(&access.to_string());
     let mut api: Value = serde_json::from_str(&api_unlogged()).unwrap();
     api["POST /my/object-create/{table}"]["rate_limit"] = Value::Null;
     deployment.api(&api.to_string());
-    // where it may not be: on another route, or out of range
+    // where it may not be: on another route, or written as false
     for (route, rule, problem) in [
-        ("PUT /my/object-update/{table}", json!({"test": {"blocked_column": [], "owner_column": ["created_by_id"], "buffer_rows": 3}}), "buffer_rows is only for a table under an object create route"),
-        ("POST /my/object-create/{table}", json!({"test": {"blocked_column": [], "buffer_rows": 0}}), "buffer_rows is a number from 1 to 10000"),
+        ("PUT /my/object-update/{table}", json!({"test": {"blocked_column": [], "owner_column": ["created_by_id"], "is_buffer": true}}), "is_buffer is only for a table under an object create route"),
+        ("POST /my/object-create/{table}", json!({"test": {"blocked_column": [], "is_buffer": false}}), "is_buffer is written only as true"),
     ] {
         let mut wrong = access.clone();
         wrong[route] = rule;
@@ -2320,39 +2320,43 @@ fn rows_are_written_later_where_the_access_file_buffers_the_table() {
         other.access(&wrong.to_string());
         assert!(other.stops(&postgres_url()).1.contains(problem), "{problem}");
     }
-    let _server = deployment.serve(PORT);
+    let mut server = deployment.command(&postgres_url()).env("PORT", PORT.to_string()).stdout(Stdio::null()).stderr(Stdio::null()).spawn().expect("the server binary starts");
+    wait_until_listening(PORT);
     let mark = format!("electron_test_buffer_{}", std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos());
     let (code, pair) = call(PORT, "POST", "/signup", None, json!({"username": mark, "password": "password-1", "role": 2}));
     assert_eq!(code, 200, "{pair}");
     let token = pair["message"]["access_token"].as_str().unwrap().to_string();
     let user_id = call(PORT, "GET", "/my/profile", Some(&token), Value::Null).1["message"]["id"].as_i64().unwrap();
     let written = || sql(&format!("SELECT count(*) FROM test WHERE title = '{mark}'"))[0].parse::<i64>().unwrap();
+    let until = |rows: i64, sec: u64| {
+        let start = std::time::Instant::now();
+        while written() < rows && start.elapsed() < std::time::Duration::from_secs(sec) {
+            std::thread::sleep(std::time::Duration::from_millis(100));
+        }
+        written()
+    };
 
     // the rows are checked as they come, and what is wrong is told to the caller
     assert_eq!(refused(PORT, "POST", "/my/object-create/test?mode=later", Some(&token), json!({"title": mark})), (400, "'mode' is now or buffer".to_string()));
     assert_eq!(refused(PORT, "POST", "/my/object-create/test?mode=buffer", Some(&token), json!({"title": mark, "nothing": 1})).0, 400);
-    assert_eq!(refused(PORT, "POST", "/public/object-create/test?mode=buffer", None, json!({"title": mark})), (400, "table 'test' is not written later here: its entry in access.json has no buffer_rows".to_string()));
+    assert_eq!(refused(PORT, "POST", "/public/object-create/test?mode=buffer", None, json!({"title": mark})), (400, "table 'test' is not written later here: its entry in access.json has no is_buffer".to_string()));
 
-    // two rows wait; the third makes three, and they are written together, each with its creator.
-    // One of them is refused by the table (a rating out of its range): it alone is left out
+    // three rows wait and the worker writes them together, each with its creator. One of them is
+    // refused by the table (a rating out of its range): it alone is left out
     assert_eq!(call(PORT, "POST", "/my/object-create/test?mode=buffer", Some(&token), json!({"title": mark, "rating": 4})), (200, json!({"status": 1, "message": "buffered"})));
     assert_eq!(call(PORT, "POST", "/my/object-create/test?mode=buffer", Some(&token), json!({"title": mark, "rating": 99})).0, 200);
-    assert_eq!(written(), 0);
     assert_eq!(call(PORT, "POST", "/my/object-create/test?mode=buffer", Some(&token), json!({"title": mark, "rating": 5})).0, 200);
-    let start = std::time::Instant::now();
-    while written() < 2 && start.elapsed() < std::time::Duration::from_secs(3) {
-        std::thread::sleep(std::time::Duration::from_millis(50));
-    }
+    assert_eq!(until(2, 8), 2);
     assert_eq!(sql(&format!("SELECT string_agg(rating::text || ' by ' || created_by_id, ', ' ORDER BY rating) FROM test WHERE title = '{mark}'")), [format!("4 by {user_id}, 5 by {user_id}")]);
-    // several rows in one body, and a row that waits alone is written when its time comes
-    assert_eq!(call(PORT, "POST", "/my/object-create/test?mode=buffer", Some(&token), json!({"obj_list": [{"title": mark}, {"title": mark}]})).1["message"], json!("buffered"));
-    let start = std::time::Instant::now();
-    while written() < 4 && start.elapsed() < std::time::Duration::from_secs(8) {
-        std::thread::sleep(std::time::Duration::from_millis(100));
-    }
-    assert_eq!(written(), 4);
     // without `mode`, a create answers its row as always
     assert_eq!(call(PORT, "POST", "/my/object-create/test", Some(&token), json!({"title": mark})).1["message"]["title"], json!(mark));
+
+    // asked to stop with rows waiting (several in one body), the server writes them before it does
+    assert_eq!(call(PORT, "POST", "/my/object-create/test?mode=buffer", Some(&token), json!({"obj_list": [{"title": mark}, {"title": mark}]})).1["message"], json!("buffered"));
+    let before = written();
+    assert!(Command::new("kill").args(["-TERM", &server.id().to_string()]).status().unwrap().success());
+    assert!(server.wait().unwrap().success());
+    assert_eq!((before <= 5, written()), (true, 5));
 
     sql(&format!("DELETE FROM test WHERE title = '{mark}'"));
     sql(&format!("BEGIN; ALTER TABLE users DISABLE TRIGGER electron_delete_disabled; DELETE FROM users WHERE id = {user_id}; ALTER TABLE users ENABLE TRIGGER electron_delete_disabled; COMMIT"));

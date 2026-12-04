@@ -158,7 +158,7 @@ async fn main() {
     // asked to stop (Ctrl+C, or the host's signal): requests in progress finish, then the waiting log lines are written
     serve(listener, router).await;
     if !app.config.config_is_read_only {
-        buffer::flush(&app.pool, &app.buffer).await;
+        buffer::flush_last(&app.pool, &app.buffer).await;
         log::flush(&app.pool, &app.log).await;
     }
     println!("electron: stopped");

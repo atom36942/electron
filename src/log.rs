@@ -48,11 +48,13 @@ pub fn method_code(method: &str) -> i16 {
 pub struct Buffer {
     lines: Mutex<VecDeque<Line>>,
     full: Notify,
+    // held by the one write in progress, so the last write as the server stops comes after it
+    writing: tokio::sync::Mutex<()>,
 }
 
 impl Buffer {
     pub fn new() -> Buffer {
-        Buffer { lines: Mutex::new(VecDeque::new()), full: Notify::new() }
+        Buffer { lines: Mutex::new(VecDeque::new()), full: Notify::new(), writing: tokio::sync::Mutex::new(()) }
     }
 
     pub fn add(&self, mut line: Line) {
@@ -100,6 +102,7 @@ impl Buffer {
 // Writes every waiting line, LOG_FLUSH_ROWS in a statement at most: a statement is held whole in
 // memory, here and by the connection that sent it, so its size has a limit however many lines wait.
 pub async fn flush(pool: &Pool, buffer: &Buffer) {
+    let _writing = buffer.writing.lock().await;
     let mut lines = buffer.take();
     let mut written = 0;
     while written < lines.len() {

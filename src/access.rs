@@ -11,7 +11,7 @@ use std::collections::BTreeMap;
 
 use serde::Deserialize;
 
-use crate::constant::{OBJECT_BUFFER_ROWS_LIMIT, LOG_TABLE, SCHEMA_FILE, SYSTEM_COLUMN, USERS_ACTIVE_ONLY, USERS_READ_BLOCKED_COLUMN, USERS_SYSTEM_COLUMN, USERS_UPDATE_BLOCKED_COLUMN};
+use crate::constant::{LOG_TABLE, SCHEMA_FILE, SYSTEM_COLUMN, USERS_ACTIVE_ONLY, USERS_READ_BLOCKED_COLUMN, USERS_SYSTEM_COLUMN, USERS_UPDATE_BLOCKED_COLUMN};
 use crate::schema::{Schema, TABLE_USERS};
 
 pub const MY_PROFILE: &str = "GET /my/profile";
@@ -156,7 +156,7 @@ struct Written {
     blocked_column: Option<Vec<String>>,
     allowed_column: Option<Vec<String>>,
     owner_column: Option<Vec<String>>,
-    buffer_rows: Option<usize>,
+    is_buffer: Option<bool>,
 }
 
 // A rule as the server keeps it: what is allowed is turned into what is blocked, every other column.
@@ -165,9 +165,9 @@ pub struct Rule {
     // only under a /my route, and there always: the columns that make a row the caller's, the
     // one used when the caller names none (`owner=`) first
     pub owner_column: Option<Vec<String>>,
-    // only under an object create route: the table may be written later there (`mode=buffer`,
-    // `buffer.rs`), and this many rows of it waiting are written at once
-    pub buffer_rows: Option<usize>,
+    // only under an object create route, and written only as true: the table may be written
+    // later there (`mode=buffer`, `buffer.rs`)
+    pub is_buffer: bool,
 }
 
 // `users` under a route that shows it to others: the route's key says so.
@@ -196,7 +196,7 @@ pub fn parse(text: &str, schema: &Schema) -> Result<Access, Vec<String>> {
             }
         };
         let mut entry = BTreeMap::new();
-        for (name, Written { blocked_column, allowed_column, owner_column, buffer_rows }) in written {
+        for (name, Written { blocked_column, allowed_column, owner_column, is_buffer }) in written {
             let blocked_column = match (blocked_column, allowed_column, is_users_shown(&key, &name)) {
                 (Some(blocked), None, false) => blocked,
                 (None, Some(allowed), true) => {
@@ -221,7 +221,10 @@ pub fn parse(text: &str, schema: &Schema) -> Result<Access, Vec<String>> {
                     continue;
                 }
             };
-            entry.insert(name, Rule { blocked_column, owner_column, buffer_rows });
+            if is_buffer == Some(false) {
+                errors.push(format!("'{key}': table '{name}': is_buffer is written only as true (a table without it is never written later)"));
+            }
+            entry.insert(name, Rule { blocked_column, owner_column, is_buffer: is_buffer == Some(true) });
         }
         access.insert(key, entry);
     }
@@ -260,10 +263,8 @@ fn check(access: &Access, schema: &Schema) -> Vec<String> {
             if is_delete && table.is_delete_disabled {
                 errors.push(format!("'{key}': table '{name}' is delete disabled in '{SCHEMA_FILE}'"));
             }
-            match rule.buffer_rows {
-                Some(_) if !is_object_write || is_update || is_delete => errors.push(format!("'{key}': table '{name}': buffer_rows is only for a table under an object create route")),
-                Some(rows) if !(1..=OBJECT_BUFFER_ROWS_LIMIT).contains(&rows) => errors.push(format!("'{key}': table '{name}': buffer_rows is a number from 1 to {OBJECT_BUFFER_ROWS_LIMIT}")),
-                _ => {}
+            if rule.is_buffer && (!is_object_write || is_update || is_delete) {
+                errors.push(format!("'{key}': table '{name}': is_buffer is only for a table under an object create route"));
             }
             if is_delete && !rule.blocked_column.is_empty() {
                 errors.push(format!("'{key}': table '{name}': blocked_column is empty for a delete, which takes no column"));
@@ -460,7 +461,7 @@ mod tests {
     #[test]
     fn every_problem_of_the_file_is_named() {
         assert!(refused("[]")[0].starts_with("not a valid access file"));
-        assert_eq!(refused(r#"{"GET /my/profile": {"users": {"blocked": []}}}"#), ["'GET /my/profile': unknown field `blocked`, expected one of `blocked_column`, `allowed_column`, `owner_column`, `buffer_rows`"]);
+        assert_eq!(refused(r#"{"GET /my/profile": {"users": {"blocked": []}}}"#), ["'GET /my/profile': unknown field `blocked`, expected one of `blocked_column`, `allowed_column`, `owner_column`, `is_buffer`"]);
         let entry = |read: &str| format!(r#"{{"GET /my/profile": {read}, "PUT /my/profile-update": {{"users": {{"blocked_column": ["password", "role", "permissions", "deactivated_at", "deactivated_by_id", "deactivated_reason"]}}}}, "GET /admin/user-read": {{"users": {{"blocked_column": ["password"]}}}}, "GET /public/user-read": {{"users": {{"allowed_column": ["id"]}}}}, "GET /private/user-read": {{"users": {{"allowed_column": ["id"]}}}}, "GET /public/object-read/{{table}}": {{}}, "GET /private/object-read/{{table}}": {{"users": {{"allowed_column": ["id", "password"]}}}}, "GET /my/object-read/{{table}}": {{}}, "GET /admin/object-read/{{table}}": {{}}, "POST /public/object-create/{{table}}": {{"users": {{"blocked_column": []}}, "log_api": {{"blocked_column": []}}}}, "POST /my/object-create/{{table}}": {{}}, "POST /admin/object-create/{{table}}": {{}}, "PUT /my/object-update/{{table}}": {{}}, "PUT /admin/object-update/{{table}}": {{}}, "DELETE /my/object-delete/{{table}}": {{}}, "DELETE /admin/object-delete/{{table}}": {{}}, "GET /public/object-export/{{table}}": {{}}, "GET /private/object-export/{{table}}": {{}}, "GET /my/object-export/{{table}}": {{}}, "GET /admin/object-export/{{table}}": {{"users": {{"blocked_column": ["password"]}}}}, "GET /public/object-group/{{table}}": {{}}, "GET /private/object-group/{{table}}": {{}}, "GET /my/object-group/{{table}}": {{}}, "GET /admin/object-group/{{table}}": {{}}, "POST /admin/object-import-create/{{table}}": {{}}, "PUT /admin/object-import-update/{{table}}": {{}}, "POST /admin/object-import-delete/{{table}}": {{}}}}"#);
         assert_eq!(
             refused(&entry(r#"{"users": {"blocked_column": ["nothing", "name", "name"]}, "test": {"blocked_column": []}, "none": {"blocked_column": []}}"#).replace(r#""role", "#, "")),
