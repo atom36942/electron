@@ -27,8 +27,8 @@ pub struct Table {
     // a condition every row read must meet, whatever the caller asks, written with `{t}` where the
     // table's name in the statement goes (`{t}."deactivated_at" IS NULL`); none: every row
     pub only: Option<&'static str>,
-    // the columns that say whose row it is, the one used by default first (`OWNER_COLUMN`, as the
-    // table has them); none: the table has no owner, and is read whole where rows are owned
+    // the columns that say whose row it is, the one used by default first (the table's
+    // `owner_column` in access.json); none: the table has no owner, and is read whole where rows are owned
     pub owner: Vec<String>,
 }
 
