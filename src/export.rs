@@ -14,8 +14,10 @@ use tokio::sync::mpsc;
 use crate::constant::{EXPORT_CHUNK_BYTES, EXPORT_QUEUE_CHUNKS, EXPORT_TIMEOUT_SEC};
 use crate::response::Failure;
 
-// `copy_sql`: the statement `read::export_sql` made. `name`: the file's name, without `.csv`.
-pub async fn csv(pool: &Pool, copy_sql: String, name: &str) -> Result<Response, Failure> {
+// `copy_sql`: the `COPY ... TO STDOUT` statement. `name`: the file's name, without `.csv`.
+// `is_callers_sql`: the statement holds SQL the caller wrote (`query.rs`), so whatever Postgres
+// refuses in it is answered in its own words.
+pub async fn csv(pool: &Pool, copy_sql: String, name: &str, is_callers_sql: bool) -> Result<Response, Failure> {
     let client = pool.get().await.map_err(|error| {
         eprintln!("electron: export: {error}");
         Failure::new(StatusCode::SERVICE_UNAVAILABLE, "postgres cannot be reached")
@@ -26,6 +28,8 @@ pub async fn csv(pool: &Pool, copy_sql: String, name: &str) -> Result<Response, 
     tokio::spawn(async move {
         let cancel = client.cancel_token();
         let work = async {
+            // an export only reads, whatever its statement calls: Postgres refuses a write in it
+            client.batch_execute("BEGIN READ ONLY").await?;
             let mut rows = std::pin::pin!(client.copy_out(copy_sql.as_str()).await?);
             let mut chunk = Vec::with_capacity(EXPORT_CHUNK_BYTES + 4096);
             while let Some(row) = rows.try_next().await? {
@@ -40,13 +44,15 @@ pub async fn csv(pool: &Pool, copy_sql: String, name: &str) -> Result<Response, 
         };
         match tokio::time::timeout(Duration::from_secs(EXPORT_TIMEOUT_SEC), work).await {
             Ok(Ok(())) => {}
-            Ok(Err(error)) => drop(sender.send(Err(refused(&error))).await),
+            Ok(Err(error)) => drop(sender.send(Err(refused(&error, is_callers_sql))).await),
             // over the time: the statement is stopped on the server too
             Err(_) => {
                 let _ = cancel.cancel_query(crate::postgres::tls()).await;
                 let _ = sender.send(Err(Failure::new(StatusCode::GATEWAY_TIMEOUT, format!("the export was stopped after {EXPORT_TIMEOUT_SEC} seconds")))).await;
             }
         }
+        // the transaction ends here whatever happened, and with it anything the statement set
+        let _ = client.batch_execute("ROLLBACK").await;
     });
     // what Postgres refuses, it refuses before the first row: answered as a refusal, not as a file
     let first = match receiver.recv().await {
@@ -58,8 +64,9 @@ pub async fn csv(pool: &Pool, copy_sql: String, name: &str) -> Result<Response, 
     Ok((headers, Body::from_stream(chunks)).into_response())
 }
 
-fn refused(error: &tokio_postgres::Error) -> Failure {
+fn refused(error: &tokio_postgres::Error, is_callers_sql: bool) -> Failure {
     match error.as_db_error() {
+        Some(database) if is_callers_sql => Failure::new(StatusCode::BAD_REQUEST, database.message().to_string()),
         // a value Postgres cannot turn into the column's type: its own words say which and why
         Some(database) if database.code().code().starts_with("22") => Failure::new(StatusCode::BAD_REQUEST, database.message().to_string()),
         _ => {

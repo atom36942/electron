@@ -86,6 +86,12 @@ impl Store {
     }
 
     // The answers whose time has ended are dropped, so one never asked for again does not stay.
+    // How many answers are kept, and what they take of the limit.
+    pub fn held(&self) -> (usize, usize) {
+        let inner = self.inner.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        (inner.items.len(), inner.bytes)
+    }
+
     pub fn cleanup(&self, now: Instant) {
         let mut inner = self.inner.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
         let ended: Vec<String> = inner.items.iter().filter(|(_, item)| item.expires <= now).map(|(key, _)| key.clone()).collect();

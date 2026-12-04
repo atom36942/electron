@@ -100,6 +100,9 @@ pub const LOG_METHOD: [(&str, i16); 5] = [("GET", 1), ("POST", 2), ("PUT", 3), (
 // what a line holds, as `schema.json` must list it
 pub const LOG_COLUMN: [(&str, &str); 8] = [("created_at", "timestamptz"), ("created_by_id", "bigint"), ("api_id", "smallint"), ("method", "smallint"), ("status_code", "smallint"), ("response_time_ms", "integer"), ("ip_address", "text"), ("error", "text")];
 
+// the routes that read the log: each needs the table while it is on
+pub const LOG_READ_ROUTE: [&str; 2] = ["GET /my/api-usage", "GET /admin/monitor"];
+
 // read: a route that reads rows of a table
 pub const READ_LIMIT_DEFAULT: usize = 100;
 pub const READ_LIMIT_MAX: usize = 1000;
@@ -131,6 +134,17 @@ pub const EXPORT_ROW_MAX: usize = 1_000_000;
 pub const EXPORT_CHUNK_BYTES: usize = 65536;
 pub const EXPORT_QUEUE_CHUNKS: usize = 16;
 pub const EXPORT_TIMEOUT_SEC: u64 = 300;
+// query: SQL an admin writes, run read-only (`query.rs`). How long a read may run (a file: as any
+// export), and the name of the file sent.
+pub const QUERY_TIMEOUT_SEC: u64 = 30;
+pub const QUERY_FILE_NAME: &str = "query";
+// monitor: the reads of the API log (`monitor.rs`). The days a user's usage covers and the hours
+// the monitor covers when none is named (the most is what the log keeps: LOG_RETENTION_DAY), how
+// many of the last server errors are listed, and how long one read may run.
+pub const USAGE_DAY_DEFAULT: i32 = 7;
+pub const MONITOR_HOUR_DEFAULT: i32 = 24;
+pub const MONITOR_ERROR_ROWS: usize = 20;
+pub const MONITOR_TIMEOUT_SEC: u64 = 10;
 // what `access.json` must block on `users` for every route that reads it
 pub const USERS_READ_BLOCKED_COLUMN: [&str; 1] = ["password"];
 // what /public/user-read and /private/user-read read of `users`: never a deactivated user

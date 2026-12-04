@@ -3,7 +3,7 @@
 use std::collections::BTreeMap;
 
 use crate::config::Config;
-use crate::constant::{MESSAGE_COLUMN, MESSAGE_TABLE, CACHE_TTL_SEC_MAX, API_FILE, API_METHOD, ENV_FILE, LOG_COLUMN, LOG_TABLE, ENV_KEY_PREFIX, ROOT_USER_PASSWORD_LENGTH_MIN, ROOT_USER_ROLE, SCHEMA_FILE, SIGNUP_ROLE_NONE, TOKEN_SECRET_KEY_LENGTH_MIN};
+use crate::constant::{MESSAGE_COLUMN, MESSAGE_TABLE, CACHE_TTL_SEC_MAX, API_FILE, API_METHOD, ENV_FILE, LOG_COLUMN, LOG_READ_ROUTE, LOG_TABLE, ENV_KEY_PREFIX, ROOT_USER_PASSWORD_LENGTH_MIN, ROOT_USER_ROLE, SCHEMA_FILE, SIGNUP_ROLE_NONE, TOKEN_SECRET_KEY_LENGTH_MIN};
 use crate::middleware::{Api, Entry, UserCheckMode};
 use crate::schema::{self, Schema};
 
@@ -159,16 +159,18 @@ fn check(pairs: Vec<(String, String)>) -> Result<(Config, Vec<i16>), Vec<String>
     }, signup_role))
 }
 
-// A route that is logged needs the table its lines go to, with the columns a line holds.
+// A route that is logged needs the table its lines go to, with the columns a line holds; so does
+// a route that reads the log (`monitor.rs`) while it is on.
 fn log_check(api: &Api, schema: &Schema) -> Result<(), Vec<String>> {
-    if !api.values().any(|entry| entry.is_log) {
+    let is_read = api.iter().any(|(key, entry)| entry.is_active && LOG_READ_ROUTE.contains(&key.as_str()));
+    if !is_read && !api.values().any(|entry| entry.is_log) {
         return Ok(());
     }
     let columns = schema.table.get(LOG_TABLE).map(|table| &table.column);
     let errors: Vec<String> = LOG_COLUMN
         .iter()
         .filter(|(name, datatype)| !columns.is_some_and(|columns| columns.iter().any(|column| &column.name == name && &column.datatype == datatype)))
-        .map(|(name, datatype)| format!("'{API_FILE}': a route has is_log true, so '{SCHEMA_FILE}' needs table '{LOG_TABLE}' with column '{name}' of datatype {datatype}"))
+        .map(|(name, datatype)| format!("'{API_FILE}': a route has is_log true or reads the log, so '{SCHEMA_FILE}' needs table '{LOG_TABLE}' with column '{name}' of datatype {datatype}"))
         .collect();
     if errors.is_empty() { Ok(()) } else { Err(errors) }
 }

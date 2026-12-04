@@ -8,11 +8,13 @@ mod load;
 mod log;
 mod message;
 mod middleware;
+mod monitor;
 mod migrate;
 mod object;
 mod openapi;
 mod pgweb;
 mod postgres;
+mod query;
 mod read;
 mod response;
 mod router;
@@ -33,7 +35,7 @@ pub struct AppState {
     pub api: middleware::Api,
     pub signup_role: Vec<i16>,
     pub openapi: response::Kept,
-    pub page: [(&'static str, response::Kept); 2],
+    pub page: [(&'static str, response::Kept); 3],
     pub rate_limit_counters: middleware::RateLimitCounters,
     pub log: log::Buffer,
     // the tables each read route may reach, by the route's key
@@ -43,6 +45,8 @@ pub struct AppState {
     pub write: object::Writables,
     pub cache: cache::Store,
     pub cors: middleware::Cors,
+    // when the server started, for the monitor
+    pub started: std::time::Instant,
 }
 
 pub type App = Arc<AppState>;
@@ -107,8 +111,8 @@ async fn main() {
     let read: std::collections::HashMap<&'static str, read::Tables> = access::READ_ROUTE.iter().map(|(route, users_only)| (*route, access::read_tables(&access, &postgres_schema, route, *users_only))).collect();
     let write = object::writables(&access, &postgres_schema, &access::WRITE_ROUTE);
     let openapi = response::Kept::new(openapi::document(&router::list(), &api, &openapi::tables(&read, &write)), "application/json");
-    let page = [(pgweb::PAGE_NAME, response::Kept::new(pgweb::PAGE, HTML)), (openapi::PAGE_NAME, response::Kept::new(openapi::PAGE, HTML))];
-    let app: App = Arc::new(AppState { config, pool, pgweb: pgweb::Pgweb::new(), api, signup_role, openapi, page, rate_limit_counters: middleware::RateLimitCounters::new(), log: log::Buffer::new(), read, users: access::Users::new(&access, &postgres_schema), write, cache: cache::Store::new(constant::CACHE_BYTES_MAX, constant::CACHE_ANSWER_BYTES_MAX), cors });
+    let page = [(pgweb::PAGE_NAME, response::Kept::new(pgweb::PAGE, HTML)), (openapi::PAGE_NAME, response::Kept::new(openapi::PAGE, HTML)), (monitor::PAGE_NAME, response::Kept::new(monitor::PAGE, HTML))];
+    let app: App = Arc::new(AppState { config, pool, pgweb: pgweb::Pgweb::new(), api, signup_role, openapi, page, rate_limit_counters: middleware::RateLimitCounters::new(), log: log::Buffer::new(), read, users: access::Users::new(&access, &postgres_schema), write, cache: cache::Store::new(constant::CACHE_BYTES_MAX, constant::CACHE_ANSWER_BYTES_MAX), cors, started: std::time::Instant::now() });
     middleware::rate_limit_cleanup_start(app.clone());
     // the log is written and cleaned only where the database can be written
     if !app.config.config_is_read_only && app.api.values().any(|entry| entry.is_log) {

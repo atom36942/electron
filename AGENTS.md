@@ -145,7 +145,7 @@ Every route is listed there once with what it takes (`.add(Method::GET, "/page/{
 | `POST /signup` | A new user (see Users). |
 | `POST /login` | A token pair. |
 | `POST /token-refresh` | A new token pair for the refresh token. |
-| `GET /page/{name}` | A page packed inside the program: `pgweb`, `api`. |
+| `GET /page/{name}` | A page packed inside the program: `pgweb`, `api`, `monitor`. |
 | `POST /pgweb` | One PgWeb action, named in the body (see PgWeb). |
 | `GET /public/user-read` | Users as anyone may see them (`id`, `name`), never a deactivated one. Off as shipped. |
 | `GET /private/user-read` | The same for any logged-in user. Off as shipped. |
@@ -153,11 +153,14 @@ Every route is listed there once with what it takes (`.add(Method::GET, "/page/{
 | `GET /private/object-read/{table}` | The same for any logged-in user. |
 | `GET /public/object-group/{table}` | A table's rows counted by the values of columns, for anyone. |
 | `GET /private/object-group/{table}` | The same for any logged-in user. |
+| `GET /public/object-export/{table}` | A table's rows as a CSV file, for anyone. Off as shipped. |
+| `GET /private/object-export/{table}` | The same for any logged-in user. Off as shipped. |
 | `POST /public/object-create/{table}` | One new row of a table `access.json` writes under it, by anyone; no creator. |
 | `GET /my/profile` | The user's own row. |
 | `PUT /my/profile-update` | The user's own `username`, `name`, `email`, `mobile`. |
 | `PUT /my/password-update` | The user's own password. |
 | `PUT /my/account-deactivate` | The user's own account, switched off, with a reason. |
+| `GET /my/api-usage` | The caller's own calls of the last `day` days, counted by route. |
 | `GET /my/object-read/{table}` | The caller's own rows of a table (`owner`: which column says so). |
 | `GET /my/object-group/{table}` | The caller's own rows counted by the values of columns. |
 | `GET /my/object-export/{table}` | The caller's own rows as a CSV file, every one found. |
@@ -169,6 +172,9 @@ Every route is listed there once with what it takes (`.add(Method::GET, "/page/{
 | `GET /my/message-thread` | One conversation, a page at a time. |
 | `PUT /my/message-mark-read` | A conversation, marked read. |
 | `DELETE /my/message-thread-delete` | A conversation, deleted for the caller alone. |
+| `GET /admin/monitor` | The server, the database and the traffic of the last `hour` hours; the root role. |
+| `POST /admin/query-read` | One SQL statement of the caller's, run read-only: its rows. The root role; off as shipped. |
+| `POST /admin/query-export` | The same as a CSV file. The root role; off as shipped. |
 | `GET /admin/user-read` | The users, a page at a time (see Read). |
 | `POST /admin/user-create` | A new user: `username`, `password`, `role`. |
 | `PUT /admin/user-update` | Another user's columns, every one not blocked. |
@@ -231,20 +237,33 @@ The rows of a table counted by the values of columns: `GET /<tier>/object-group/
 - Measured on the development machine against a local database: about 200,000 rows grouped in 0.015 s.
 
 ## Export (`src/export.rs`, `read::export_sql`)
-A read sent as a file: `GET /my/object-export/{table}` (the caller's own rows) and `GET /admin/object-export/{table}` (every row); no public or private one. Each has its own entry in `access.json`, in the shape of its tier's `object-read` (the table, `blocked_column`, and `owner_column` under `/my`), so a table can be read and not exported, or exported with fewer columns. `users` is never written under them.
+A read sent as a file: `GET /my/object-export/{table}` (the caller's own rows), `GET /admin/object-export/{table}` (every row), and `GET /public/object-export/{table}` and `GET /private/object-export/{table}`, which ship switched off (`is_active`). Every export runs inside a read-only transaction. Each has its own entry in `access.json`, in the shape of its tier's `object-read` (the table, `blocked_column`, and `owner_column` under `/my`), so a table can be read and not exported, or exported with fewer columns. `users` is never written under them.
 - The query string is a read's without pages: `column`, `filter`, `order`, `limit`, and `owner` under `/my`. Every row found is sent: `limit` is `EXPORT_ROW_MAX` (1,000,000) unless less is asked. `after` and `relation` are refused.
 - CSV, written by Postgres itself: the read becomes one `COPY (SELECT ...) TO STDOUT WITH (FORMAT csv, HEADER true)`, its first line the columns' names, and what Postgres sends is passed on in chunks (`EXPORT_CHUNK_BYTES`). No row is read by Electron and none is held, so a large file costs the server no memory; a slow caller slows Postgres, it does not fill a buffer (`EXPORT_QUEUE_CHUNKS`). `COPY` takes no values beside it, so each value of the read is written into the statement as a quoted text (`E'...'`, a quote and a backslash doubled), which Postgres turns into its column's type as it does for a read.
 - What is refused is refused before the first row, as a JSON answer and not a file: a column that cannot be read, a filter value Postgres cannot turn into its column's type (400, its words). An export running past `EXPORT_TIMEOUT_SEC` (300) is stopped, on the server too. The answer is `text/csv` named after the table (`test.csv`), never kept (`no-store`).
 - Measured on the development machine against a local database: 193,853 rows (13 MB) in 0.06 s, the first byte after 1 ms.
+
+## Query (`src/query.rs`)
+SQL the caller writes, run so that it can only read: `POST /admin/query-read` answers its rows (`{"rows": [...]}`, at most `READ_LIMIT_MAX`), `POST /admin/query-export` sends them as a CSV file (`query.csv`, at most `EXPORT_ROW_MAX`, sent by `export.rs`). The body is `{"query": "SELECT ..."}`. `access.json` does not apply: the statement reaches every table and column the database user does, the password hashes too. So both ship switched off (`is_active: false`) with `role: [1]`; a project that switches one on decides who holds its permission.
+- One statement that answers rows: Postgres is asked, by preparing the statement alone before anything runs (it prepares only one whole statement, so its brackets, quotes and comments all close and it cannot end the statement it is put inside). Nothing is decided by reading the text. A `;` at its end is taken; `$1` is refused.
+- It runs as `SELECT * FROM (<query>) LIMIT n` inside a read-only transaction, where Postgres refuses every write whatever the statement calls (`nextval`, a function that writes, `DELETE ... RETURNING`). The transaction is always rolled back, so nothing the statement set (`set_config`) stays on the connection.
+- What Postgres refuses is answered in its own words (400): the statement is the caller's to correct. A read is stopped past `QUERY_TIMEOUT_SEC` (30, 504), a file past `EXPORT_TIMEOUT_SEC`.
+
+## Monitor (`src/monitor.rs`, `src/monitor.html`)
+The API log read back. Both routes only read, inside a read-only transaction stopped past `MONITOR_TIMEOUT_SEC` (10, 504), and both need `log_api` while they are on (startup stops otherwise). The log is written every `LOG_FLUSH_SEC`, so the newest calls show a few seconds late; a route with `is_log: false` is not counted.
+- `GET /my/api-usage`: the caller's own calls of the last `day` days (`USAGE_DAY_DEFAULT` 7, at most `LOG_RETENTION_DAY`): `{"day", "count", "failed_count", "api": [{"api": "GET /my/profile", "count", "failed_count", "last_at"}]}`, the most called route first; failed is 400 and above. It reads by the index `created_by_id, created_at` of `log_api`.
+- `GET /admin/monitor`: one answer of three parts for the last `hour` hours (`MONITOR_HOUR_DEFAULT` 24, at most 720). `server`: version, `uptime_sec`, `memory_bytes` (null where the system does not say), the routes on, the connection pool, the cache, the log lines waiting. `postgres`: version, database, size, connections, each table with its estimated rows and size. `log`: `total`, `by_api`, `by_status_code` and `by_hour`, each with `count`, `failed_count` (400 and above), `error_count` (500 and above) and where it applies `avg_ms`, `p95_ms`, `max_ms`, and `error`, the last `MONITOR_ERROR_ROWS` (20) answers of 500 and above. The log is read once for all of them (`GROUPING SETS`). It ships with `role: [1]` and is not logged itself.
+- `/page/monitor` shows that answer: a login for the root role (kept in the page's own `localStorage` key `monitor`), the period (hour, day, 7 days, 30 days), tiles, requests by hour (by day past three days) and the tables. It is a page like the others: open to anyone, with nothing on it until the login.
+- Measured on the development machine against a local database of 194,000 log lines: the monitor in 0.08 s for a day and 0.12 s for 30 days; a user's usage in 0.01 s.
 
 ## API log (`src/log.rs`, table `log_api`)
 One row per request to a route whose entry has `is_log: true`, whatever its answer (also 401, 403, 429 and a route switched off).
 - A row holds: `created_at` (when the request arrived), `created_by_id` (the token's user, or null), `api_id` (the route's id), `method` (1 GET, 2 POST, 3 PUT, 4 PATCH, 5 DELETE), `status_code`, `response_time_ms`, `ip_address` (the caller, as the rate limit sees it), `error` (the failure's message, cut at `LOG_ERROR_LENGTH_MAX`). Never a body or a query string, so no password or personal data reaches the log.
 - A request never waits for it: its line goes into memory (`log::Buffer`) and the lines are written together in one statement, every `LOG_FLUSH_SEC` (5) or as soon as `LOG_FLUSH_ROWS` (5000) wait: few big writes, not many small ones. Lines that could not be written wait for the next try, up to `LOG_BUFFER_ROWS_MAX`; beyond it the oldest are dropped.
 - Asked to stop (Ctrl+C, or the host's terminate signal), the server finishes the requests in progress, writes the waiting lines and ends. Killed outright, it loses at most the last `LOG_FLUSH_SEC` of lines.
-- `log_api` is set for fast writes and little storage: its only index besides the primary key is a `brin` on `created_at` (kilobytes for millions of rows, since rows arrive in time order), which is also what the cleanup and a search by time use. Add a btree in `schema.json` only when a real query needs one; each costs write speed and about as much space as the rows.
+- `log_api` is set for fast writes and little storage: its indexes besides the primary key are a `btree` on `created_by_id, created_at` (a user's own usage, `monitor.rs`) and a `brin` on `created_at` (kilobytes for millions of rows, since rows arrive in time order), which is also what the cleanup and a search by time use. Add a btree in `schema.json` only when a real query needs one; each costs write speed and about as much space as the rows.
 - Rows older than `LOG_RETENTION_DAY` (30) are deleted at start and then once a day. These values are constants (`LOG_*`), not keys of `schema.json`: that file holds only what becomes SQL.
-- Startup stops when a route has `is_log: true` and `schema.json` has no `log_api` with the columns of `LOG_COLUMN`. A route id is 1 to 32767, the range of `log_api.api_id`.
+- Startup stops when a route has `is_log: true`, or a route that reads the log is on (`LOG_READ_ROUTE`), and `schema.json` has no `log_api` with the columns of `LOG_COLUMN`. A route id is 1 to 32767, the range of `log_api.api_id`.
 - On a read replica (`config_is_read_only`) nothing is logged: nothing can be written there.
 
 ## Users (`src/users.rs`, `src/token.rs`)
@@ -259,7 +278,7 @@ Username and password only. The names are fixed: `/signup`, `/login` and `/token
 - `/my/profile` answers every column but the ones `access.json` blocks for it (`password`), and is the one place `last_active_at` is written (a page calls it when the user opens it), in the same trip as the read; on a read replica (`config_is_read_only`) it only reads. `/my/profile-update` takes every column of `users` that Electron does not fill itself and `access.json` does not block for it (as shipped: `username`, `name`, `email`, `mobile`), each of its column's kind; a column not among them is refused. A key left out is unchanged, `null` clears it. A column added to `users` in `schema.json` is the owner's to change until it is blocked there. `/my/password-update` takes the new password and answers a new pair (every refresh token made before stops working); the root user is refused (its password is `config_root_user_password`).
 
 ### Tiers
-A route's first path part says whose data it touches. `users` and messages are touched by routes written for a use, one by one. Other tables are read and written by the object routes, one per tier and action, where `access.json` opens them. Built: read, group, export, create, update, delete, import.
+A route's first path part says whose data it touches. `users` and messages are touched by routes written for a use, one by one. Other tables are read and written by the object routes, one per tier and action, where `access.json` opens them. Built: read, group, export, create, update, delete, import. Beside them, for the root role: the monitor, and SQL run read-only (query).
 | Tier | Token | Touches |
 |---|---|---|
 | index (`/login`, `/signup`, `/token-refresh`) | None; each takes a credential and answers tokens | |

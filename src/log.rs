@@ -55,6 +55,11 @@ impl Buffer {
         }
     }
 
+    // How many lines wait to be written.
+    pub fn waiting(&self) -> usize {
+        self.lines.lock().expect("no code panics while holding this lock").len()
+    }
+
     fn take(&self) -> Vec<Line> {
         std::mem::take(&mut *self.lines.lock().expect("no code panics while holding this lock"))
     }

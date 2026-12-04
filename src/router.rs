@@ -40,12 +40,15 @@ fn routes() -> Routes {
         .add(Method::GET, "/private/object-read/{table}", private_object_read, OBJECT_READ)
         .add(Method::GET, "/public/object-group/{table}", public_object_group, OBJECT_GROUP)
         .add(Method::GET, "/private/object-group/{table}", private_object_group, OBJECT_GROUP)
+        .add(Method::GET, "/public/object-export/{table}", public_object_export, OBJECT_EXPORT)
+        .add(Method::GET, "/private/object-export/{table}", private_object_export, OBJECT_EXPORT)
         .add(Method::POST, "/public/object-create/{table}", public_object_create, OBJECT_CREATE)
         // my: the logged-in user; every route here needs the access token
         .add(Method::GET, "/my/profile", my_profile, NONE)
         .add(Method::PUT, "/my/profile-update", my_profile_update, my_profile_update_input())
         .add(Method::PUT, "/my/password-update", my_password_update, MY_PASSWORD_UPDATE)
         .add(Method::PUT, "/my/account-deactivate", my_account_deactivate, MY_ACCOUNT_DEACTIVATE)
+        .add(Method::GET, "/my/api-usage", my_api_usage, API_USAGE)
         .add(Method::GET, "/my/object-read/{table}", my_object_read, MY_OBJECT_READ)
         .add(Method::GET, "/my/object-group/{table}", my_object_group, MY_OBJECT_GROUP)
         .add(Method::GET, "/my/object-export/{table}", my_object_export, MY_OBJECT_EXPORT)
@@ -59,6 +62,10 @@ fn routes() -> Routes {
         .add(Method::PUT, "/my/message-mark-read", my_message_mark_read, MESSAGE_MARK_READ)
         .add(Method::DELETE, "/my/message-thread-delete", my_message_thread_delete, MESSAGE_THREAD_DELETE)
         // admin: another user's row, named by `id` in the body; who may call is in api.json
+        .add(Method::GET, "/admin/monitor", admin_monitor, MONITOR)
+        // SQL the caller writes, run read-only: off in api.json until a project needs it
+        .add(Method::POST, "/admin/query-read", admin_query_read, QUERY)
+        .add(Method::POST, "/admin/query-export", admin_query_export, QUERY)
         .add(Method::GET, "/admin/user-read", admin_user_read, READ)
         .add(Method::POST, "/admin/user-create", admin_user_create, ADMIN_USER_CREATE)
         .add(Method::PUT, "/admin/user-update", admin_user_update, admin_user_update_input())
@@ -151,6 +158,11 @@ const MESSAGE_INBOX: Input = Input { file: None, path: &[], query: &[PAGE_LIMIT,
 const MESSAGE_THREAD: Input = Input { file: None, path: &[], query: &[OTHER_USER, PAGE_LIMIT, PAGE_AFTER], body: None, is_bearer: false };
 const MESSAGE_MARK_READ: Input = body(&[OTHER_USER]);
 const MESSAGE_THREAD_DELETE: Input = Input { file: None, path: &[], query: &[OTHER_USER], body: None, is_bearer: false };
+// The caller's calls of the last `day` days; the server's traffic of the last `hour` hours.
+const API_USAGE: Input = Input { file: None, path: &[], query: &[Field { name: "day", kind: Kind::Int, is_required: false, default: Some("7") }], body: None, is_bearer: false };
+const MONITOR: Input = Input { file: None, path: &[], query: &[Field { name: "hour", kind: Kind::Int, is_required: false, default: Some("24") }], body: None, is_bearer: false };
+// One SQL statement that answers rows.
+const QUERY: Input = body(&[text("query", true)]);
 // A table's rows counted by the values of columns: `group` names them; `sum`, `avg`, `min` and
 // `max` each take one column; `limit` is how many groups, the largest first.
 const GROUP: Field = text("group", true);
@@ -323,7 +335,7 @@ async fn object_export(app: &App, route: &str, name: &str, query: Vec<(String, S
     let (tables, table, mut request) = object_request(app, route, name, query, owner)?;
     request.is_export = true;
     let copy_sql = crate::read::export_sql(table, tables, &request).map_err(|message| Failure::new(StatusCode::BAD_REQUEST, message))?;
-    crate::export::csv(&app.pool, copy_sql, name).await
+    crate::export::csv(&app.pool, copy_sql, name, false).await
 }
 
 // What a read of a table asks for: the table as the route may read it, and the request.
@@ -371,6 +383,14 @@ async fn my_object_group(State(app): State<App>, Extension(user): Extension<User
 
 async fn admin_object_group(State(app): State<App>, Path(table): Path<String>, Query(query): Query<Vec<(String, String)>>) -> Answer {
     object_group(&app, crate::access::ADMIN_OBJECT_GROUP, &table, query, None).await
+}
+
+async fn public_object_export(State(app): State<App>, Path(table): Path<String>, Query(query): Query<Vec<(String, String)>>) -> Answer {
+    object_export(&app, crate::access::PUBLIC_OBJECT_EXPORT, &table, query, None).await
+}
+
+async fn private_object_export(State(app): State<App>, Path(table): Path<String>, Query(query): Query<Vec<(String, String)>>) -> Answer {
+    object_export(&app, crate::access::PRIVATE_OBJECT_EXPORT, &table, query, None).await
 }
 
 async fn my_object_export(State(app): State<App>, Extension(user): Extension<User>, Path(table): Path<String>, Query(query): Query<Vec<(String, String)>>) -> Answer {
@@ -489,6 +509,11 @@ async fn admin_object_import_delete(State(app): State<App>, Extension(user): Ext
 
 // my
 
+// The caller's own calls, counted by route (`monitor.rs`).
+async fn my_api_usage(State(app): State<App>, Extension(user): Extension<User>, Query(query): Query<Vec<(String, String)>>) -> Answer {
+    Ok(ok_raw(crate::monitor::usage(&app, user.id, query).await?))
+}
+
 // The user's own row.
 async fn my_profile(State(app): State<App>, Extension(user): Extension<User>) -> Answer {
     Ok(ok_raw(users::profile(&app, user.id).await?))
@@ -514,6 +539,23 @@ async fn my_account_deactivate(State(app): State<App>, Extension(user): Extensio
 }
 
 // admin
+
+// The server, the database and the traffic, as the monitor page shows them (`monitor.rs`).
+async fn admin_monitor(State(app): State<App>, Query(query): Query<Vec<(String, String)>>) -> Answer {
+    Ok(ok_raw(crate::monitor::report(&app, query).await?))
+}
+
+// One SQL statement of the caller's, run so that it can only read (`query.rs`): its rows, or
+// the same as a CSV file.
+async fn admin_query_read(State(app): State<App>, body: String) -> Answer {
+    let input = QUERY.read(&body)?;
+    Ok(ok_raw(crate::query::read(&app, input.text("query")).await?))
+}
+
+async fn admin_query_export(State(app): State<App>, body: String) -> Answer {
+    let input = QUERY.read(&body)?;
+    crate::query::export(&app, input.text("query")).await
+}
 
 // Another user's columns, every one that is not blocked; answers their row as it is now.
 async fn admin_user_update(State(app): State<App>, Extension(user): Extension<User>, body: String) -> Answer {

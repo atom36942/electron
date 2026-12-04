@@ -57,7 +57,7 @@ impl Query {
         Ok(Query(pairs))
     }
 
-    fn number(&self, key: &str) -> Result<Option<i64>, Failure> {
+    pub fn number(&self, key: &str) -> Result<Option<i64>, Failure> {
         match self.0.iter().find(|(name, _)| name == key) {
             None => Ok(None),
             Some((_, text)) => text.parse::<i64>().map(Some).map_err(|_| refuse(format!("'{key}' must be a whole number"))),

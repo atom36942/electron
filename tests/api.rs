@@ -152,14 +152,15 @@ fn api_unlogged() -> String {
     for (key, entry) in api.as_object_mut().unwrap() {
         entry["is_log"] = json!(false);
         // and the message routes off, which need the table `message`; the test of them switches them on
-        if key.contains(" /my/message-") {
+        // (and the two that read the log, which need the table `log_api`)
+        if key.contains(" /my/message-") || ["GET /my/api-usage", "GET /admin/monitor"].contains(&key.as_str()) {
             entry["is_active"] = json!(false);
         }
     }
     api.to_string()
 }
 
-const ACCESS_EMPTY: &str = r#"{"POST /admin/object-import-create/{table}": {}, "PUT /admin/object-import-update/{table}": {}, "POST /admin/object-import-delete/{table}": {}, "GET /public/object-group/{table}": {}, "GET /private/object-group/{table}": {}, "GET /my/object-group/{table}": {}, "GET /admin/object-group/{table}": {}, "GET /my/object-export/{table}": {}, "GET /admin/object-export/{table}": {}, "DELETE /my/object-delete/{table}": {}, "DELETE /admin/object-delete/{table}": {}, "PUT /my/object-update/{table}": {}, "PUT /admin/object-update/{table}": {}, "POST /public/object-create/{table}": {}, "POST /my/object-create/{table}": {}, "POST /admin/object-create/{table}": {}, "GET /public/object-read/{table}": {}, "GET /private/object-read/{table}": {}, "GET /my/object-read/{table}": {}, "GET /admin/object-read/{table}": {}, "GET /public/user-read": {}, "GET /private/user-read": {}, "GET /my/profile": {}, "PUT /my/profile-update": {}, "GET /admin/user-read": {}, "PUT /admin/user-update": {}}"#;
+const ACCESS_EMPTY: &str = r#"{"GET /public/object-export/{table}": {}, "GET /private/object-export/{table}": {}, "POST /admin/object-import-create/{table}": {}, "PUT /admin/object-import-update/{table}": {}, "POST /admin/object-import-delete/{table}": {}, "GET /public/object-group/{table}": {}, "GET /private/object-group/{table}": {}, "GET /my/object-group/{table}": {}, "GET /admin/object-group/{table}": {}, "GET /my/object-export/{table}": {}, "GET /admin/object-export/{table}": {}, "DELETE /my/object-delete/{table}": {}, "DELETE /admin/object-delete/{table}": {}, "PUT /my/object-update/{table}": {}, "PUT /admin/object-update/{table}": {}, "POST /public/object-create/{table}": {}, "POST /my/object-create/{table}": {}, "POST /admin/object-create/{table}": {}, "GET /public/object-read/{table}": {}, "GET /private/object-read/{table}": {}, "GET /my/object-read/{table}": {}, "GET /admin/object-read/{table}": {}, "GET /public/user-read": {}, "GET /private/user-read": {}, "GET /my/profile": {}, "PUT /my/profile-update": {}, "GET /admin/user-read": {}, "PUT /admin/user-update": {}}"#;
 
 // A deployment in its own empty folder: no .env there, so the settings come from the environment.
 struct Deployment {
@@ -1939,4 +1940,137 @@ fn several_rows_are_written_from_one_body() {
 
     sql(&format!("DELETE FROM test WHERE code = '{mark}'"));
     sql(&format!("BEGIN; ALTER TABLE users DISABLE TRIGGER electron_delete_disabled; DELETE FROM users WHERE id IN ({first_id}, {second_id}); ALTER TABLE users ENABLE TRIGGER electron_delete_disabled; COMMIT"));
+}
+
+// The log read back: a user's own calls counted by route, and the monitor for the root role.
+#[test]
+fn the_log_is_read_by_its_user_and_by_the_monitor() {
+    const PORT: u16 = 8076;
+    let deployment = Deployment::new("monitor");
+    deployment.schema(include_str!("../schema.json"));
+    deployment.access(include_str!("../access.json"));
+    deployment.api(include_str!("../api.json"));
+    let _server = deployment.serve(PORT);
+    let mark = format!("electron_test_monitor_{}", std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos());
+    let signup = |name: &str| {
+        let (code, pair) = call(PORT, "POST", "/signup", None, json!({"username": format!("{mark}_{name}"), "password": "password-1", "role": 2}));
+        assert_eq!(code, 200, "{pair}");
+        let token = pair["message"]["access_token"].as_str().unwrap().to_string();
+        let id = call(PORT, "GET", "/my/profile", Some(&token), Value::Null).1["message"]["id"].as_i64().unwrap();
+        (token, id)
+    };
+    let ((first, first_id), (second, second_id)) = (signup("a"), signup("b"));
+    for _ in 0..2 {
+        assert_eq!(call(PORT, "GET", "/my/profile", Some(&first), Value::Null).0, 200);
+    }
+    assert_eq!(call(PORT, "PUT", "/my/profile-update", Some(&first), json!({"name": " "})).0, 400);
+    // the lines are written together every few seconds
+    let written = |id: i64, count: usize| (0..100).any(|_| sql(&format!("SELECT count(*) FROM log_api WHERE created_by_id = {id}"))[0].parse::<usize>().unwrap() >= count || { std::thread::sleep(Duration::from_millis(100)); false });
+    assert!(written(first_id, 4) && written(second_id, 1), "the log lines are written");
+
+    // my: the caller's own calls, the most called route first, with how many failed
+    let (code, usage) = call(PORT, "GET", "/my/api-usage", Some(&first), Value::Null);
+    assert_eq!(code, 200, "{usage}");
+    let usage = &usage["message"];
+    assert_eq!((&usage["day"], &usage["count"], &usage["failed_count"]), (&json!(7), &json!(4), &json!(1)));
+    let line = |position: usize| (usage["api"][position]["api"].as_str().unwrap(), usage["api"][position]["count"].as_i64().unwrap(), usage["api"][position]["failed_count"].as_i64().unwrap());
+    assert_eq!((line(0), line(1), usage["api"].as_array().unwrap().len()), (("GET /my/profile", 3, 0), ("PUT /my/profile-update", 1, 1), 2));
+    assert!(usage["api"][0]["last_at"].is_string());
+    let (_, other) = call(PORT, "GET", "/my/api-usage?day=1", Some(&second), Value::Null);
+    assert_eq!((&other["message"]["count"], other["message"]["api"].as_array().unwrap().len()), (&json!(1), 1));
+    for (query, message) in [("day=0", "day is a number from 1 to 30"), ("day=31", "day is a number from 1 to 30"), ("day=x", "'day' must be a whole number"), ("hour=1", "'hour' is not accepted")] {
+        assert_eq!(refused(PORT, "GET", &format!("/my/api-usage?{query}"), Some(&first), Value::Null), (400, message.to_string()));
+    }
+    assert_eq!(refused(PORT, "GET", "/my/api-usage", None, Value::Null), (401, "token missing".to_string()));
+
+    // admin: the monitor, for the root role alone
+    assert_eq!(refused(PORT, "GET", "/admin/monitor", Some(&first), Value::Null), (403, "role not allowed".to_string()));
+    let admin = root_token(PORT);
+    let (code, report) = call(PORT, "GET", "/admin/monitor", Some(&admin), Value::Null);
+    assert_eq!(code, 200, "{report}");
+    let report = &report["message"];
+    assert!(report["server"]["version"].is_string() && report["server"]["uptime_sec"].is_u64() && report["server"]["pool"]["size_max"] == json!(20) && report["server"]["cache"]["bytes_max"].is_u64(), "{}", report["server"]);
+    assert!(report["server"]["route_count"].as_u64().unwrap() > report["server"]["route_active_count"].as_u64().unwrap());
+    assert!(report["postgres"]["bytes"].as_u64().unwrap() > 0 && report["postgres"]["table"].as_array().unwrap().iter().any(|table| table["name"] == "log_api"), "{}", report["postgres"]);
+    let log = &report["log"];
+    assert!(log["hour"] == json!(24) && log["total"]["count"].as_i64().unwrap() >= 5 && log["total"]["failed_count"].as_i64().unwrap() >= 1 && log["total"]["p95_ms"].is_i64(), "{}", log["total"]);
+    assert!(log["by_api"].as_array().unwrap().iter().any(|line| line["api"] == "GET /my/profile" && line["count"].as_i64().unwrap() >= 4 && line["avg_ms"].is_i64()));
+    assert!(log["by_status_code"].as_array().unwrap().iter().any(|line| line["status_code"] == json!(400)) && log["by_hour"].as_array().unwrap().iter().all(|line| line["at"].is_string()) && log["error"].is_array());
+    assert_eq!(call(PORT, "GET", "/admin/monitor?hour=720", Some(&admin), Value::Null).1["message"]["log"]["hour"], json!(720));
+    assert_eq!(refused(PORT, "GET", "/admin/monitor?hour=721", Some(&admin), Value::Null), (400, "hour is a number from 1 to 720".to_string()));
+    // the page that shows it is a page like the others; what it shows needs the login
+    let (code, page) = request(PORT, "GET", "/page/monitor");
+    assert!(code == 200 && page.contains("<title>Monitor</title>"));
+
+    sql(&format!("DELETE FROM log_api WHERE created_by_id IN ({first_id}, {second_id})"));
+    sql(&format!("BEGIN; ALTER TABLE users DISABLE TRIGGER electron_delete_disabled; DELETE FROM users WHERE id IN ({first_id}, {second_id}); ALTER TABLE users ENABLE TRIGGER electron_delete_disabled; COMMIT"));
+}
+
+// SQL the root role writes is run so that it only reads; the two routes, and the public and
+// private exports, ship switched off.
+#[test]
+fn an_admin_runs_sql_that_only_reads() {
+    const PORT: u16 = 8077;
+    const OFF: [&str; 4] = ["POST /admin/query-read", "POST /admin/query-export", "GET /public/object-export/{table}", "GET /private/object-export/{table}"];
+    let mut api: Value = serde_json::from_str(&api_unlogged()).unwrap();
+    for key in OFF {
+        assert_eq!(api[key]["is_active"], json!(false), "{key} ships switched off");
+        api[key]["is_active"] = json!(true);
+    }
+    let deployment = Deployment::new("query");
+    deployment.schema(include_str!("../schema.json"));
+    deployment.access(include_str!("../access.json"));
+    deployment.api(&api.to_string());
+    let _server = deployment.serve(PORT);
+    let mark = format!("electron_test_query_{}", std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos());
+    let (_, pair) = call(PORT, "POST", "/signup", None, json!({"username": format!("{mark}_a"), "password": "password-1", "role": 2}));
+    let user = pair["message"]["access_token"].as_str().expect("the user signs up").to_string();
+    let user_id = call(PORT, "GET", "/my/profile", Some(&user), Value::Null).1["message"]["id"].as_i64().unwrap();
+    let admin = root_token(PORT);
+    let id = call(PORT, "POST", "/admin/object-create/test", Some(&admin), json!({"title": "plain", "code": mark})).1["message"]["id"].as_i64().expect("the row is created");
+    let read = |query: &str| call(PORT, "POST", "/admin/query-read", Some(&admin), json!({"query": query}));
+    let refuse = |query: &str| refused(PORT, "POST", "/admin/query-read", Some(&admin), json!({"query": query}));
+
+    // rows as JSON, in the statement's own columns; a `;` or a comment at its end is taken
+    let select = format!("SELECT t.id, t.title, u.username FROM test t JOIN users u ON u.id = t.created_by_id WHERE t.code = '{mark}'");
+    assert_eq!(read(&select), (200, json!({"status": 1, "message": {"rows": [{"id": id, "title": "plain", "username": "admin"}]}})));
+    assert_eq!(read(&format!("{select}; ")).0, 200);
+    assert_eq!(read(&format!("WITH found AS ({select}) SELECT count(*) AS count FROM found -- how many")).1["message"]["rows"], json!([{"count": 1}]));
+    assert_eq!(read("SELECT g FROM generate_series(1, 2000) g").1["message"]["rows"].as_array().unwrap().len(), 1000);
+
+    // what is not one statement that only reads, each named
+    assert_eq!(refuse(&format!("DELETE FROM test WHERE code = '{mark}'")), (400, "'query' must be a statement that answers rows (SELECT)".to_string()));
+    assert_eq!(refuse(&format!("DELETE FROM test WHERE code = '{mark}' RETURNING id")), (400, "'query' must be a SELECT".to_string()));
+    assert_eq!(refuse(&format!("WITH gone AS (DELETE FROM test WHERE code = '{mark}' RETURNING id) SELECT * FROM gone")), (400, "WITH clause containing a data-modifying statement must be at the top level".to_string()));
+    assert_eq!(refuse(&format!("SELECT 1; DELETE FROM test WHERE code = '{mark}'")), (400, "cannot insert multiple commands into a prepared statement".to_string()));
+    assert_eq!(refuse(&format!("SELECT 1) x; DELETE FROM test WHERE code = '{mark}'; --")).0, 400);
+    assert_eq!(refuse("SELECT nextval(pg_get_serial_sequence('test', 'id'))"), (400, "cannot execute nextval() in a read-only transaction".to_string()));
+    assert_eq!(refuse("SELECT $1::text"), (400, "'query' takes no $1: write the value in the statement".to_string()));
+    assert_eq!(refuse("SHOW search_path"), (400, "'query' must be a SELECT".to_string()));
+    assert_eq!(refuse(" ; "), (400, "'query' is empty".to_string()));
+    assert_eq!(refuse("SELECT nothing FROM test"), (400, "column \"nothing\" does not exist".to_string()));
+    assert_eq!(refused(PORT, "POST", "/admin/query-read", Some(&admin), json!({"sql": "SELECT 1"})).0, 400);
+    assert_eq!(refused(PORT, "POST", "/admin/query-read", Some(&user), json!({"query": "SELECT 1"})), (403, "role not allowed".to_string()));
+    // what a statement sets is gone with it: the next one reads as before
+    assert_eq!(read("SELECT set_config('search_path', 'nothing', false)").0, 200);
+    assert_eq!(read(&select).0, 200);
+    assert_eq!(sql(&format!("SELECT count(*) FROM test WHERE code = '{mark}'")), ["1"]);
+
+    // the same as a CSV file
+    let file = |query: &str| send(PORT, "POST", "/admin/query-export", &[("Authorization", &format!("Bearer {admin}")), ("Content-Type", "application/json")], &json!({"query": query}).to_string());
+    assert_eq!(file(&format!("SELECT id, title FROM test WHERE code = '{mark}';")), (200, format!("id,title\n{id},plain\n")));
+    let (code, answer) = file("SELECT nextval(pg_get_serial_sequence('test', 'id'))");
+    assert!(code == 400 && answer.contains("cannot execute nextval() in a read-only transaction"), "{answer}");
+    let (code, answer) = file(&format!("DELETE FROM test WHERE code = '{mark}' RETURNING id"));
+    assert!(code == 400 && answer.contains("'query' must be a SELECT"), "{answer}");
+    assert_eq!(sql(&format!("SELECT count(*) FROM test WHERE code = '{mark}'")), ["1"]);
+
+    // a table as a file for anyone, and for anyone logged in, once switched on
+    let export = |tier: &str, token: Option<&str>| send(PORT, "GET", &with_query(&format!("/{tier}/object-export/test"), &[("column", "id,title"), ("filter", &format!(r#"[["code","=","{mark}"]]"#))]), &token.map(|token| ("Authorization", format!("Bearer {token}"))).iter().map(|(name, value)| (*name, value.as_str())).collect::<Vec<_>>(), "");
+    assert_eq!(export("public", None), (200, format!("id,title\n{id},plain\n")));
+    assert_eq!(export("private", Some(&user)), (200, format!("id,title\n{id},plain\n")));
+    assert_eq!(refused(PORT, "GET", "/private/object-export/test", None, Value::Null), (401, "token missing".to_string()));
+
+    sql(&format!("DELETE FROM test WHERE code = '{mark}'"));
+    sql(&format!("BEGIN; ALTER TABLE users DISABLE TRIGGER electron_delete_disabled; DELETE FROM users WHERE id = {user_id}; ALTER TABLE users ENABLE TRIGGER electron_delete_disabled; COMMIT"));
 }

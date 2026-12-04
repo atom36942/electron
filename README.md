@@ -2,7 +2,7 @@
 
 A small, fast server for a Postgres database, written in Rust. One server and one database, nothing else: no Redis, no queue, no cloud service.
 
-It gives you users with login, routes you can lock by token, role and permission, a database that is built from one file, and two tools in the browser.
+It gives you users with login, routes you can lock by token, role and permission, a database that is built from one file, and three tools in the browser.
 
 ## Start
 
@@ -33,6 +33,7 @@ It listens on port 3000 (set `PORT` for another). Every setting is mandatory, an
 | Open | What it is |
 |---|---|
 | `http://localhost:3000/page/api` | Every route, with a runner to try it. Log in as `admin`, role `1`, with the root password |
+| `http://localhost:3000/page/monitor` | Traffic, errors, the server and the database at a glance. Log in as `admin` with the root password |
 | `http://localhost:3000/page/pgweb` | A database tool: tables, rows, editing, SQL, downloads. It answers only on the machine the server runs on |
 | `http://localhost:3000/health` | Whether the server reaches Postgres |
 

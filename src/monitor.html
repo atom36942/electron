@@ -1,0 +1,204 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width,initial-scale=1" />
+<title>Monitor</title>
+<style>
+/* The monitor page: one answer of GET /admin/monitor, shown. Dark by default, light when the computer is. */
+:root{--bg:#0b0d10;--card:#0f1114;--panel:#1a1d23;--field:#14171c;--line:rgba(255,255,255,.08);--line-strong:rgba(255,255,255,.14);--text:#e6eef3;--muted:#9aa0a6;--accent:#4299e1;--danger:#f87171;--ok-mark:#4299e1;--failed-mark:#d9772b;--font:Inter,system-ui,-apple-system,"Segoe UI",sans-serif;--mono:"SF Mono",Menlo,Consolas,monospace;--radius:8px;color-scheme:dark}
+@media (prefers-color-scheme: light){:root{--bg:#f5f7fa;--card:#fff;--panel:#eef1f5;--field:#fff;--line:rgba(15,23,42,.08);--line-strong:rgba(15,23,42,.14);--text:#1c2430;--muted:#5f6b7a;--accent:#2b6cb0;--danger:#c53030;--ok-mark:#2b6cb0;--failed-mark:#c05621;color-scheme:light}}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--text);font-family:var(--font);font-size:13px;line-height:1.5}
+[hidden]{display:none!important}
+button,select,input{font-family:var(--font);font-size:13px;color:var(--text);background:var(--field);border:1px solid var(--line-strong);border-radius:var(--radius);height:34px;padding:0 12px}
+button{cursor:pointer;font-weight:500}
+button:hover:not(:disabled){border-color:var(--accent)}
+button:disabled{opacity:.5;cursor:default}
+input:focus,select:focus,button:focus-visible{outline:none;border-color:var(--accent)}
+.muted{color:var(--muted)}
+.error-box{padding:10px 12px;border-radius:var(--radius);background:rgba(248,113,113,.08);border:1px solid rgba(248,113,113,.25);color:var(--danger);white-space:pre-wrap}
+header{display:flex;align-items:center;gap:10px;flex-wrap:wrap;padding:14px 20px;border-bottom:1px solid var(--line)}
+header h1{font-size:16px;margin:0 auto 0 0;font-weight:600}
+main{max-width:1200px;margin:0 auto;padding:20px;display:grid;gap:20px}
+h2{font-size:13px;font-weight:600;margin:0 0 10px}
+.card{background:var(--card);border:1px solid var(--line);border-radius:var(--radius);padding:16px;min-width:0}
+.tiles{display:grid;grid-template-columns:repeat(auto-fill,minmax(170px,1fr));gap:12px}
+.tile{background:var(--card);border:1px solid var(--line);border-radius:var(--radius);padding:12px 14px}
+.tile b{display:block;font-size:20px;font-weight:600;font-variant-numeric:tabular-nums}
+.tile span{color:var(--muted);font-size:12px}
+.two{display:grid;grid-template-columns:repeat(auto-fit,minmax(320px,1fr));gap:20px}
+.scroll{overflow-x:auto}
+table{width:100%;border-collapse:collapse;font-variant-numeric:tabular-nums}
+th,td{text-align:left;padding:7px 10px;border-bottom:1px solid var(--line);white-space:nowrap}
+th{color:var(--muted);font-weight:500;font-size:12px}
+td.number,th.number{text-align:right}
+td.wrap{white-space:normal;word-break:break-word;min-width:220px}
+td.route{font-family:var(--mono);font-size:12px}
+tr:last-child td{border-bottom:0}
+.legend{display:flex;gap:16px;color:var(--muted);font-size:12px;margin-bottom:8px}
+.legend i{display:inline-block;width:10px;height:10px;border-radius:2px;margin-right:6px;vertical-align:-1px}
+.chart{position:relative}
+.chart svg{display:block;width:100%;height:200px}
+.chart .axis{fill:var(--muted);font-size:11px;font-family:var(--font)}
+.chart .grid{stroke:var(--line);stroke-width:1}
+.chart .hit{fill:transparent}
+.chart .hit:hover{fill:rgba(128,128,128,.12)}
+.tip{position:absolute;pointer-events:none;background:var(--panel);border:1px solid var(--line-strong);border-radius:6px;padding:6px 9px;font-size:12px;white-space:nowrap;transform:translate(-50%,-100%);z-index:2}
+#login{max-width:340px;margin:12vh auto;display:grid;gap:10px}
+#login h1{font-size:16px;margin:0}
+#login label{display:grid;gap:4px;color:var(--muted);font-size:12px}
+</style>
+</head>
+<body>
+<form id="login" class="card" hidden>
+  <h1>Monitor</h1>
+  <div class="muted">Log in as the root role (1).</div>
+  <label>Username<input id="username" autocomplete="username" value="admin" required /></label>
+  <label>Password<input id="password" type="password" autocomplete="current-password" required /></label>
+  <button>Log in</button>
+  <div id="login-error" class="error-box" hidden></div>
+</form>
+<div id="page" hidden>
+  <header>
+    <h1>Monitor</h1>
+    <span id="read-at" class="muted"></span>
+    <select id="hour" aria-label="Period">
+      <option value="1">Last hour</option>
+      <option value="24" selected>Last 24 hours</option>
+      <option value="168">Last 7 days</option>
+      <option value="720">Last 30 days</option>
+    </select>
+    <button id="refresh">Refresh</button>
+    <button id="logout">Log out</button>
+  </header>
+  <main>
+    <div id="error" class="error-box" hidden></div>
+    <section><h2>Traffic</h2><div id="traffic" class="tiles"></div></section>
+    <section class="card">
+      <h2 id="chart-title">Requests</h2>
+      <div class="legend"><span><i style="background:var(--ok-mark)"></i>Answered</span><span><i style="background:var(--failed-mark)"></i>Failed (400 and above)</span></div>
+      <div id="chart" class="chart"></div>
+    </section>
+    <section class="card"><h2>By route</h2><div id="by-api" class="scroll"></div></section>
+    <div class="two">
+      <section class="card"><h2>By status code</h2><div id="by-status" class="scroll"></div></section>
+      <section class="card"><h2>Tables</h2><div id="tables" class="scroll"></div></section>
+    </div>
+    <section class="card"><h2>Last server errors (500 and above)</h2><div id="errors" class="scroll"></div></section>
+    <section><h2>Server</h2><div id="server" class="tiles"></div></section>
+    <section><h2>Postgres</h2><div id="postgres" class="tiles"></div></section>
+  </main>
+</div>
+<script>
+// The login is kept in this page's own localStorage key: {access_token, refresh_token}.
+const KEY = "monitor", ROOT_ROLE = 1;
+const $ = id => document.getElementById(id);
+const stored = () => { try { return JSON.parse(localStorage.getItem(KEY) || "null") } catch { return null } };
+const keep = token => { try { token ? localStorage.setItem(KEY, JSON.stringify({ access_token: token.access_token, refresh_token: token.refresh_token })) : localStorage.removeItem(KEY) } catch {} };
+const call = async (method, path, token, body) => {
+  const response = await fetch(path, { method, headers: { ...(body ? { "Content-Type": "application/json" } : {}), ...(token ? { Authorization: `Bearer ${token}` } : {}) }, body: body ? JSON.stringify(body) : undefined });
+  const answer = await response.json().catch(() => ({ status: 0, message: `the server answered ${response.status}` }));
+  return { code: response.status, ok: answer.status === 1, message: answer.message };
+};
+// a call with the access token; when it has ended, once more with a new pair
+const read = async path => {
+  let token = stored();
+  if (!token) return null;
+  let answer = await call("GET", path, token.access_token);
+  if (answer.code === 401) {
+    const pair = await call("POST", "/token-refresh", token.refresh_token);
+    if (!pair.ok) return null;
+    keep(pair.message);
+    answer = await call("GET", path, pair.message.access_token);
+  }
+  return answer;
+};
+
+const number = value => value == null ? "–" : Number(value).toLocaleString("en");
+const bytes = value => { if (value == null) return "–"; const units = ["B", "KB", "MB", "GB", "TB"]; let size = Number(value), unit = 0; while (size >= 1024 && unit < units.length - 1) { size /= 1024; unit++ } return `${size >= 100 || unit === 0 ? Math.round(size) : size.toFixed(1)} ${units[unit]}` };
+const span = seconds => { const d = Math.floor(seconds / 86400), h = Math.floor(seconds % 86400 / 3600), m = Math.floor(seconds % 3600 / 60); return d ? `${d}d ${h}h` : h ? `${h}h ${m}m` : m ? `${m}m` : `${seconds}s` };
+const percent = (part, whole) => whole ? `${(part / whole * 100).toFixed(part && part / whole < 0.001 ? 2 : 1)}%` : "–";
+const element = (tag, text, className) => { const made = document.createElement(tag); if (text != null) made.textContent = text; if (className) made.className = className; return made };
+const tiles = (id, items) => $(id).replaceChildren(...items.map(([label, value]) => { const tile = element("div", null, "tile"); tile.append(element("b", value), element("span", label)); return tile }));
+// columns: [title, row => text, class]
+const table = (id, columns, rows, empty) => {
+  if (!rows.length) return $(id).replaceChildren(element("div", empty, "muted"));
+  const made = element("table"), head = made.createTHead().insertRow(), body = made.createTBody();
+  for (const [title, , className] of columns) { const cell = element("th", title, className === "number" ? "number" : ""); head.append(cell) }
+  for (const row of rows) { const line = body.insertRow(); for (const [, text, className] of columns) line.append(element("td", text(row), className)) }
+  $(id).replaceChildren(made);
+};
+
+// Requests over the period, a bar a step: each hour, or each day past three days. Every step of
+// the period is drawn, the ones with no request too.
+const chart = (log) => {
+  const stepMs = log.hour > 72 ? 86400000 : 3600000, floor = time => log.hour > 72 ? new Date(new Date(time).setHours(0, 0, 0, 0)).getTime() : Math.floor(time / stepMs) * stepMs;
+  const counted = new Map();
+  for (const row of log.by_hour) { const at = floor(new Date(row.at).getTime()), kept = counted.get(at) || { count: 0, failed: 0 }; kept.count += row.count; kept.failed += row.failed_count; counted.set(at, kept) }
+  const steps = [], end = floor(Date.now());
+  for (let at = floor(Date.now() - log.hour * 3600000); at <= end; at = floor(at + stepMs + 3600000 * (stepMs > 3600000 ? 2 : 0))) steps.push({ at, ...(counted.get(at) || { count: 0, failed: 0 }) });
+  const label = at => stepMs > 3600000 ? new Date(at).toLocaleDateString("en", { day: "numeric", month: "short" }) : new Date(at).toLocaleTimeString("en", { hour: "2-digit", minute: "2-digit", hour12: false });
+  const full = at => stepMs > 3600000 ? new Date(at).toLocaleDateString("en", { weekday: "short", day: "numeric", month: "short" }) : `${new Date(at).toLocaleDateString("en", { day: "numeric", month: "short" })} ${label(at)}`;
+  const W = 1000, H = 200, left = 44, bottom = 22, top = 8, plotW = W - left - 4, plotH = H - bottom - top;
+  const most = Math.max(1, ...steps.map(step => step.count)), power = 10 ** Math.floor(Math.log10(most)), top_value = Math.ceil(most / power) * power;
+  const y = value => top + plotH - value / top_value * plotH, slot = plotW / steps.length, bar = Math.max(1, Math.min(28, slot - 2));
+  const short = value => value >= 1e6 ? `${value / 1e6}M` : value >= 1e3 ? `${value / 1e3}k` : `${value}`;
+  let svg = `<svg viewBox="0 0 ${W} ${H}" preserveAspectRatio="none" role="img" aria-label="Requests over the period">`;
+  for (const part of [0, 0.5, 1]) svg += `<line class="grid" x1="${left}" x2="${W}" y1="${y(top_value * part)}" y2="${y(top_value * part)}"/><text class="axis" x="${left - 6}" y="${y(top_value * part) + 4}" text-anchor="end">${short(top_value * part)}</text>`;
+  const every = Math.ceil(steps.length / 8);
+  steps.forEach((step, position) => {
+    const x = left + position * slot + (slot - bar) / 2, okH = (step.count - step.failed) / top_value * plotH, failedH = step.failed / top_value * plotH, gap = okH > 0 && failedH > 0 ? 2 : 0, r = Math.min(4, bar / 2);
+    const rounded = (yTop, height, colour) => height <= 0 ? "" : `<path fill="${colour}" d="M${x},${yTop + height}V${yTop + Math.min(r, height)}Q${x},${yTop} ${x + r},${yTop}H${x + bar - r}Q${x + bar},${yTop} ${x + bar},${yTop + Math.min(r, height)}V${yTop + height}Z"/>`;
+    // answered at the baseline, failed above it; the top one carries the rounded end
+    svg += failedH > 0 ? `<rect fill="var(--ok-mark)" x="${x}" y="${y(step.count - step.failed)}" width="${bar}" height="${okH}"/>` + rounded(y(step.count) - gap, failedH, "var(--failed-mark)") : rounded(y(step.count), okH, "var(--ok-mark)");
+    if (position % every === 0) svg += `<text class="axis" x="${left + position * slot + slot / 2}" y="${H - 6}" text-anchor="middle">${label(step.at)}</text>`;
+    svg += `<rect class="hit" x="${left + position * slot}" y="${top}" width="${slot}" height="${plotH}" data-position="${position}"/>`;
+  });
+  const box = $("chart");
+  box.innerHTML = svg + "</svg>";
+  const tip = element("div", null, "tip"); tip.hidden = true; box.append(tip);
+  box.querySelectorAll(".hit").forEach(hit => {
+    hit.addEventListener("mousemove", () => { const step = steps[hit.dataset.position], place = hit.getBoundingClientRect(), frame = box.getBoundingClientRect(); tip.textContent = `${full(step.at)}: ${number(step.count)} requests, ${number(step.failed)} failed`; tip.style.left = `${Math.min(Math.max(place.left + place.width / 2 - frame.left, 110), frame.width - 110)}px`; tip.style.top = `${Math.max(y(step.count) / H * frame.height - 6, 24)}px`; tip.hidden = false });
+    hit.addEventListener("mouseleave", () => { tip.hidden = true });
+  });
+  $("chart-title").textContent = stepMs > 3600000 ? "Requests by day" : "Requests by hour";
+};
+
+const show = ({ server, postgres, log }) => {
+  const total = log.total;
+  tiles("traffic", [["Requests", number(total.count)], ["Failed (400 and above)", `${number(total.failed_count)} · ${percent(total.failed_count, total.count)}`], ["Server errors (500 and above)", `${number(total.error_count)} · ${percent(total.error_count, total.count)}`], ["Average time", total.avg_ms == null ? "–" : `${number(total.avg_ms)} ms`], ["95% answered within", total.p95_ms == null ? "–" : `${number(total.p95_ms)} ms`], ["Slowest", total.max_ms == null ? "–" : `${number(total.max_ms)} ms`]]);
+  chart(log);
+  table("by-api", [["Route", row => row.api, "route"], ["Requests", row => number(row.count), "number"], ["Failed", row => number(row.failed_count), "number"], ["Errors", row => number(row.error_count), "number"], ["Average ms", row => number(row.avg_ms), "number"], ["95% ms", row => number(row.p95_ms), "number"], ["Slowest ms", row => number(row.max_ms), "number"]], log.by_api, "No logged request in the period.");
+  table("by-status", [["Status code", row => row.status_code], ["Requests", row => number(row.count), "number"], ["Share", row => percent(row.count, total.count), "number"]], log.by_status_code, "No logged request in the period.");
+  table("errors", [["When", row => new Date(row.created_at).toLocaleString("en", { hour12: false })], ["Route", row => row.api, "route"], ["Status", row => row.status_code], ["ms", row => number(row.response_time_ms), "number"], ["User", row => row.created_by_id ?? "–"], ["Error", row => row.error ?? "", "wrap"]], log.error, "No server error in the period.");
+  table("tables", [["Table", row => row.name, "route"], ["Rows (estimate)", row => number(row.row_estimate), "number"], ["Size", row => bytes(row.bytes), "number"]], postgres.table, "No table.");
+  tiles("server", [["Version", server.version], ["Running for", span(server.uptime_sec)], ...(server.memory_bytes == null ? [] : [["Memory", bytes(server.memory_bytes)]]), ["Routes on", `${server.route_active_count} of ${server.route_count}`], ["Connections held", `${server.pool.size} of ${server.pool.size_max}`], ["Requests waiting for one", number(server.pool.waiting)], ["Cache", `${number(server.cache.count)} · ${bytes(server.cache.bytes)}`], ["Log lines waiting", number(server.log_waiting_count)], ["Writes", server.is_read_only ? "Off (read only)" : "On"]]);
+  tiles("postgres", [["Version", postgres.version], ["Database", postgres.database], ["Size", bytes(postgres.bytes)], ["Connections", `${number(postgres.connection_count)} of ${number(postgres.connection_max)}`]]);
+  $("read-at").textContent = `Read at ${new Date().toLocaleTimeString("en", { hour12: false })}`;
+};
+
+const open = isLoggedIn => { $("login").hidden = isLoggedIn; $("page").hidden = !isLoggedIn };
+const load = async () => {
+  $("refresh").disabled = true;
+  const answer = await read(`/admin/monitor?hour=${$("hour").value}`).catch(error => ({ ok: false, message: String(error.message || error) }));
+  $("refresh").disabled = false;
+  if (!answer) { keep(null); return open(false) }
+  $("error").hidden = answer.ok;
+  if (answer.ok) show(answer.message); else $("error").textContent = answer.message;
+};
+$("login").addEventListener("submit", async event => {
+  event.preventDefault();
+  const answer = await call("POST", "/login", null, { username: $("username").value, password: $("password").value, role: ROOT_ROLE }).catch(error => ({ ok: false, message: String(error.message || error) }));
+  $("login-error").hidden = answer.ok;
+  if (!answer.ok) return void ($("login-error").textContent = answer.message);
+  $("password").value = "";
+  keep(answer.message); open(true); load();
+});
+$("refresh").addEventListener("click", load);
+$("hour").addEventListener("change", load);
+$("logout").addEventListener("click", () => { keep(null); open(false) });
+if (stored()) { open(true); load() } else open(false);
+</script>
+</body>
+</html>
