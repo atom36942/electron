@@ -82,7 +82,7 @@ async fn main() {
     let cors = middleware::Cors::read(&config.config_cors_origin).unwrap_or(middleware::Cors::None);
 
     // 2. postgres
-    let pool = match postgres::pool_create(&config.config_postgres_url, config.config_is_read_only, constant::POSTGRES_POOL_SIZE_MAX) {
+    let pool = match postgres::pool_create(&config.config_postgres_url, config.config_is_read_only, constant::POSTGRES_POOL_SIZE_MAX, true) {
         Ok(pool) => pool,
         Err(error) => stop(&[format!("'config_postgres_url' is {error}")]),
     };

@@ -5,7 +5,7 @@ use std::time::Duration;
 use deadpool_postgres::{Manager, ManagerConfig, Pool, RecyclingMethod, Runtime};
 use tokio_postgres_rustls::MakeRustlsConnect;
 
-use crate::constant::{POSTGRES_CONNECT_TIMEOUT_SEC, POSTGRES_POOL_WAIT_TIMEOUT_SEC, POSTGRES_READ_ONLY_OPTION};
+use crate::constant::{POSTGRES_CONNECT_TIMEOUT_SEC, POSTGRES_POOL_WAIT_TIMEOUT_SEC, POSTGRES_READ_ONLY_OPTION, POSTGRES_IDLE_TRANSACTION_TIMEOUT_SEC, POSTGRES_LOCK_TIMEOUT_SEC, POSTGRES_STATEMENT_TIMEOUT_SEC};
 
 // How a connection is encrypted. The URL decides whether it is: `sslmode=require` (it must be),
 // `sslmode=disable` (never), or nothing written (when the server offers it). An encrypted
@@ -21,14 +21,22 @@ pub fn tls() -> MakeRustlsConnect {
 }
 
 // In read-only mode every connection is opened read-only, so Postgres itself refuses any write.
-pub fn pool_create(postgres_url: &str, is_read_only: bool, size_max: usize) -> Result<Pool, String> {
+// `is_timed`: Postgres stops what runs or waits too long on these connections (the server's own
+// pool; PgWeb, a person's tool, times its work itself).
+pub fn pool_create(postgres_url: &str, is_read_only: bool, size_max: usize, is_timed: bool) -> Result<Pool, String> {
     let mut config: tokio_postgres::Config = postgres_url.parse().map_err(|error| format!("not a valid Postgres URL: {error}"))?;
     config.connect_timeout(Duration::from_secs(POSTGRES_CONNECT_TIMEOUT_SEC));
+    let mut added = Vec::new();
     if is_read_only {
-        let options = match config.get_options() {
-            Some(options) => format!("{options} {POSTGRES_READ_ONLY_OPTION}"),
-            None => POSTGRES_READ_ONLY_OPTION.to_string(),
-        };
+        added.push(POSTGRES_READ_ONLY_OPTION.to_string());
+    }
+    if is_timed {
+        added.push(format!("-c statement_timeout={}", POSTGRES_STATEMENT_TIMEOUT_SEC * 1000));
+        added.push(format!("-c lock_timeout={}", POSTGRES_LOCK_TIMEOUT_SEC * 1000));
+        added.push(format!("-c idle_in_transaction_session_timeout={}", POSTGRES_IDLE_TRANSACTION_TIMEOUT_SEC * 1000));
+    }
+    if !added.is_empty() {
+        let options = config.get_options().map(str::to_string).into_iter().chain(added).collect::<Vec<_>>().join(" ");
         config.options(&options);
     }
     let manager = Manager::from_config(config, tls(), ManagerConfig { recycling_method: RecyclingMethod::Fast });

@@ -354,7 +354,10 @@ pub async fn apply(pool: &Pool, schema: &Schema) -> Result<Vec<String>, Vec<Stri
         }
         tokio::time::sleep(Duration::from_millis(POSTGRES_SCHEMA_LOCK_RETRY_MS)).await;
     }
+    // a change to a large table and an index build take as long as they take
+    client.batch_execute("SET statement_timeout = 0").await.map_err(failed)?;
     let result = apply_locked(&mut client, schema).await;
+    let _ = client.batch_execute("RESET statement_timeout").await;
     let _ = client.query("SELECT pg_advisory_unlock($1)", &[&POSTGRES_SCHEMA_LOCK_ID]).await;
     result
 }

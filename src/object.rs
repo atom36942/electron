@@ -104,10 +104,10 @@ fn refused(error: tokio_postgres::Error) -> Failure {
         Some(database) if database.code() == &SqlState::NOT_NULL_VIOLATION => Failure::new(StatusCode::BAD_REQUEST, format!("'{}' cannot be null", database.column().unwrap_or("a column"))),
         // a value Postgres cannot turn into the column's type: its own words say which and why
         Some(database) if database.code().code().starts_with("22") => Failure::new(StatusCode::BAD_REQUEST, database.message().to_string()),
-        _ => {
+        _ => crate::response::stopped(&error).unwrap_or_else(|| {
             eprintln!("electron: object: {error}");
             Failure::new(StatusCode::INTERNAL_SERVER_ERROR, "something went wrong")
-        }
+        }),
     }
 }
 
@@ -346,6 +346,8 @@ pub async fn import(app: &AppState, route: &str, table: &str, mode: Import, body
 
     let mut client = client(app).await?;
     let transaction = client.transaction().await.map_err(refused)?;
+    // a file takes longer than a request's statement may: it has its own time
+    transaction.batch_execute(&format!("SET LOCAL statement_timeout = {}", crate::constant::IMPORT_TIMEOUT_SEC * 1000)).await.map_err(refused)?;
     // the file's columns with the table's own types and none of its rules: the rules are the table's, met when the rows are written
     transaction.batch_execute(&format!("CREATE TEMP TABLE {IMPORT_TABLE} ON COMMIT DROP AS SELECT {} FROM \"{table}\" WITH NO DATA", quoted(&all))).await.map_err(refused)?;
     let sink = transaction.copy_in::<_, axum::body::Bytes>(&format!("COPY {IMPORT_TABLE} ({}) FROM STDIN WITH (FORMAT csv, HEADER true)", quoted(&all))).await.map_err(refused)?;

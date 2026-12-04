@@ -2062,6 +2062,9 @@ fn an_admin_runs_sql_that_only_reads() {
     assert_eq!(read(&format!("WITH found AS ({select}) SELECT count(*) AS count FROM found -- how many")).1["message"]["rows"], json!([{"count": 1}]));
     assert_eq!(read("SELECT g FROM generate_series(1, 2000) g").1["message"]["rows"].as_array().unwrap().len(), 1000);
 
+    // every connection of the server stops what waits too long for a lock or sits idle in a transaction
+    assert_eq!(read("SELECT current_setting('lock_timeout') AS lock, current_setting('idle_in_transaction_session_timeout') AS idle").1["message"]["rows"], json!([{"lock": "10s", "idle": "1min"}]));
+
     // what is not one statement that only reads, each named
     assert_eq!(refuse(&format!("DELETE FROM test WHERE code = '{mark}'")), (400, "'query' must be a statement that answers rows (SELECT)".to_string()));
     assert_eq!(refuse(&format!("DELETE FROM test WHERE code = '{mark}' RETURNING id")), (400, "'query' must be a SELECT".to_string()));

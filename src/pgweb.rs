@@ -139,8 +139,8 @@ async fn connect(pgweb: &Pgweb, dsn: &str) -> Result<Vec<u8>, String> {
         return Err("dsn is required".to_string());
     }
     let connection = Connection {
-        pool: postgres::pool_create(dsn, false, PGWEB_POOL_SIZE_MAX)?,
-        pool_read: postgres::pool_create(dsn, true, PGWEB_POOL_SIZE_MAX)?,
+        pool: postgres::pool_create(dsn, false, PGWEB_POOL_SIZE_MAX, false)?,
+        pool_read: postgres::pool_create(dsn, true, PGWEB_POOL_SIZE_MAX, false)?,
         connection_url: dsn_safe(dsn),
         tables: Mutex::new(HashMap::new()),
         running: Mutex::new(HashMap::new()),

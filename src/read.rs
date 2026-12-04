@@ -548,10 +548,10 @@ pub async fn rows(pool: &Pool, tables: &Tables, table: &Table, request: &Request
     let found = client.query_typed(&plan.sql, &values).await.map_err(|error| match error.as_db_error() {
         // a value Postgres cannot turn into the column's type: its own words say which and why
         Some(database) if database.code().code().starts_with("22") => Failure::new(StatusCode::BAD_REQUEST, database.message().to_string()),
-        _ => {
+        _ => crate::response::stopped(&error).unwrap_or_else(|| {
             eprintln!("electron: read: {error}");
             Failure::new(StatusCode::INTERNAL_SERVER_ERROR, "something went wrong")
-        }
+        }),
     })?;
 
     let page = &found[..found.len().min(plan.limit)];

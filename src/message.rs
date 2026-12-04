@@ -23,10 +23,10 @@ fn refuse(message: impl Into<String>) -> Failure {
 fn failed(error: tokio_postgres::Error) -> Failure {
     match error.as_db_error() {
         Some(database) if database.code() == &tokio_postgres::error::SqlState::CHECK_VIOLATION => refuse(format!("check failed: {}", database.constraint().unwrap_or("unknown"))),
-        _ => {
+        _ => crate::response::stopped(&error).unwrap_or_else(|| {
             eprintln!("electron: message: {error}");
             Failure::new(StatusCode::INTERNAL_SERVER_ERROR, "something went wrong")
-        }
+        }),
     }
 }
 

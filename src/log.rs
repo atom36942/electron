@@ -129,7 +129,13 @@ pub fn retention_start(app: App) {
             timer.tick().await;
             let deleted = async {
                 let client = app.pool.get().await.map_err(|error| error.to_string())?;
-                client.execute("DELETE FROM log_api WHERE created_at < now() - make_interval(days => $1)", &[&LOG_RETENTION_DAY]).await.map_err(|error| error.to_string())
+                let mut client = client;
+                // many rows may go at once: this has no time limit of the connection's
+                let transaction = client.transaction().await.map_err(|error| error.to_string())?;
+                transaction.batch_execute("SET LOCAL statement_timeout = 0").await.map_err(|error| error.to_string())?;
+                let deleted = transaction.execute("DELETE FROM log_api WHERE created_at < now() - make_interval(days => $1)", &[&LOG_RETENTION_DAY]).await.map_err(|error| error.to_string())?;
+                transaction.commit().await.map_err(|error| error.to_string())?;
+                Ok::<u64, String>(deleted)
             };
             match deleted.await {
                 Ok(0) => {}

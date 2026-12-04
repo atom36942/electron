@@ -29,6 +29,13 @@ pub const POSTGRES_POOL_SIZE_MAX: usize = 20;
 pub const POSTGRES_CONNECT_TIMEOUT_SEC: u64 = 5;
 pub const POSTGRES_POOL_WAIT_TIMEOUT_SEC: u64 = 5;
 pub const POSTGRES_READ_ONLY_OPTION: &str = "-c default_transaction_read_only=on";
+// What Postgres itself stops on every connection of the server's pool, so no request holds one
+// for long: a statement running past its time, one waiting this long for a lock, and a
+// transaction left open and idle. Work that is long by nature sets its own time for itself (an
+// export, an import, the schema at startup, the log's cleanup).
+pub const POSTGRES_STATEMENT_TIMEOUT_SEC: u64 = 30;
+pub const POSTGRES_LOCK_TIMEOUT_SEC: u64 = 10;
+pub const POSTGRES_IDLE_TRANSACTION_TIMEOUT_SEC: u64 = 60;
 
 // postgres schema
 pub const POSTGRES_NAME_LENGTH_MAX: usize = 63;
@@ -125,6 +132,8 @@ pub const MESSAGE_COLUMN: [(&str, &str); 9] = [("id", "bigint"), ("created_at", 
 pub const IMPORT_ROW_MAX: i64 = 100_000;
 pub const IMPORT_BODY_BYTES_MAX: usize = 50 * 1024 * 1024;
 pub const IMPORT_TABLE: &str = "electron_import";
+// how long one import may run before Postgres stops it
+pub const IMPORT_TIMEOUT_SEC: u64 = 300;
 // group: rows counted by the values of some columns. How many columns one call groups by, and
 // how long it may run before it is stopped (every matching row is read, so it is bounded by time).
 pub const GROUP_COLUMN_MAX: usize = 3;

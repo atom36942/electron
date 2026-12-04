@@ -29,7 +29,8 @@ pub async fn csv(pool: &Pool, copy_sql: String, name: &str, is_callers_sql: bool
         let cancel = client.cancel_token();
         let work = async {
             // an export only reads, whatever its statement calls: Postgres refuses a write in it
-            client.batch_execute("BEGIN READ ONLY").await?;
+            // (it runs as long as an export may: stopped below, not by the connection's own limit)
+            client.batch_execute("BEGIN READ ONLY; SET LOCAL statement_timeout = 0").await?;
             let mut rows = std::pin::pin!(client.copy_out(copy_sql.as_str()).await?);
             let mut chunk = Vec::with_capacity(EXPORT_CHUNK_BYTES + 4096);
             while let Some(row) = rows.try_next().await? {

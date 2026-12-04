@@ -114,6 +114,17 @@ impl IntoResponse for Failure {
 #[derive(Clone)]
 pub struct FailureMessage(pub String);
 
+// A statement Postgres itself stopped: it ran past its time, or waited too long for a lock
+// another change holds. Said plainly, so the caller knows to narrow the request or try again.
+pub fn stopped(error: &tokio_postgres::Error) -> Option<Failure> {
+    use tokio_postgres::error::SqlState;
+    match error.code() {
+        Some(code) if code == &SqlState::QUERY_CANCELED => Some(Failure::new(StatusCode::GATEWAY_TIMEOUT, "the database took too long and the statement was stopped: narrow the request")),
+        Some(code) if code == &SqlState::LOCK_NOT_AVAILABLE => Some(Failure::new(StatusCode::SERVICE_UNAVAILABLE, "the rows are locked by another change: try again")),
+        _ => None,
+    }
+}
+
 // A path no route has, or a route that is switched off.
 pub fn route_not_found() -> Failure {
     Failure::new(StatusCode::NOT_FOUND, "route not found")
