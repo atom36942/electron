@@ -22,6 +22,8 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
       - uses: Swatinem/rust-cache@v2
       # the tests read the database and the root password from .env, as a project's server does; these are test values
       - name: Write the test settings
@@ -35,5 +37,6 @@ jobs:
           config_is_behind_proxy=false
           config_cors_origin=none
           SETTINGS
+      - run: cargo clippy --release --all-targets
       - run: cargo build --release
       - run: cargo test --release

@@ -304,7 +304,7 @@ mod tests {
 
     #[test]
     fn seven_keys_are_read() {
-        let config = keys(GOOD).ok().expect("the settings are accepted");
+        let config = keys(GOOD).expect("the settings are accepted");
         assert_eq!(config.config_postgres_url, "postgres://localhost/electron_agent?sslmode=disable");
         assert_eq!(config.config_token_secret_key, "0123456789abcdef0123456789abcdef");
         assert_eq!(config.config_root_user_password, "password-1");
@@ -339,7 +339,7 @@ mod tests {
 
     #[test]
     fn read_only_true_is_read() {
-        assert!(keys(&GOOD.replace("config_is_read_only=false", "config_is_read_only=true")).ok().expect("the settings are accepted").config_is_read_only);
+        assert!(keys(&GOOD.replace("config_is_read_only=false", "config_is_read_only=true")).expect("the settings are accepted").config_is_read_only);
     }
 
     #[test]

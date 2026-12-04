@@ -462,7 +462,7 @@ mod tests {
     }
 
     fn refused(address: &str, pairs: &[(&'static str, &'static str)]) -> (u16, String) {
-        let failure = request_check(address.parse().unwrap(), &headers(pairs)).err().expect("the request is refused");
+        let failure = request_check(address.parse().unwrap(), &headers(pairs)).expect_err("the request is refused");
         (failure.0.as_u16(), failure.1)
     }
 

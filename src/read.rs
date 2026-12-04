@@ -384,16 +384,40 @@ fn plan(table: &Table, tables: &Tables, request: &Request) -> Result<Plan, Strin
 // turns into its column's type exactly as it does for a read.
 pub fn export_sql(table: &Table, tables: &Tables, request: &Request) -> Result<String, String> {
     let plan = plan(table, tables, request)?;
-    let mut sql = plan.flat;
-    // from the last, so that the place of value 1 is not found inside the place of value 10
-    for (position, value) in plan.values.iter().enumerate().rev() {
-        if value.contains('\0') {
-            return Err("a value holds a character that cannot be stored (\\u0000)".to_string());
-        }
-        // E'...': a backslash and a quote are both written twice, whatever the server's settings
-        sql = sql.replace(&format!("(${}::text)", position + 1), &format!("(E'{}'::text)", value.replace('\\', "\\\\").replace('\'', "''")));
+    Ok(format!("COPY ({}) TO STDOUT WITH (FORMAT csv, HEADER true)", inlined(&plan.flat, &plan.values)?))
+}
+
+// The statement with each value's place (`($3::text)`) replaced by the value as a quoted text.
+// One pass over the statement as the engine wrote it: what a value holds is written out and never
+// read again, so a value that looks like a place is only text.
+fn inlined(sql: &str, values: &[String]) -> Result<String, String> {
+    if values.iter().any(|value| value.contains('\0')) {
+        return Err("a value holds a character that cannot be stored (\\u0000)".to_string());
     }
-    Ok(format!("COPY ({sql}) TO STDOUT WITH (FORMAT csv, HEADER true)"))
+    let mut out = String::with_capacity(sql.len() + values.iter().map(|value| value.len() + 8).sum::<usize>());
+    let mut rest = sql;
+    while let Some(start) = rest.find("($") {
+        let after = &rest[start + 2..];
+        let digits = after.bytes().take_while(u8::is_ascii_digit).count();
+        let value = after[digits..].strip_prefix("::text)").and_then(|_| after[..digits].parse::<usize>().ok()).and_then(|number| values.get(number.checked_sub(1)?));
+        match value {
+            Some(value) => {
+                out.push_str(&rest[..start]);
+                // E'...': a backslash and a quote are both written twice, whatever the server's settings
+                out.push_str("(E'");
+                out.push_str(&value.replace('\\', "\\\\").replace('\'', "''"));
+                out.push_str("'::text)");
+                rest = &after[digits + "::text)".len()..];
+            }
+            // not a place: passed on as it is
+            None => {
+                out.push_str(&rest[..start + 2]);
+                rest = after;
+            }
+        }
+    }
+    out.push_str(rest);
+    Ok(out)
 }
 
 // What a group route was sent, each as its text in the query string.
@@ -668,6 +692,17 @@ mod tests {
     }
 
     #[test]
+    fn a_value_that_looks_like_a_place_stays_text() {
+        // each place is filled once, from the statement as written: what a value holds is never read as a place
+        let values = ["7".to_string(), "x'; DROP TABLE t; --".to_string(), "($2::text)".to_string(), "($1::text) \\ ($9::text)".to_string()];
+        assert_eq!(
+            inlined("a = ($1::text)::bigint AND b <> ($2::text) AND c <> ($3::text) AND d = ($4::text) LIMIT ($1::text) ($ ($x::text) ($12::text)", &values).unwrap(),
+            "a = (E'7'::text)::bigint AND b <> (E'x''; DROP TABLE t; --'::text) AND c <> (E'($2::text)'::text) AND d = (E'($1::text) \\\\ ($9::text)'::text) LIMIT (E'7'::text) ($ ($x::text) ($12::text)"
+        );
+        assert!(inlined("($1::text)", &["a\0b".to_string()]).is_err());
+    }
+
+    #[test]
     fn every_operator_becomes_sql_with_its_values_apart() {
         let filter = r#"[["role", "=", 2], ["name", "ilike", "%ra%"], ["id", "in", [1, 2]], ["created_at", "between", ["2026-01-01", "2026-02-01"]], ["name", "is not null"], ["tags", "contains", ["a"]], ["data", "contains", {"x": 1}], {"or": [["role", "!=", 3], {"and": [["id", ">", 5], ["tags", "overlap", ["b", "c"]]]}]}]"#;
         let plan = plan(&table(), &tables(), &request(Some("id, name"), Some(filter), Some("role, created_at desc"), Some("10"), None)).unwrap();
@@ -756,6 +791,6 @@ mod tests {
         assert_eq!(refused(r#"[{"table": "note", "from": "id", "to": "item_id", "take": "all"}]"#), "relation: take 'all' is not one of row, rows, count, sum, avg, min, max");
         assert_eq!(refused(r#"[{"table": "note", "from": "id", "to": "item_id", "take": "count"}, {"table": "note", "from": "id", "to": "item_id", "take": "count"}]"#), "relation: the row already has 'note_count'");
         assert!(refused(r#"[{"table": "note", "from": "id", "to": "item_id", "take": "count", "where": "x"}]"#).starts_with("relation: 'where' is not accepted"));
-        assert_eq!(refused(&format!("[{}]", vec![r#"{"table": "note", "from": "id", "to": "item_id", "take": "count"}"#; READ_RELATION_MAX + 1].join(","))), format!("a read holds at most {READ_RELATION_MAX} relations"));
+        assert_eq!(refused(&format!("[{}]", [r#"{"table": "note", "from": "id", "to": "item_id", "take": "count"}"#; READ_RELATION_MAX + 1].join(","))), format!("a read holds at most {READ_RELATION_MAX} relations"));
     }
 }

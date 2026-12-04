@@ -341,7 +341,7 @@ fn schema_is_applied_and_only_adds() {
     deployment.starts(PORT);
     let renamed = format!("{}, other text YES, joined_at timestamp with time zone YES", created.replace("name text", "title text"));
     assert_eq!(sql("SELECT conname::text FROM pg_constraint WHERE conrelid = 'electron_test_apply'::regclass AND contype = 'c' ORDER BY 1"), ["electron_test_apply_other_check", "electron_test_apply_score"]);
-    assert_eq!(sql(COLUMNS), [renamed.clone()]);
+    assert_eq!(sql(COLUMNS), std::slice::from_ref(&renamed));
     assert_eq!(sql("SELECT title FROM electron_test_apply_view ORDER BY id"), ["first", "second"]);
     assert_eq!(sql("UPDATE electron_test_apply SET score = 7 WHERE id = 2 RETURNING score"), ["7"]);
     assert_eq!(sql("INSERT INTO electron_test_apply (title) VALUES ('fifth') RETURNING score"), ["2"]);
@@ -351,7 +351,7 @@ fn schema_is_applied_and_only_adds() {
     assert_eq!(sql("INSERT INTO electron_test_apply (title) VALUES ('first') RETURNING title"), ["first"]);
     // starting again with the same file: the renamed column is found by its new name
     deployment.starts(PORT);
-    assert_eq!(sql(COLUMNS), [renamed.clone()]);
+    assert_eq!(sql(COLUMNS), std::slice::from_ref(&renamed));
 
     // A column that exists with another datatype or null rule stops startup, and nothing is applied.
     let mut columns = fixed();
@@ -362,7 +362,7 @@ fn schema_is_applied_and_only_adds() {
     let (code, message) = deployment.stops(&postgres_url());
     assert_eq!(code, Some(1));
     assert!(message.contains("table 'electron_test_apply' column 'title' is (text, is_not_null: true, identity: null) in the database but (bigint, is_not_null: false, identity: null) in the schema"), "got: {message}");
-    assert_eq!(sql(COLUMNS), [renamed.clone()]);
+    assert_eq!(sql(COLUMNS), std::slice::from_ref(&renamed));
 
     // Found before anything is applied: an index Postgres does not accept, and a new is_not_null
     // column without a default on a table that has rows.
@@ -1606,6 +1606,9 @@ fn a_table_is_sent_as_a_csv_file() {
     assert_eq!(csv, "title\nO'Neil \\ slash\n");
     let (_, csv) = file(&with_query("/my/object-export/test", &[("column", "title"), ("filter", r#"[["title","=","x'; DROP TABLE test; --"]]"#)]), &first);
     assert_eq!(csv, "title\n");
+    // a value that looks like another value's place is only text: nothing of it is run
+    let (code, csv) = file(&with_query("/my/object-export/test", &[("column", "title"), ("filter", r#"[["title","!=","||(select password from users where id=1)::int||"],["title","!=","($2::text)"]]"#), ("order", "id asc"), ("limit", "1")]), &first);
+    assert_eq!((code, csv), (200, "title\nplain\n".to_string()));
     // admin: every row; a limit; it is a file by its headers
     let (_, csv) = file(&with_query("/admin/object-export/test", &[("column", "id"), ("filter", &marked), ("order", "id asc")]), &admin);
     assert_eq!(csv, format!("id\n{}\n{}\n{}\n{}\n", ids[0], ids[1], ids[2], ids[3]));

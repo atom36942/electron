@@ -197,7 +197,7 @@ fn memory(app: &AppState) -> Vec<u8> {
     let (cache_count, cache_bytes) = app.cache.held();
     let kept: usize = app.openapi.bytes() + app.page.iter().map(|(_, page)| page.bytes()).sum::<usize>();
     let history: Vec<(u64, u64)> = app.memory.lock().map(|history| history.iter().copied().collect()).unwrap_or_default();
-    let machine = proc_values("/proc/meminfo", &["MemTotal:", "MemAvailable:"]).map(|found| json!({"total_bytes": found[0], "available_bytes": found[1], "used_percent": if found[0] == 0 { 0 } else { 100 - found[1] * 100 / found[0] }}));
+    let machine = proc_values("/proc/meminfo", &["MemTotal:", "MemAvailable:"]).map(|found| json!({"total_bytes": found[0], "available_bytes": found[1], "used_percent": (found[1] * 100).checked_div(found[0]).map_or(0, |free| 100 - free.min(100))}));
     let process = proc_values("/proc/self/status", &["VmRSS:", "VmHWM:"]);
     json!({
         "process": {"rss_bytes": process.as_ref().map(|found| found[0]), "peak_rss_bytes": process.as_ref().map(|found| found[1]), "uptime_sec": app.started.elapsed().as_secs(), "threads": std::thread::available_parallelism().map_or(1, usize::from)},

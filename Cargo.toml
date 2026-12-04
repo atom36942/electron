@@ -26,3 +26,10 @@ webpki-roots = "0.26"
 lto = true
 codegen-units = 1
 strip = true
+
+# Unsafe code is refused outright, and no standard lint may warn: the build and the tests fail first.
+[lints.rust]
+unsafe_code = "forbid"
+
+[lints.clippy]
+all = { level = "deny", priority = -1 }

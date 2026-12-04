@@ -18,7 +18,8 @@ pub async fn health(connection: &Connection) -> Result<Vec<u8>, String> {
     transaction.batch_execute(&format!("SET LOCAL statement_timeout = {}", PGWEB_HEALTH_TIMEOUT_SEC * 1000)).await.map_err(query_error)?;
     let client = &transaction;
     let (long_query_sec, idle_transaction_sec, top) = (PGWEB_LONG_QUERY_SEC as f64, PGWEB_HEALTH_IDLE_TRANSACTION_SEC as f64, PGWEB_TOP_ROWS);
-    let (long_parameters, idle_parameters, top_parameters): ([&(dyn ToSql + Sync); 2], [&(dyn ToSql + Sync); 2], [&(dyn ToSql + Sync); 1]) = ([&long_query_sec, &top], [&idle_transaction_sec, &top], [&top]);
+    type Value<'a> = &'a (dyn ToSql + Sync);
+    let (long_parameters, idle_parameters, top_parameters): ([Value; 2], [Value; 2], [Value; 1]) = ([&long_query_sec, &top], [&idle_transaction_sec, &top], [&top]);
     // Queries that do not depend on each other are sent together and answered in one trip.
     let (server, size, long_queries, idle_transactions, blocked) = tokio::try_join!(
         objects(client, "SELECT current_database() AS database, current_setting('server_version_num')::int AS version_num, host(inet_server_addr()) AS host,
