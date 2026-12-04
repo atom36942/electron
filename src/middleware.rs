@@ -285,16 +285,26 @@ async fn answer(app: &App, entry: &Entry, address: IpAddr, mut request: Request,
     let who = user_id.filter(|_| cache.is_per_user).map(|id| id.to_string()).unwrap_or_default();
     let key = format!("{}|{who}|{}", entry.id, request.uri().path_and_query().map_or("", |uri| uri.as_str()));
     let is_gzip_read = crate::response::accepts_gzip(request.headers());
-    if let Some(kept) = app.cache.get(&key, Instant::now()) {
+    let kept_answer = |kept: crate::cache::Answer| {
         let (mut parts, ()) = Response::new(()).into_parts();
         if let Some(content_type) = kept.content_type {
             parts.headers.insert(header::CONTENT_TYPE, content_type);
         }
         parts.headers.insert(CACHE_HEADER, header::HeaderValue::from_static(CACHE_HEADER_HIT));
-        return match kept.compressed.filter(|_| is_gzip_read) {
+        match kept.compressed.filter(|_| is_gzip_read) {
             Some(compressed) => encoded(parts, compressed),
             None => Response::from_parts(parts, axum::body::Body::from(kept.body)),
-        };
+        }
+    };
+    if let Some(kept) = app.cache.get(&key, Instant::now()) {
+        return kept_answer(kept);
+    }
+    // not kept (never asked, or its time ended): one request makes the answer, and the others
+    // that ask for the same meanwhile wait for it and are sent it. Without this, the moment a
+    // costly answer ends, every caller of it would run the route at once
+    let _making = app.cache.making(&key).await;
+    if let Some(kept) = app.cache.get(&key, Instant::now()) {
+        return kept_answer(kept);
     }
 
     // 5. the route; its answer is kept when it is a plain 200 (one the route compressed itself

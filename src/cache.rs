@@ -49,15 +49,38 @@ fn size(key: &str, answer: &Answer) -> usize {
     answer.body.len() + answer.compressed.as_ref().map_or(0, Bytes::len) + key.len() + 128
 }
 
+// One request's turn to make an answer (`Store::making`).
+pub struct Making<'a> {
+    store: &'a Store,
+    key: String,
+    _turn: tokio::sync::OwnedMutexGuard<()>,
+}
+
+impl Drop for Making<'_> {
+    fn drop(&mut self) {
+        // the requests already waiting keep the turn they hold; one that comes later finds the answer kept
+        self.store.making.lock().unwrap_or_else(std::sync::PoisonError::into_inner).remove(&self.key);
+    }
+}
+
 pub struct Store {
     inner: Mutex<Inner>,
+    // the answers being made now, each with the turn the requests for it take
+    making: Mutex<HashMap<String, std::sync::Arc<tokio::sync::Mutex<()>>>>,
     bytes_max: usize,
     answer_bytes_max: usize,
 }
 
 impl Store {
     pub fn new(bytes_max: usize, answer_bytes_max: usize) -> Store {
-        Store { inner: Mutex::new(Inner::default()), bytes_max, answer_bytes_max }
+        Store { inner: Mutex::new(Inner::default()), making: Mutex::default(), bytes_max, answer_bytes_max }
+    }
+
+    // The turn to make the answer of a key: held by one request at a time, so the ones that wait
+    // find the answer kept when their turn comes. Given back when dropped, whatever happened.
+    pub async fn making(&self, key: &str) -> Making<'_> {
+        let turn = self.making.lock().unwrap_or_else(std::sync::PoisonError::into_inner).entry(key.to_string()).or_default().clone();
+        Making { store: self, key: key.to_string(), _turn: turn.lock_owned().await }
     }
 
     // The answer kept under the key, while its time has not ended.

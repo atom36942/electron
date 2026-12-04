@@ -227,7 +227,10 @@ pub async fn update(app: &AppState, route: &str, table: &str, body: &str, caller
     let found_as = |alias: &str, given: &str| format!("{alias}.\"{key}\" = {given}.\"{key}\"{}", owner.map(|column| format!(" AND {alias}.\"{column}\" = $2::bigint")).unwrap_or_default());
     let given = format!("jsonb_populate_recordset(NULL::\"{table}\", $1::text::jsonb)");
     let there = format!("SELECT count(*) FROM \"{table}\" c, {given} k WHERE {} AND $2::bigint IS NOT NULL", found_as("c", "k"));
-    let statement = format!("UPDATE \"{table}\" AS t SET {} FROM {given} r WHERE {} AND ({there}) = $3::bigint RETURNING {}", sets.join(", "), found_as("t", "r"), writable.row);
+    // the rows named are counted as they are locked, so one that another request removes at the
+    // same moment makes the count fall short and nothing is changed, not the rest without it
+    let locked = format!("SELECT count(*) FROM (SELECT 1 FROM \"{table}\" c, {given} k WHERE {} AND $2::bigint IS NOT NULL FOR UPDATE OF c) locked", found_as("c", "k"));
+    let statement = format!("UPDATE \"{table}\" AS t SET {} FROM {given} r WHERE {} AND ({locked}) = $3::bigint RETURNING {}", sets.join(", "), found_as("t", "r"), writable.row);
     let client = client(app).await?;
     let named = i64::try_from(rows.len()).unwrap_or(i64::MAX);
     let body = serde_json::Value::Array(rows.into_iter().map(serde_json::Value::Object).collect()).to_string();
@@ -269,7 +272,9 @@ pub async fn delete(app: &AppState, route: &str, table: &str, ids: &str, caller:
     // one statement, so all or nothing: the rows are removed only when every key named is found
     // (and, on /my, is the caller's)
     let found = |alias: &str| format!("{alias}.\"{key}\" = ANY(($1::text[])::{}[]){}", writable.key_datatype, owner.map(|column| format!(" AND {alias}.\"{column}\" = $3::bigint")).unwrap_or_default());
-    let statement = format!("DELETE FROM \"{table}\" AS t WHERE {} AND (SELECT count(*) FROM \"{table}\" c WHERE {}) = $2::bigint RETURNING 1", found("t"), found("c"));
+    // (counted as they are locked, so one that another request removes at the same moment makes
+    // the count fall short and nothing is removed)
+    let statement = format!("DELETE FROM \"{table}\" AS t WHERE {} AND (SELECT count(*) FROM (SELECT 1 FROM \"{table}\" c WHERE {} FOR UPDATE) locked) = $2::bigint RETURNING 1", found("t"), found("c"));
     let named = i64::try_from(keys.len()).unwrap_or(i64::MAX);
     let client = client(app).await?;
     let values: &[(&(dyn ToSql + Sync), Type)] = if owner.is_some() { &[(&keys, Type::TEXT_ARRAY), (&named, Type::INT8), (&caller, Type::INT8)] } else { &[(&keys, Type::TEXT_ARRAY), (&named, Type::INT8)] };

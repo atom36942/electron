@@ -88,9 +88,10 @@ One entry per route, keyed `"METHOD /path"` exactly as `router.rs` lists it. Eve
 
 ## Cache (`src/cache.rs`, the middleware)
 A route is cached by its `api.json` entry, never by its own code: `"cache": {"ttl_sec": 60, "is_per_user": false}`. Every entry ships with `null`.
-- What is kept: the answer of a `GET` route when it is a 200, under the route's id, the path with its query string as sent, and the user when `is_per_user`. Another query string is another answer. An answer that is compressed, or larger than `CACHE_ANSWER_BYTES_MAX` (1 MB), is not kept.
+- What is kept: the answer of a `GET` route when it is a 200, under the route's id, the path with its query string as sent, and the user when `is_per_user`. Another query string is another answer. An answer its route compressed itself, or one larger than `CACHE_ANSWER_BYTES_MAX` (1 MB), is not kept.
 - `is_per_user`: `false`, one answer for every caller; `true`, each user their own. Startup refuses `true` on a route without a token, and `false` on a `/my` route (one user would be answered another's rows).
 - It ends only by its time: a write does not clear it, so for up to `ttl_sec` (1 to `CACHE_TTL_SEC_MAX`, a day) a caller reads what was true when the answer was kept. No caller can skip it. A route whose answer must always be fresh is not cached; `/my/profile` writes `last_active_at` and must not be.
+- Made once: when an answer is not kept (never asked for, or its time ended), the first request makes it and the others that ask for the same meanwhile wait and are sent it (`Store::making`). Otherwise the moment a costly answer ends, every caller of it runs the route at once. A JSON answer is compressed as it is kept, once, and every caller that reads gzip is sent that.
 - In memory only (`CACHE_BYTES_MAX`, 64 MB, all answers together): past it the answers used longest ago go first; ended ones are dropped every minute. Each server has its own, and a restart empties it.
 - It is step 4 of the middleware, after the token, the role, the permission and the rate limit, which run on every request: a user who loses access gets no kept answer. A kept answer carries `x-cache: hit`, and is logged like any request.
 

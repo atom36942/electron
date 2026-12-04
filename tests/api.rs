@@ -1522,6 +1522,13 @@ fn a_cached_route_answers_from_memory_until_its_time_ends() {
     assert_eq!(refused(PORT, "GET", &mine, None, Value::Null), (401, "token missing".to_string()));
     assert_eq!(refused(PORT, "GET", &mine, Some("not-a-token"), Value::Null).0, 401);
 
+    // when an answer's time has ended, the requests that ask for it together make it once: one
+    // runs the route, the others wait and are sent what it made
+    std::thread::sleep(std::time::Duration::from_millis(2100));
+    let together: Vec<String> = std::thread::scope(|scope| (0..8).map(|_| scope.spawn(|| head_of(PORT, &public, &[]).to_lowercase())).collect::<Vec<_>>().into_iter().map(|thread| thread.join().unwrap()).collect());
+    assert_eq!(together.iter().filter(|head| head.starts_with("http/1.1 200") && !head.contains("x-cache: hit")).count(), 1, "{together:?}");
+    assert_eq!(together.iter().filter(|head| head.contains("x-cache: hit")).count(), 7);
+
     // a large answer is compressed once, as it is kept: every caller that reads gzip is sent that, any other the plain one
     sql(&format!("INSERT INTO test (title, code, type) SELECT '{mark}', '{mark} makes twenty rows a large answer', g FROM generate_series(1, 20) g"));
     let large = with_query("/public/object-read/test", &[("filter", &format!(r#"[["title","=","{mark}"]]"#)), ("limit", "20")]);
