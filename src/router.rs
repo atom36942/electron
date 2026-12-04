@@ -38,12 +38,14 @@ fn routes() -> Routes {
         // the rows of a table written under the route in access.json; never `users`, which has its own routes
         .add(Method::GET, "/public/object-read/{table}", public_object_read, OBJECT_READ)
         .add(Method::GET, "/private/object-read/{table}", private_object_read, OBJECT_READ)
+        .add(Method::POST, "/public/object-create/{table}", public_object_create, OBJECT_CREATE)
         // my: the logged-in user; every route here needs the access token
         .add(Method::GET, "/my/profile", my_profile, NONE)
         .add(Method::PUT, "/my/profile-update", my_profile_update, my_profile_update_input())
         .add(Method::PUT, "/my/password-update", my_password_update, MY_PASSWORD_UPDATE)
         .add(Method::PUT, "/my/account-deactivate", my_account_deactivate, MY_ACCOUNT_DEACTIVATE)
         .add(Method::GET, "/my/object-read/{table}", my_object_read, MY_OBJECT_READ)
+        .add(Method::POST, "/my/object-create/{table}", my_object_create, OBJECT_CREATE)
         // admin: another user's row, named by `id` in the body; who may call is in api.json
         .add(Method::GET, "/admin/user-read", admin_user_read, READ)
         .add(Method::POST, "/admin/user-create", admin_user_create, ADMIN_USER_CREATE)
@@ -53,6 +55,7 @@ fn routes() -> Routes {
         .add(Method::PUT, "/admin/user-deactivate", admin_user_deactivate, ADMIN_USER_DEACTIVATE)
         .add(Method::PUT, "/admin/user-activate", admin_user_activate, ADMIN_USER_ACTIVATE)
         .add(Method::GET, "/admin/object-read/{table}", admin_object_read, OBJECT_READ)
+        .add(Method::POST, "/admin/object-create/{table}", admin_object_create, OBJECT_CREATE)
 }
 
 // What the routes take; a route that takes nothing has `NONE`.
@@ -129,6 +132,9 @@ const MY_OBJECT_READ: Input = Input {
     is_bearer: false,
 };
 const OWNER: &str = "owner";
+// One new row of a table: the table in the path, its columns in the body. Which columns depends
+// on the table, so the body is checked against the table's own fields (`object::Creatable`).
+const OBJECT_CREATE: Input = Input { path: &[text("table", true)], query: &[], body: Some(Body { field: &[], is_open: true }), is_bearer: false };
 const ADMIN_USER_CREATE: Input = body(&[USERNAME, text("password", true), ROLE]);
 // what a user may do: either or both, each as it should be from now on
 const ADMIN_USER_ACCESS_UPDATE: Input = body(&[USER_ID, Field { name: "role", kind: Kind::Int, is_required: false, default: None }, Field { name: "permissions", kind: Kind::List, is_required: false, default: None }]);
@@ -275,6 +281,20 @@ async fn my_object_read(State(app): State<App>, Extension(user): Extension<User>
 
 async fn admin_object_read(State(app): State<App>, Path(table): Path<String>, Query(query): Query<Vec<(String, String)>>) -> Answer {
     object_read(&app, crate::access::ADMIN_OBJECT_READ, &table, query, None).await
+}
+
+// One new row of a table written under the route in access.json; answers the row.
+
+async fn public_object_create(State(app): State<App>, Path(table): Path<String>, body: String) -> Answer {
+    Ok(ok_raw(crate::object::create(&app, crate::access::PUBLIC_OBJECT_CREATE, &table, &body, None).await?))
+}
+
+async fn my_object_create(State(app): State<App>, Extension(user): Extension<User>, Path(table): Path<String>, body: String) -> Answer {
+    Ok(ok_raw(crate::object::create(&app, crate::access::MY_OBJECT_CREATE, &table, &body, Some(user.id)).await?))
+}
+
+async fn admin_object_create(State(app): State<App>, Extension(user): Extension<User>, Path(table): Path<String>, body: String) -> Answer {
+    Ok(ok_raw(crate::object::create(&app, crate::access::ADMIN_OBJECT_CREATE, &table, &body, Some(user.id)).await?))
 }
 
 // my

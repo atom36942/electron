@@ -130,7 +130,7 @@ fn api_unlogged() -> String {
     api.to_string()
 }
 
-const ACCESS_EMPTY: &str = r#"{"GET /public/object-read/{table}": {}, "GET /private/object-read/{table}": {}, "GET /my/object-read/{table}": {}, "GET /admin/object-read/{table}": {}, "GET /public/user-read": {}, "GET /private/user-read": {}, "GET /my/profile": {}, "PUT /my/profile-update": {}, "GET /admin/user-read": {}, "PUT /admin/user-update": {}}"#;
+const ACCESS_EMPTY: &str = r#"{"POST /public/object-create/{table}": {}, "POST /my/object-create/{table}": {}, "POST /admin/object-create/{table}": {}, "GET /public/object-read/{table}": {}, "GET /private/object-read/{table}": {}, "GET /my/object-read/{table}": {}, "GET /admin/object-read/{table}": {}, "GET /public/user-read": {}, "GET /private/user-read": {}, "GET /my/profile": {}, "PUT /my/profile-update": {}, "GET /admin/user-read": {}, "PUT /admin/user-update": {}}"#;
 
 // A deployment in its own empty folder: no .env there, so the settings come from the environment.
 struct Deployment {
@@ -1215,4 +1215,71 @@ fn a_table_is_read_where_the_access_file_writes_it() {
     sql(&format!("DELETE FROM message WHERE description LIKE '{mark}%'"));
     sql(&format!("DELETE FROM test WHERE title = '{mark}'"));
     sql(&format!("BEGIN; ALTER TABLE users DISABLE TRIGGER electron_delete_disabled; DELETE FROM users WHERE id IN ({first_id}, {second_id}); ALTER TABLE users ENABLE TRIGGER electron_delete_disabled; COMMIT"));
+}
+
+// The create routes: one new row of a table written under the route in access.json. The body is
+// the table's columns; what Electron fills itself, and what the route blocks, is refused.
+#[test]
+fn a_row_is_created_where_the_access_file_writes_the_table() {
+    const PORT: u16 = 8066;
+    let deployment = Deployment::new("object_create");
+    deployment.schema(include_str!("../schema.json"));
+    let mut access: Value = serde_json::from_str(include_str!("../access.json")).unwrap();
+    // public: may create, cannot set the status, and reads back no email; admin: creates, and the tier does not read the table
+    access["POST /public/object-create/{table}"] = json!({"test": {"blocked_column": ["status"]}});
+    access["GET /public/object-read/{table}"] = json!({"test": {"blocked_column": ["email"]}});
+    access["GET /admin/object-read/{table}"] = json!({});
+    deployment.access(&access.to_string());
+    let mut api: Value = serde_json::from_str(&api_unlogged()).unwrap();
+    api["POST /public/object-create/{table}"]["rate_limit"] = Value::Null;
+    deployment.api(&api.to_string());
+    let _server = deployment.serve(PORT);
+    let mark = format!("electron_test_create_{}", std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos());
+    let (code, pair) = call(PORT, "POST", "/signup", None, json!({"username": mark, "password": "password-1", "role": 2}));
+    assert_eq!(code, 200, "{pair}");
+    let user = pair["message"]["access_token"].as_str().unwrap().to_string();
+    let user_id = call(PORT, "GET", "/my/profile", Some(&user), Value::Null).1["message"]["id"].as_i64().unwrap();
+    let (_, root) = call(PORT, "POST", "/login", None, json!({"username": "admin", "password": root_password(), "role": 1}));
+    let admin = root["message"]["access_token"].as_str().expect("a token").to_string();
+
+    // my: the row is the caller's; each value takes its column's type; a column not sent takes its default
+    let (code, row) = call(PORT, "POST", "/my/object-create/test", Some(&user), json!({"title": mark, "email": "made@example.com", "rating": 4.5, "tags": ["a", "b"], "metadata": {"k": 1}}));
+    let made = &row["message"];
+    assert_eq!((code, &made["title"], &made["created_by_id"], &made["rating"], &made["tags"], &made["metadata"], &made["status"]), (200, &json!(mark), &json!(user_id), &json!(4.5), &json!(["a", "b"]), &json!({"k": 1}), &json!(1)), "{row}");
+    assert!(made["id"].as_i64().is_some() && made["created_at"].is_string());
+    // the caller then reads it as their own
+    assert_eq!(call(PORT, "GET", &with_query("/my/object-read/test", &[("column", "title")]), Some(&user), Value::Null).1["message"]["rows"], json!([{"title": mark}]));
+
+    // what is refused, each named
+    let refuse = |body: Value| refused(PORT, "POST", "/my/object-create/test", Some(&user), body);
+    assert_eq!(refuse(json!({"title": "x", "id": 5, "created_by_id": 1, "created_at": "2026-01-01", "nothing": 1})), (400, "'id' is not accepted; 'created_by_id' is not accepted; 'created_at' is not accepted; 'nothing' is not accepted".to_string()));
+    assert_eq!(refuse(json!({})), (400, "send at least one column".to_string()));
+    assert_eq!(refuse(json!({"title": "x", "rating": "high", "tags": "a"})), (400, "'tags' must be a list; 'rating' must be a number".to_string()));
+    assert_eq!(refuse(json!({"title": "  "})), (400, "'title' cannot be empty or only spaces".to_string()));
+    assert_eq!(refuse(json!({"email": "made@example.com"})), (400, "'title' cannot be null".to_string()));
+    assert_eq!(refuse(json!({"title": "x", "rating": 11})), (400, "check failed: test_rating_range".to_string()));
+    assert_eq!(refuse(json!({"title": "x", "email": "not an email"})), (400, "check failed: test_email_format".to_string()));
+    assert_eq!(call(PORT, "POST", "/my/object-create/test", Some(&user), json!({"title": mark, "code": mark, "type": 1})).0, 200);
+    assert_eq!(refuse(json!({"title": mark, "code": mark, "type": 1})).0, 409);
+    assert_eq!(refused(PORT, "POST", "/my/object-create/test", None, json!({"title": "x"})), (401, "token missing".to_string()));
+    // a table not written under the route; `users` and the log, never
+    for table in ["message", "users", "log_api"] {
+        assert_eq!(refused(PORT, "POST", &format!("/my/object-create/{table}"), Some(&user), json!({"description": "x"})), (400, format!("table '{table}' cannot be created in")));
+    }
+
+    // public: no token and no creator; the blocked column is refused; the row comes back as the public reads it
+    let (code, row) = call(PORT, "POST", "/public/object-create/test", None, json!({"title": mark, "email": "public@example.com"}));
+    assert_eq!((code, &row["message"]["created_by_id"], &row["message"]["title"]), (200, &Value::Null, &json!(mark)), "{row}");
+    assert!(row["message"].get("email").is_none(), "{row}");
+    assert_eq!(refused(PORT, "POST", "/public/object-create/test", None, json!({"title": "x", "status": 2})), (400, "'status' is not accepted".to_string()));
+    // admin: by permission; the admin is the creator; the tier does not read the table, so only the key comes back
+    assert_eq!(refused(PORT, "POST", "/admin/object-create/test", Some(&user), json!({"title": "x"})), (403, "permission missing".to_string()));
+    let (code, row) = call(PORT, "POST", "/admin/object-create/test", Some(&admin), json!({"title": mark, "status": 3}));
+    assert_eq!(code, 200, "{row}");
+    assert_eq!(row["message"].as_object().unwrap().keys().collect::<Vec<_>>(), ["id"], "{row}");
+    assert_eq!(sql(&format!("SELECT created_by_id || ' ' || status FROM test WHERE id = {}", row["message"]["id"])), ["1 3"]);
+
+    assert_eq!(sql(&format!("SELECT count(*) FROM test WHERE title = '{mark}'")), ["4"]);
+    sql(&format!("DELETE FROM test WHERE title = '{mark}'"));
+    sql(&format!("BEGIN; ALTER TABLE users DISABLE TRIGGER electron_delete_disabled; DELETE FROM users WHERE id = {user_id}; ALTER TABLE users ENABLE TRIGGER electron_delete_disabled; COMMIT"));
 }

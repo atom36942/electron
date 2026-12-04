@@ -8,7 +8,7 @@ use std::collections::BTreeMap;
 
 use serde::Deserialize;
 
-use crate::constant::{OWNER_COLUMN, SCHEMA_FILE, SYSTEM_COLUMN, USERS_ACTIVE_ONLY, USERS_READ_BLOCKED_COLUMN, USERS_SYSTEM_COLUMN, USERS_UPDATE_BLOCKED_COLUMN};
+use crate::constant::{LOG_TABLE, OWNER_COLUMN, SCHEMA_FILE, SYSTEM_COLUMN, USERS_ACTIVE_ONLY, USERS_READ_BLOCKED_COLUMN, USERS_SYSTEM_COLUMN, USERS_UPDATE_BLOCKED_COLUMN};
 use crate::schema::{Schema, TABLE_USERS};
 
 pub const MY_PROFILE: &str = "GET /my/profile";
@@ -22,6 +22,12 @@ pub const PUBLIC_OBJECT_READ: &str = "GET /public/object-read/{table}";
 pub const PRIVATE_OBJECT_READ: &str = "GET /private/object-read/{table}";
 pub const MY_OBJECT_READ: &str = "GET /my/object-read/{table}";
 pub const ADMIN_OBJECT_READ: &str = "GET /admin/object-read/{table}";
+pub const PUBLIC_OBJECT_CREATE: &str = "POST /public/object-create/{table}";
+pub const MY_OBJECT_CREATE: &str = "POST /my/object-create/{table}";
+pub const ADMIN_OBJECT_CREATE: &str = "POST /admin/object-create/{table}";
+
+// Each create route with the read route of its tier: the row it answers is the row as that tier reads it.
+pub const CREATE_ROUTE: [(&str, &str); 3] = [(PUBLIC_OBJECT_CREATE, PUBLIC_OBJECT_READ), (MY_OBJECT_CREATE, MY_OBJECT_READ), (ADMIN_OBJECT_CREATE, ADMIN_OBJECT_READ)];
 
 // A route that takes an entry, and what its entry may hold.
 struct Route {
@@ -34,23 +40,32 @@ struct Route {
     is_users_required: bool,
     // its rows are the caller's own: every table written under it but `users` has an owner column
     is_owned: bool,
+    // it writes rows of any table written under it: never `users` or the log, which Electron writes
+    is_object_write: bool,
 }
 
 const fn route(key: &'static str, is_read: bool, is_users_only: bool, is_users_required: bool, is_owned: bool) -> Route {
-    Route { key, is_read, is_users_only, is_users_required, is_owned }
+    Route { key, is_read, is_users_only, is_users_required, is_owned, is_object_write: false }
 }
 
-const ROUTE: [Route; 10] = [
+const fn object_write(key: &'static str) -> Route {
+    Route { key, is_read: false, is_users_only: false, is_users_required: false, is_owned: false, is_object_write: true }
+}
+
+const ROUTE: [Route; 13] = [
     route(PUBLIC_USER_READ, true, false, true, false),
     route(PUBLIC_OBJECT_READ, true, false, false, false),
+    object_write(PUBLIC_OBJECT_CREATE),
     route(PRIVATE_USER_READ, true, false, true, false),
     route(PRIVATE_OBJECT_READ, true, false, false, false),
     route(MY_PROFILE, true, true, true, false),
     route(MY_PROFILE_UPDATE, false, true, true, false),
     route(MY_OBJECT_READ, true, false, false, true),
+    object_write(MY_OBJECT_CREATE),
     route(ADMIN_USER_READ, true, false, true, false),
     route(ADMIN_USER_UPDATE, false, true, true, false),
     route(ADMIN_OBJECT_READ, true, false, false, false),
+    object_write(ADMIN_OBJECT_CREATE),
 ];
 
 // The routes that read rows through the read engine: (key, the condition every `users` row read
@@ -102,7 +117,7 @@ fn check(access: &Access, schema: &Schema) -> Vec<String> {
     for key in access.keys().filter(|key| !ROUTE.iter().any(|route| route.key == *key)) {
         errors.push(format!("entry '{key}' has no route that takes one ({})", ROUTE.iter().map(|route| route.key).collect::<Vec<_>>().join(", ")));
     }
-    for Route { key, is_read, is_users_only, is_users_required, is_owned } in ROUTE {
+    for Route { key, is_read, is_users_only, is_users_required, is_owned, is_object_write } in ROUTE {
         let Some(entry) = access.get(key) else {
             errors.push(format!("route '{key}' has no entry"));
             continue;
@@ -115,6 +130,9 @@ fn check(access: &Access, schema: &Schema) -> Vec<String> {
             if is_users_only && name != TABLE_USERS {
                 errors.push(format!("'{key}': the route takes only table '{TABLE_USERS}', not '{name}'"));
             }
+            if is_object_write && (name == TABLE_USERS || name == LOG_TABLE) {
+                errors.push(format!("'{key}': table '{name}' is never written through an object route"));
+            }
             if is_owned && name != TABLE_USERS && owner_column(table).is_empty() {
                 errors.push(format!("'{key}': table '{name}' has none of the owner columns ({}), each a bigint", OWNER_COLUMN.join(", ")));
             }
@@ -126,6 +144,9 @@ fn check(access: &Access, schema: &Schema) -> Vec<String> {
                     errors.push(format!("'{key}': table '{name}' blocks '{column}' twice"));
                 }
             }
+        }
+        if is_object_write {
+            continue;
         }
         // `users` has its own routes for these, so they are never read or sent through this one
         let Some(users) = schema.table.get(TABLE_USERS) else { continue };
@@ -227,7 +248,7 @@ mod tests {
     // columns it has; `users` there is only what a relation may bring, and has no owner.
     #[test]
     fn a_table_written_under_an_object_route_is_reached() {
-        let text = include_str!("../access.json").replace(r#""GET /my/object-read/{table}":      {"test": {"blocked_column": []}}"#, r#""GET /my/object-read/{table}": {"message": {"blocked_column": ["description"]}, "users": {"blocked_column": ["password", "email"]}}"#);
+        let text = include_str!("../access.json").replace(r#""GET /my/object-read/{table}":        {"test": {"blocked_column": []}}"#, r#""GET /my/object-read/{table}": {"message": {"blocked_column": ["description"]}, "users": {"blocked_column": ["password", "email"]}}"#);
         let (schema, access) = (schema(), parse(&text, &schema()).expect("the changed file is accepted"));
         let tables = read_tables(&access, &schema, MY_OBJECT_READ, Some(USERS_ACTIVE_ONLY));
         assert_eq!(tables["message"].owner, ["created_by_id", "received_by_id"]);
@@ -267,7 +288,7 @@ mod tests {
     // A project blocks more: a column of its own is then not read, and not taken by the update.
     #[test]
     fn a_project_blocks_more_columns_and_tables_are_closed_unless_written() {
-        let text = include_str!("../access.json").replace(r#""GET /admin/user-read":             {"users": {"blocked_column": ["password"]}}"#, r#""GET /admin/user-read": {"users": {"blocked_column": ["password", "mobile"]}, "message": {"blocked_column": []}}"#).replace(r#"["parent_id", "password", "role", "#, r#"["parent_id", "username", "email", "password", "role", "#);
+        let text = include_str!("../access.json").replace(r#""GET /admin/user-read":               {"users": {"blocked_column": ["password"]}}"#, r#""GET /admin/user-read": {"users": {"blocked_column": ["password", "mobile"]}, "message": {"blocked_column": []}}"#).replace(r#"["parent_id", "password", "role", "#, r#"["parent_id", "username", "email", "password", "role", "#);
         let (schema, access) = (schema(), parse(&text, &schema()).expect("the changed file is accepted"));
         assert_eq!(users_update_column(&access, &schema, MY_PROFILE_UPDATE).into_iter().map(|(name, _)| name).collect::<Vec<_>>(), ["name", "mobile"]);
         let tables = read_tables(&access, &schema, ADMIN_USER_READ, None);
@@ -280,10 +301,12 @@ mod tests {
     fn every_problem_of_the_file_is_named() {
         assert!(refused("[]")[0].starts_with("not a valid access file"));
         assert_eq!(refused(r#"{"GET /my/profile": {"users": {"blocked": []}}}"#), ["'GET /my/profile': unknown field `blocked`, expected `blocked_column`"]);
-        let entry = |read: &str| format!(r#"{{"GET /my/profile": {read}, "PUT /my/profile-update": {{"users": {{"blocked_column": ["password", "role", "permissions", "deactivated_at", "deactivated_by_id", "deactivated_reason"]}}}}, "GET /admin/user-read": {{"users": {{"blocked_column": ["password"]}}}}, "GET /public/user-read": {{"users": {{"blocked_column": ["password"]}}}}, "GET /private/user-read": {{"users": {{"blocked_column": ["password"]}}}}, "GET /public/object-read/{{table}}": {{}}, "GET /private/object-read/{{table}}": {{"users": {{"blocked_column": []}}}}, "GET /my/object-read/{{table}}": {{}}, "GET /admin/object-read/{{table}}": {{}}}}"#);
+        let entry = |read: &str| format!(r#"{{"GET /my/profile": {read}, "PUT /my/profile-update": {{"users": {{"blocked_column": ["password", "role", "permissions", "deactivated_at", "deactivated_by_id", "deactivated_reason"]}}}}, "GET /admin/user-read": {{"users": {{"blocked_column": ["password"]}}}}, "GET /public/user-read": {{"users": {{"blocked_column": ["password"]}}}}, "GET /private/user-read": {{"users": {{"blocked_column": ["password"]}}}}, "GET /public/object-read/{{table}}": {{}}, "GET /private/object-read/{{table}}": {{"users": {{"blocked_column": []}}}}, "GET /my/object-read/{{table}}": {{}}, "GET /admin/object-read/{{table}}": {{}}, "POST /public/object-create/{{table}}": {{"users": {{"blocked_column": []}}, "log_api": {{"blocked_column": []}}}}, "POST /my/object-create/{{table}}": {{}}, "POST /admin/object-create/{{table}}": {{}}}}"#);
         assert_eq!(
             refused(&entry(r#"{"users": {"blocked_column": ["nothing", "name", "name"]}, "test": {"blocked_column": []}, "none": {"blocked_column": []}}"#).replace(r#""role", "#, "")),
             [
+                "'POST /public/object-create/{table}': table 'log_api' is never written through an object route",
+                "'POST /public/object-create/{table}': table 'users' is never written through an object route",
                 "'GET /private/object-read/{table}': table 'users' must block 'password' (it has its own route)",
                 "'GET /my/profile': table 'none' is not in 'schema.json'",
                 "'GET /my/profile': the route takes only table 'users', not 'test'",
@@ -294,7 +317,7 @@ mod tests {
                 "route 'PUT /admin/user-update' has no entry",
             ]
         );
-        assert_eq!(refused(&include_str!("../access.json").replace(r#""GET /my/profile":                  {"users": {"blocked_column": ["password"]}}"#, r#""GET /my/profile": {}, "GET /health": {}"#)), ["entry 'GET /health' has no route that takes one (GET /public/user-read, GET /public/object-read/{table}, GET /private/user-read, GET /private/object-read/{table}, GET /my/profile, PUT /my/profile-update, GET /my/object-read/{table}, GET /admin/user-read, PUT /admin/user-update, GET /admin/object-read/{table})", "'GET /my/profile': table 'users' has no entry"]);
+        assert_eq!(refused(&include_str!("../access.json").replace(r#""GET /my/profile":                    {"users": {"blocked_column": ["password"]}}"#, r#""GET /my/profile": {}, "GET /health": {}"#)), ["entry 'GET /health' has no route that takes one (GET /public/user-read, GET /public/object-read/{table}, POST /public/object-create/{table}, GET /private/user-read, GET /private/object-read/{table}, GET /my/profile, PUT /my/profile-update, GET /my/object-read/{table}, POST /my/object-create/{table}, GET /admin/user-read, PUT /admin/user-update, GET /admin/object-read/{table}, POST /admin/object-create/{table})", "'GET /my/profile': table 'users' has no entry"]);
     }
 
     // A deployment whose schema has no `users` table: the four entries are there and empty.
@@ -313,5 +336,5 @@ mod tests {
         assert_eq!(parse(&text, &schema).err().unwrap(), ["'GET /my/object-read/{table}': table 'city' has none of the owner columns (created_by_id, user_id, received_by_id, assigned_to_id), each a bigint"]);
     }
 
-    const EMPTY: &str = r#"{"GET /public/object-read/{table}": {}, "GET /private/object-read/{table}": {}, "GET /my/object-read/{table}": {}, "GET /admin/object-read/{table}": {}, "GET /public/user-read": {}, "GET /private/user-read": {}, "GET /my/profile": {}, "PUT /my/profile-update": {}, "GET /admin/user-read": {}, "PUT /admin/user-update": {}}"#;
+    const EMPTY: &str = r#"{"POST /public/object-create/{table}": {}, "POST /my/object-create/{table}": {}, "POST /admin/object-create/{table}": {}, "GET /public/object-read/{table}": {}, "GET /private/object-read/{table}": {}, "GET /my/object-read/{table}": {}, "GET /admin/object-read/{table}": {}, "GET /public/user-read": {}, "GET /private/user-read": {}, "GET /my/profile": {}, "PUT /my/profile-update": {}, "GET /admin/user-read": {}, "PUT /admin/user-update": {}}"#;
 }
