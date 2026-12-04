@@ -6,10 +6,12 @@
   "GET /private/object-read/{table}":   {"test": {"blocked_column": []}},
   "GET /my/profile":                    {"users": {"blocked_column": ["password"]}},
   "PUT /my/profile-update":             {"users": {"blocked_column": ["parent_id", "password", "role", "permissions", "deactivated_at", "deactivated_by_id", "deactivated_reason"]}},
-  "GET /my/object-read/{table}":        {"test": {"blocked_column": []}},
+  "GET /my/object-read/{table}":        {"test": {"blocked_column": [], "owner_column": ["created_by_id"]}},
   "POST /my/object-create/{table}":     {"test": {"blocked_column": []}},
+  "PUT /my/object-update/{table}":      {"test": {"blocked_column": [], "owner_column": ["created_by_id"]}},
   "GET /admin/user-read":               {"users": {"blocked_column": ["password"]}},
   "PUT /admin/user-update":             {"users": {"blocked_column": ["password", "role", "permissions", "deactivated_at", "deactivated_by_id", "deactivated_reason"]}},
   "GET /admin/object-read/{table}":     {"test": {"blocked_column": []}},
-  "POST /admin/object-create/{table}":  {"test": {"blocked_column": []}}
+  "POST /admin/object-create/{table}":  {"test": {"blocked_column": []}},
+  "PUT /admin/object-update/{table}":   {"test": {"blocked_column": []}}
 }

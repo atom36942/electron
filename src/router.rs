@@ -46,6 +46,7 @@ fn routes() -> Routes {
         .add(Method::PUT, "/my/account-deactivate", my_account_deactivate, MY_ACCOUNT_DEACTIVATE)
         .add(Method::GET, "/my/object-read/{table}", my_object_read, MY_OBJECT_READ)
         .add(Method::POST, "/my/object-create/{table}", my_object_create, OBJECT_CREATE)
+        .add(Method::PUT, "/my/object-update/{table}", my_object_update, MY_OBJECT_UPDATE)
         // admin: another user's row, named by `id` in the body; who may call is in api.json
         .add(Method::GET, "/admin/user-read", admin_user_read, READ)
         .add(Method::POST, "/admin/user-create", admin_user_create, ADMIN_USER_CREATE)
@@ -56,6 +57,7 @@ fn routes() -> Routes {
         .add(Method::PUT, "/admin/user-activate", admin_user_activate, ADMIN_USER_ACTIVATE)
         .add(Method::GET, "/admin/object-read/{table}", admin_object_read, OBJECT_READ)
         .add(Method::POST, "/admin/object-create/{table}", admin_object_create, OBJECT_CREATE)
+        .add(Method::PUT, "/admin/object-update/{table}", admin_object_update, OBJECT_UPDATE)
 }
 
 // What the routes take; a route that takes nothing has `NONE`.
@@ -124,10 +126,11 @@ const OBJECT_READ: Input = Input {
     body: None,
     is_bearer: false,
 };
-// The caller's own rows: `owner` names the column that says so, one of `OWNER_COLUMN`.
+// The caller's own rows: `owner` names the column that says so, one of the table's
+// `owner_column` in access.json; not sent, the first of them.
 const MY_OBJECT_READ: Input = Input {
     path: &[text("table", true)],
-    query: &[Field { name: OWNER, kind: Kind::Text, is_required: false, default: Some(crate::constant::OWNER_COLUMN[0]) }, Field { name: "column", kind: Kind::Text, is_required: false, default: Some(crate::read::COLUMN_ALL) }, text("filter", false), text("order", false), Field { name: "limit", kind: Kind::Int, is_required: false, default: Some("100") }, text("after", false), text("relation", false)],
+    query: &[text(OWNER, false), Field { name: "column", kind: Kind::Text, is_required: false, default: Some(crate::read::COLUMN_ALL) }, text("filter", false), text("order", false), Field { name: "limit", kind: Kind::Int, is_required: false, default: Some("100") }, text("after", false), text("relation", false)],
     body: None,
     is_bearer: false,
 };
@@ -135,6 +138,10 @@ const OWNER: &str = "owner";
 // One new row of a table: the table in the path, its columns in the body. Which columns depends
 // on the table, so the body is checked against the table's own fields (`object::Creatable`).
 const OBJECT_CREATE: Input = Input { path: &[text("table", true)], query: &[], body: Some(Body { field: &[], is_open: true }), is_bearer: false };
+// A row that is there: the table's key (`id`) in the body with the columns to change. On /my,
+// `owner` in the query string as for a read.
+const OBJECT_UPDATE: Input = Input { path: &[text("table", true)], query: &[], body: Some(Body { field: &[], is_open: true }), is_bearer: false };
+const MY_OBJECT_UPDATE: Input = Input { path: &[text("table", true)], query: &[text(OWNER, false)], body: Some(Body { field: &[], is_open: true }), is_bearer: false };
 const ADMIN_USER_CREATE: Input = body(&[USERNAME, text("password", true), ROLE]);
 // what a user may do: either or both, each as it should be from now on
 const ADMIN_USER_ACCESS_UPDATE: Input = body(&[USER_ID, Field { name: "role", kind: Kind::Int, is_required: false, default: None }, Field { name: "permissions", kind: Kind::List, is_required: false, default: None }]);
@@ -241,6 +248,28 @@ async fn pgweb_action(State(app): State<App>, ConnectInfo(address): ConnectInfo<
 
 // object: the rows of a table written under the route in access.json
 
+// `owner` in the query string of a /my route, taken out of it: which of the table's
+// `owner_column` says the row is the caller's.
+fn owner_named(query: &mut Vec<(String, String)>) -> Result<Option<String>, Failure> {
+    match query.iter().filter(|(key, _)| key == OWNER).count() {
+        0 => Ok(None),
+        1 => {
+            let position = query.iter().position(|(key, _)| key == OWNER).expect("the key was counted");
+            Ok(Some(query.remove(position).1))
+        }
+        _ => Err(Failure::new(StatusCode::BAD_REQUEST, format!("'{OWNER}' is sent twice"))),
+    }
+}
+
+// The query string of a write on a /my route holds nothing but `owner`.
+fn owner_only(mut query: Vec<(String, String)>) -> Result<Option<String>, Failure> {
+    let named = owner_named(&mut query)?;
+    match query.first() {
+        Some((key, _)) => Err(Failure::new(StatusCode::BAD_REQUEST, format!("'{key}' is not accepted"))),
+        None => Ok(named),
+    }
+}
+
 // `owner`: on a /my route, the caller, whose rows alone are read.
 async fn object_read(app: &App, route: &str, name: &str, mut query: Vec<(String, String)>, owner: Option<i64>) -> Answer {
     let refuse = |message: String| Failure::new(StatusCode::BAD_REQUEST, message);
@@ -249,21 +278,13 @@ async fn object_read(app: &App, route: &str, name: &str, mut query: Vec<(String,
     }
     let tables = app.read.get(route).ok_or_else(|| Failure::new(StatusCode::NOT_FOUND, "the route reads no table"))?;
     let table = tables.get(name).ok_or_else(|| refuse(format!("table '{name}' cannot be read")))?;
-    // which column says the row is the caller's: named by the caller, or the first one
-    let column = match (owner, query.iter().filter(|(key, _)| key == OWNER).count()) {
-        (None, _) | (Some(_), 0) => crate::constant::OWNER_COLUMN[0].to_string(),
-        (Some(_), 1) => {
-            let position = query.iter().position(|(key, _)| key == OWNER).expect("the key was counted");
-            let column = query.remove(position).1;
-            if !crate::constant::OWNER_COLUMN.contains(&column.as_str()) {
-                return Err(refuse(format!("owner is one of {}", crate::constant::OWNER_COLUMN.join(", "))));
-            }
-            column
-        }
-        (Some(_), _) => return Err(refuse(format!("'{OWNER}' is sent twice"))),
+    // which column says the row is the caller's: the one the caller names, or the table's first
+    let column = match owner {
+        Some(_) => Some(crate::object::owner_of(&table.owner, owner_named(&mut query)?.as_deref())?.to_string()),
+        None => None,
     };
     let mut request = crate::read::Request::read(query).map_err(refuse)?;
-    request.owner = owner.map(|id| (column, id));
+    request.owner = owner.zip(column).map(|(id, column)| (column, id));
     Ok(ok_raw(crate::read::rows(&app.pool, tables, table, &request).await?))
 }
 
@@ -295,6 +316,17 @@ async fn my_object_create(State(app): State<App>, Extension(user): Extension<Use
 
 async fn admin_object_create(State(app): State<App>, Extension(user): Extension<User>, Path(table): Path<String>, body: String) -> Answer {
     Ok(ok_raw(crate::object::create(&app, crate::access::ADMIN_OBJECT_CREATE, &table, &body, Some(user.id)).await?))
+}
+
+// A row of a table written under the route in access.json, changed; answers the row as it is now.
+
+async fn my_object_update(State(app): State<App>, Extension(user): Extension<User>, Path(table): Path<String>, Query(query): Query<Vec<(String, String)>>, body: String) -> Answer {
+    let named = owner_only(query)?;
+    Ok(ok_raw(crate::object::update(&app, crate::access::MY_OBJECT_UPDATE, &table, &body, user.id, Some(named.as_deref())).await?))
+}
+
+async fn admin_object_update(State(app): State<App>, Extension(user): Extension<User>, Path(table): Path<String>, body: String) -> Answer {
+    Ok(ok_raw(crate::object::update(&app, crate::access::ADMIN_OBJECT_UPDATE, &table, &body, user.id, None).await?))
 }
 
 // my

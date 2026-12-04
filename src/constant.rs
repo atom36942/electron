@@ -57,10 +57,9 @@ pub const PASSWORD_HASH_CONCURRENT_MAX: usize = 4;
 // The columns Electron or Postgres fills itself, on every table that has them: no route takes one
 // from a caller. Everything else a route may or may not read and write is in `access.json`.
 pub const SYSTEM_COLUMN: [&str; 5] = ["id", "created_at", "created_by_id", "updated_at", "updated_by_id"];
-// The columns that say whose row it is: /my/object-read answers only the rows where one of them
-// is the caller. The first is used when the caller names none (`owner=`); a table needs at least
-// one of them, a bigint, to be written under a /my route in `access.json`.
-pub const OWNER_COLUMN: [&str; 4] = ["created_by_id", "user_id", "received_by_id", "assigned_to_id"];
+// Two of them by name: who made a row and who last changed it, set by Electron to the caller.
+pub const CREATOR_COLUMN: &str = "created_by_id";
+pub const UPDATER_COLUMN: &str = "updated_by_id";
 // The same for `users`: written when the password changes, and when the user opens their profile.
 pub const USERS_SYSTEM_COLUMN: [&str; 2] = ["password_changed_at", "last_active_at"];
 // What `access.json` must block on `users` for the two update routes (/my/profile-update,

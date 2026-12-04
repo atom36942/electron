@@ -130,7 +130,7 @@ fn api_unlogged() -> String {
     api.to_string()
 }
 
-const ACCESS_EMPTY: &str = r#"{"POST /public/object-create/{table}": {}, "POST /my/object-create/{table}": {}, "POST /admin/object-create/{table}": {}, "GET /public/object-read/{table}": {}, "GET /private/object-read/{table}": {}, "GET /my/object-read/{table}": {}, "GET /admin/object-read/{table}": {}, "GET /public/user-read": {}, "GET /private/user-read": {}, "GET /my/profile": {}, "PUT /my/profile-update": {}, "GET /admin/user-read": {}, "PUT /admin/user-update": {}}"#;
+const ACCESS_EMPTY: &str = r#"{"PUT /my/object-update/{table}": {}, "PUT /admin/object-update/{table}": {}, "POST /public/object-create/{table}": {}, "POST /my/object-create/{table}": {}, "POST /admin/object-create/{table}": {}, "GET /public/object-read/{table}": {}, "GET /private/object-read/{table}": {}, "GET /my/object-read/{table}": {}, "GET /admin/object-read/{table}": {}, "GET /public/user-read": {}, "GET /private/user-read": {}, "GET /my/profile": {}, "PUT /my/profile-update": {}, "GET /admin/user-read": {}, "PUT /admin/user-update": {}}"#;
 
 // A deployment in its own empty folder: no .env there, so the settings come from the environment.
 struct Deployment {
@@ -1156,7 +1156,7 @@ fn a_table_is_read_where_the_access_file_writes_it() {
     let mut access: Value = serde_json::from_str(include_str!("../access.json")).unwrap();
     access["GET /public/object-read/{table}"] = json!({"test": {"blocked_column": ["email"]}});
     access["GET /private/object-read/{table}"] = json!({"test": {"blocked_column": []}, "users": access["GET /private/user-read"]["users"].clone()});
-    access["GET /my/object-read/{table}"] = json!({"message": {"blocked_column": ["read_at"]}});
+    access["GET /my/object-read/{table}"] = json!({"message": {"blocked_column": ["read_at"], "owner_column": ["created_by_id", "received_by_id"]}});
     access["GET /admin/object-read/{table}"] = json!({"message": {"blocked_column": []}});
     deployment.access(&access.to_string());
     let mut api: Value = serde_json::from_str(&api_unlogged()).unwrap();
@@ -1200,8 +1200,8 @@ fn a_table_is_read_where_the_access_file_writes_it() {
     assert_eq!(mine(&second, &[]), [json!({"description": format!("{mark} 3")})]);
     let others = with_query("/my/object-read/message", &[("filter", &format!(r#"[["created_by_id","=",{first_id}]]"#))]);
     assert_eq!(rows(call(PORT, "GET", &others, Some(&second), Value::Null)), Vec::<Value>::new());
-    assert_eq!(refused(PORT, "GET", "/my/object-read/message?owner=user_id", Some(&first), Value::Null), (400, "table 'message' has no owner column 'user_id'".to_string()));
-    assert_eq!(refused(PORT, "GET", "/my/object-read/message?owner=description", Some(&first), Value::Null), (400, "owner is one of created_by_id, user_id, received_by_id, assigned_to_id".to_string()));
+    assert_eq!(refused(PORT, "GET", "/my/object-read/message?owner=user_id", Some(&first), Value::Null), (400, "owner is one of created_by_id, received_by_id".to_string()));
+    assert_eq!(refused(PORT, "GET", "/my/object-read/message?owner=description", Some(&first), Value::Null), (400, "owner is one of created_by_id, received_by_id".to_string()));
     assert_eq!(refused(PORT, "GET", "/my/object-read/message?owner=created_by_id&owner=received_by_id", Some(&first), Value::Null), (400, "'owner' is sent twice".to_string()));
     assert_eq!(refused(PORT, "GET", "/my/object-read/message?column=read_at", Some(&first), Value::Null), (400, "column 'read_at' cannot be read".to_string()));
     assert_eq!(refused(PORT, "GET", "/my/object-read/test", Some(&first), Value::Null), (400, "table 'test' cannot be read".to_string()));
@@ -1282,4 +1282,76 @@ fn a_row_is_created_where_the_access_file_writes_the_table() {
     assert_eq!(sql(&format!("SELECT count(*) FROM test WHERE title = '{mark}'")), ["4"]);
     sql(&format!("DELETE FROM test WHERE title = '{mark}'"));
     sql(&format!("BEGIN; ALTER TABLE users DISABLE TRIGGER electron_delete_disabled; DELETE FROM users WHERE id = {user_id}; ALTER TABLE users ENABLE TRIGGER electron_delete_disabled; COMMIT"));
+}
+
+// The update routes: a row named by its key, changed where access.json writes the table under
+// the route. On /my the row must be the caller's by the route's owner_column for that table.
+#[test]
+fn a_row_is_updated_only_by_who_the_access_file_lets() {
+    const PORT: u16 = 8067;
+    let deployment = Deployment::new("object_update");
+    deployment.schema(include_str!("../schema.json"));
+    let mut access: Value = serde_json::from_str(include_str!("../access.json")).unwrap();
+    // a message is read by who sent it or received it, and changed only by who sent it
+    access["GET /my/object-read/{table}"] = json!({"test": {"blocked_column": [], "owner_column": ["created_by_id"]}, "message": {"blocked_column": [], "owner_column": ["created_by_id", "received_by_id"]}});
+    access["PUT /my/object-update/{table}"] = json!({"test": {"blocked_column": ["status"], "owner_column": ["created_by_id"]}, "message": {"blocked_column": ["received_by_id"], "owner_column": ["created_by_id"]}});
+    access["GET /admin/object-read/{table}"] = json!({});
+    deployment.access(&access.to_string());
+    deployment.api(&api_unlogged());
+    let _server = deployment.serve(PORT);
+    let mark = format!("electron_test_update_{}", std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos());
+    let signup = |name: &str| {
+        let (code, pair) = call(PORT, "POST", "/signup", None, json!({"username": format!("{mark}_{name}"), "password": "password-1", "role": 2}));
+        assert_eq!(code, 200, "{pair}");
+        let token = pair["message"]["access_token"].as_str().unwrap().to_string();
+        let id = call(PORT, "GET", "/my/profile", Some(&token), Value::Null).1["message"]["id"].as_i64().unwrap();
+        (token, id)
+    };
+    let ((first, first_id), (second, second_id)) = (signup("a"), signup("b"));
+    let (_, root) = call(PORT, "POST", "/login", None, json!({"username": "admin", "password": root_password(), "role": 1}));
+    let admin = root["message"]["access_token"].as_str().expect("a token").to_string();
+    let id = call(PORT, "POST", "/my/object-create/test", Some(&first), json!({"title": mark, "rating": 4, "email": "kept@example.com"})).1["message"]["id"].as_i64().expect("the row is created");
+
+    // the owner: the columns sent change, null clears one, a column not sent stays; who changed it is written
+    let (code, row) = call(PORT, "PUT", "/my/object-update/test", Some(&first), json!({"id": id, "title": format!("{mark} changed"), "rating": null}));
+    let now = &row["message"];
+    assert_eq!((code, &now["title"], &now["rating"], &now["email"], &now["updated_by_id"], &now["created_by_id"]), (200, &json!(format!("{mark} changed")), &Value::Null, &json!("kept@example.com"), &json!(first_id), &json!(first_id)), "{row}");
+    assert!(now["updated_at"].is_string(), "{row}");
+    // what is refused, each named
+    let refuse = |body: Value| refused(PORT, "PUT", "/my/object-update/test", Some(&first), body);
+    assert_eq!(refuse(json!({"title": "x"})), (400, "'id' is required".to_string()));
+    assert_eq!(refuse(json!({"id": id})), (400, "send at least one column to change".to_string()));
+    assert_eq!(refuse(json!({"id": id, "status": 2, "created_by_id": second_id, "updated_at": "2026-01-01", "nothing": 1})), (400, "'status' is not accepted; 'created_by_id' is not accepted; 'updated_at' is not accepted; 'nothing' is not accepted".to_string()));
+    assert_eq!(refuse(json!({"id": "one", "title": "x"})), (400, "'id' must be a whole number".to_string()));
+    assert_eq!(refuse(json!({"id": id, "rating": 11})), (400, "check failed: test_rating_range".to_string()));
+    assert_eq!(refuse(json!({"id": id, "title": null})), (400, "'title' cannot be null".to_string()));
+    assert_eq!(refuse(json!({"id": 999_999_999_999_i64, "title": "x"})), (404, "row not found".to_string()));
+    assert_eq!(refused(PORT, "PUT", "/my/object-update/test?limit=5", Some(&first), json!({"id": id, "title": "x"})), (400, "'limit' is not accepted".to_string()));
+    assert_eq!(refused(PORT, "PUT", "/my/object-update/test", None, json!({"id": id, "title": "x"})), (401, "token missing".to_string()));
+    for table in ["log_api", "users", "nothing"] {
+        assert_eq!(refused(PORT, "PUT", &format!("/my/object-update/{table}"), Some(&first), json!({"id": 1, "name": "x"})), (400, format!("table '{table}' cannot be updated")));
+    }
+    // another user's row answers like a row that is not there, and stays as it was
+    assert_eq!(refused(PORT, "PUT", "/my/object-update/test", Some(&second), json!({"id": id, "title": "taken"})), (404, "row not found".to_string()));
+    assert_eq!(sql(&format!("SELECT title FROM test WHERE id = {id}")), [format!("{mark} changed")]);
+
+    // whose row differs by action: the receiver reads a message and cannot change it; the sender can
+    let message = sql(&format!("INSERT INTO message (description, created_by_id, received_by_id) VALUES ('{mark}', {first_id}, {second_id}) RETURNING id"))[0].parse::<i64>().unwrap();
+    let received = with_query("/my/object-read/message", &[("owner", "received_by_id"), ("column", "id")]);
+    assert_eq!(call(PORT, "GET", &received, Some(&second), Value::Null).1["message"]["rows"], json!([{"id": message}]));
+    assert_eq!(refused(PORT, "PUT", "/my/object-update/message", Some(&second), json!({"id": message, "description": "rewritten"})), (404, "row not found".to_string()));
+    assert_eq!(refused(PORT, "PUT", "/my/object-update/message?owner=received_by_id", Some(&second), json!({"id": message, "description": "rewritten"})), (400, "owner is one of created_by_id".to_string()));
+    assert_eq!(refused(PORT, "PUT", "/my/object-update/message", Some(&first), json!({"id": message, "received_by_id": first_id})), (400, "'received_by_id' is not accepted".to_string()));
+    let (code, row) = call(PORT, "PUT", "/my/object-update/message?owner=created_by_id", Some(&first), json!({"id": message, "description": format!("{mark} edited")}));
+    assert_eq!((code, &row["message"]["description"], &row["message"]["received_by_id"]), (200, &json!(format!("{mark} edited")), &json!(second_id)), "{row}");
+
+    // admin: by permission, any row, also the column blocked for the owner; the tier does not read the table, so only the key comes back
+    assert_eq!(refused(PORT, "PUT", "/admin/object-update/test", Some(&first), json!({"id": id, "status": 3})), (403, "permission missing".to_string()));
+    assert_eq!(call(PORT, "PUT", "/admin/object-update/test", Some(&admin), json!({"id": id, "status": 3})), (200, json!({"status": 1, "message": {"id": id}})));
+    assert_eq!(sql(&format!("SELECT status || ' ' || updated_by_id || ' ' || created_by_id FROM test WHERE id = {id}")), [format!("3 1 {first_id}")]);
+    assert_eq!(refused(PORT, "PUT", "/admin/object-update/message", Some(&admin), json!({"id": message, "description": "x"})), (400, "table 'message' cannot be updated".to_string()));
+
+    sql(&format!("DELETE FROM message WHERE id = {message}"));
+    sql(&format!("DELETE FROM test WHERE id = {id}"));
+    sql(&format!("BEGIN; ALTER TABLE users DISABLE TRIGGER electron_delete_disabled; DELETE FROM users WHERE id IN ({first_id}, {second_id}); ALTER TABLE users ENABLE TRIGGER electron_delete_disabled; COMMIT"));
 }
