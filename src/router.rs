@@ -139,7 +139,7 @@ const OWNER_FIELD: Field = hinted(OWNER, "not sent: the first of the table's own
 // The other user of a conversation, in a body and in a query string.
 const OTHER_USER: Field = Field { name: "user_id", kind: Kind::Int, is_required: true, default: None, hint: None };
 const PAGE_LIMIT: Field = Field { name: "limit", kind: Kind::Int, is_required: false, default: Some("100"), hint: None };
-const PAGE_AFTER: Field = Field { name: "after", kind: Kind::Int, is_required: false, default: None, hint: None };
+const PAGE_AFTER: Field = Field { name: "after", kind: Kind::Int, is_required: false, default: None, hint: Some("the after of the page before; not sent: the first page") };
 const MESSAGE_SEND: Input = body(&[OTHER_USER, text("description", true)]);
 const MESSAGE_INBOX: Input = Input { path: &[], query: &[PAGE_LIMIT, PAGE_AFTER], body: None, is_bearer: false };
 const MESSAGE_THREAD: Input = Input { path: &[], query: &[OTHER_USER, PAGE_LIMIT, PAGE_AFTER], body: None, is_bearer: false };
@@ -547,6 +547,17 @@ async fn admin_user_activate(State(app): State<App>, Extension(user): Extension<
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    // A box of the API page never stands empty without saying why: every field of a query string
+    // that may be left out has its default, or a hint of what is used when it is.
+    #[test]
+    fn every_optional_query_field_says_what_it_means_when_empty() {
+        for route in list() {
+            for field in route.input.query.iter().filter(|field| !field.is_required) {
+                assert!(field.default.is_some() || field.hint.is_some(), "'{}': query field '{}' has no default and no hint", route.key, field.name);
+            }
+        }
+    }
 
     // The defaults the API list shows for a read are the ones the read engine uses.
     #[test]
