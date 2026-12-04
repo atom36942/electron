@@ -527,6 +527,7 @@ select.row-val{padding-right:64px}
             <div class="section-group" id="querySection"><div class="section-label">Query Params <button type="button" id="queryAdd" class="add-btn-small" data-tip="Add query parameter">+</button></div><div id="queryList" class="dynamic-container"></div></div>
             <div class="section-group" id="formSection"><div class="section-label">Form Data <button type="button" id="formAdd" class="add-btn-small" data-tip="Add form field">+</button></div><div id="formList" class="dynamic-container"></div></div>
             <div class="section-group" id="jsonSection"><div class="section-label">JSON Body <button type="button" id="jsonAdd" class="add-btn-small" data-tip="Add JSON field">+</button></div><div id="jsonList" class="dynamic-container"></div></div>
+            <div class="section-group" id="fileSection"><div class="section-label">File</div><div class="dynamic-container"><div class="input-row"><div class="row-key-fixed"><span class="req-star">*</span>file</div><div class="input-wrapper"><input type="file" id="fileBody" class="row-val" aria-label="File"></div></div></div></div>
             <div class="section-group" id="rawSection"><div class="section-label">Raw Body</div><textarea id="rawBody" class="raw-body" rows="6" spellcheck="false" aria-label="Raw body"></textarea></div>
           </form>
         </div>
@@ -1244,7 +1245,7 @@ const tableRows = (command, name) => {
 };
 const tableOwner = (command, name) => command.tables?.[name]?.owner_column?.[0] || "";
 const tableApply = (command, name) => {
-  if (Object.values(command.tables || {}).some(table => table.properties)) command.j = tableRows(command, name);
+  if (!command._file && Object.values(command.tables || {}).some(table => table.properties)) command.j = tableRows(command, name);    // a file is the whole body: no JSON rows beside it
   const owner = command.q.find(x => x.k === "owner");
   if (owner) owner.v = tableOwner(command, name);
 };
@@ -1259,6 +1260,8 @@ const createCommandFromOperation = (path, method, op) => {
   command.j = getBodyRows(bodyContent, "application/json", mapSchemaType);
   command.f = getBodyRows(bodyContent, "multipart/form-data", s => s.format === "binary" || s.type === "file" ? "file" : "string");
   // an object route: the tables access.json writes under it (x-tables). The table box is a list of them (its schema's enum), and what depends on the table follows the one chosen: the body's fields, and the owner column used when none is named
+  // a route whose body is a file (a media type that is neither JSON nor a form): the runner shows a file box, and the file is sent as it is
+  command._file = Object.keys(bodyContent || {}).find(media => media !== "application/json" && media !== "multipart/form-data") || null;
   command.tables = op["x-tables"] && typeof op["x-tables"] === "object" ? op["x-tables"] : null;
   if (command.tables) tableApply(command, command.u.find(x => x.k === "table")?.v);
   command._hj = command.j.length > 0 || !!bodyContent?.["application/json"];
@@ -1353,7 +1356,10 @@ const generateCurl = (cmdOrIdx, opts = {}) => {
   const qStr = qData.filter(x => x.k && (usePlaceholders || String(x.v ?? "").trim() !== "")).map(x => `${encodeURIComponent(x.k)}=${usePlaceholders ? placeholder(x) : encodeURIComponent(x.v)}`).join("&");    // as sent: an empty box is left out
   const url = location.origin + path + (qStr ? "?" + qStr : "");
   let body = [];
-  if (live.raw != null) body = [`--data-raw ${shellQuote(live.raw)}`];    // a pasted non-JSON body, as it is
+  if (c._file) {    // a file as the body: its name when one is picked
+    body = [`--data-binary ${shellQuote(`@${usePlaceholders ? "{{file}}" : c === curr && UI("fileBody").files?.[0]?.name || "file.csv"}`)}`];
+    if (!hasHeader("content-type")) h.push(header("Content-Type", c._file));
+  } else if (live.raw != null) body = [`--data-raw ${shellQuote(live.raw)}`];    // a pasted non-JSON body, as it is
   else if (jData.length || c._hj) {
     const b = {};
     jData.forEach(x => {
@@ -1738,6 +1744,9 @@ const resetRunner = command => {
   });
   UI("rawSection").classList.remove("active");
   UI("rawBody").value = "";
+  UI("fileSection").classList.toggle("active", !!command?._file);
+  UI("fileBody").value = "";
+  UI("fileBody").accept = command?._file === "text/csv" ? ".csv,text/csv" : "";
   ResponseView.clear();
   UI("runnerPathHeader").innerHTML = command ? renderRunnerEndpoint(command) : "";
   UI("runnerAdhocBanner").hidden = !command?._adhoc;
@@ -1824,7 +1833,12 @@ const executeCurrentApi = async () => {
     });
     if (command._needsAuth && authToken && !Object.keys(h).some(k => k.toLowerCase() === "authorization")) h.Authorization = `Bearer ${authToken}`;
     const opts = { method: command.m, headers: h, signal: request.controller.signal };
-    if (params.raw != null) {    // as curl -d sends it: urlencoded unless a Content-Type row says otherwise
+    if (command._file) {    // the file picked, sent as it is
+      const picked = UI("fileBody").files?.[0];
+      if (!picked) throw new Error("Choose a file to send");
+      opts.body = picked;
+      if (!Object.keys(h).some(k => k.toLowerCase() === "content-type")) h["Content-Type"] = command._file;
+    } else if (params.raw != null) {    // as curl -d sends it: urlencoded unless a Content-Type row says otherwise
       opts.body = params.raw;
       if (!Object.keys(h).some(k => k.toLowerCase() === "content-type")) h["Content-Type"] = "application/x-www-form-urlencoded";
     } else if (params.f.length) {

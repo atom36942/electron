@@ -7,6 +7,8 @@ use serde_json::{Map, Value};
 use crate::response::Failure;
 
 pub struct Input {
+    // the body is a file of this media type (`text/csv`), not JSON: the API page offers to pick one
+    pub file: Option<&'static str>,
     pub path: &'static [Field],
     // what the query string may hold; a route that reads rows checks it in `read.rs`
     pub query: &'static [Field],
@@ -77,7 +79,7 @@ impl Kind {
     }
 }
 
-pub const NONE: Input = Input { path: &[], body: None, query: &[], is_bearer: false };
+pub const NONE: Input = Input { file: None, path: &[], body: None, query: &[], is_bearer: false };
 
 // A body that passed the check. A value is asked for by the name it was declared with.
 pub struct Values(Map<String, Value>);
@@ -146,13 +148,14 @@ mod tests {
     use super::*;
 
     const TAKES: Input = Input {
+        file: None,
         path: &[],
         query: &[],
         body: Some(Body { field: &[Field { name: "username", kind: Kind::Text, is_required: true, default: None }, Field { name: "role", kind: Kind::Int, is_required: true, default: None }, Field { name: "name", kind: Kind::Text, is_required: false, default: None }], is_open: false }),
         is_bearer: false,
     };
 
-    const PGWEB_LIKE: Input = Input { path: &[], query: &[], body: Some(Body { field: &[Field { name: "action", kind: Kind::Text, is_required: true, default: None }], is_open: true }), is_bearer: false };
+    const PGWEB_LIKE: Input = Input { file: None, path: &[], query: &[], body: Some(Body { field: &[Field { name: "action", kind: Kind::Text, is_required: true, default: None }], is_open: true }), is_bearer: false };
 
     fn refused(body: &str) -> String {
         TAKES.read(body).err().expect("the body is refused").1
@@ -181,7 +184,7 @@ mod tests {
     #[test]
     fn each_kind_takes_its_own_values() {
         const FIELDS: [Field; 5] = [Field { name: "a", kind: Kind::Number, is_required: false, default: None }, Field { name: "b", kind: Kind::Bool, is_required: false, default: None }, Field { name: "c", kind: Kind::List, is_required: false, default: None }, Field { name: "d", kind: Kind::Json, is_required: false, default: None }, Field { name: "e", kind: Kind::Int, is_required: false, default: None }];
-        let takes = Input { path: &[], body: Some(Body { field: &FIELDS, is_open: false }), query: &[], is_bearer: false };
+        let takes = Input { file: None, path: &[], body: Some(Body { field: &FIELDS, is_open: false }), query: &[], is_bearer: false };
         assert!(takes.read(r#"{"a": 1.5, "b": true, "c": [1, 2], "d": {"x": 1}, "e": 3}"#).is_ok());
         assert_eq!(takes.read(r#"{"a": "1.5", "b": 1, "c": "x", "d": "anything", "e": 1.5}"#).err().unwrap().1, "'a' must be a number; 'b' must be true or false; 'c' must be a list; 'e' must be a whole number");
         assert!([("smallint", Kind::Int), ("numeric", Kind::Number), ("boolean", Kind::Bool), ("jsonb", Kind::Json), ("integer[]", Kind::List), ("timestamptz", Kind::Text), ("text", Kind::Text)].iter().all(|(datatype, kind)| Kind::of(datatype) == *kind));

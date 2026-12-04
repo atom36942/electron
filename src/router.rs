@@ -83,15 +83,15 @@ const fn text(name: &'static str, is_required: bool) -> Field {
     Field { name, kind: Kind::Text, is_required, default: None }
 }
 const fn body(field: &'static [Field]) -> Input {
-    Input { path: &[], body: Some(Body { field, is_open: false }), query: &[], is_bearer: false }
+    Input { file: None, path: &[], body: Some(Body { field, is_open: false }), query: &[], is_bearer: false }
 }
 const USERNAME: Field = text("username", true);
 const ROLE: Field = Field { name: "role", kind: Kind::Int, is_required: true, default: None };
 const SIGNUP: Input = body(&[USERNAME, text("password", true), ROLE]);
 const LOGIN: Input = body(&[USERNAME, text("password", true), ROLE]);
-const TOKEN_REFRESH: Input = Input { path: &[], body: None, query: &[], is_bearer: true };
-const PAGE: Input = Input { path: &[text("name", true)], body: None, query: &[], is_bearer: false };
-const PGWEB: Input = Input { path: &[], body: Some(Body { field: &[text("action", true)], is_open: true }), query: &[], is_bearer: false };
+const TOKEN_REFRESH: Input = Input { file: None, path: &[], body: None, query: &[], is_bearer: true };
+const PAGE: Input = Input { file: None, path: &[text("name", true)], body: None, query: &[], is_bearer: false };
+const PGWEB: Input = Input { file: None, path: &[], body: Some(Body { field: &[text("action", true)], is_open: true }), query: &[], is_bearer: false };
 const USER_ID: Field = Field { name: "id", kind: Kind::Int, is_required: true, default: None };
 // What the two update routes of `users` take: every column of `schema.json` that Electron does
 // not fill itself and `access.json` does not block for the route, each of its own kind (an admin
@@ -123,13 +123,13 @@ fn admin_user_update_input() -> Input {
 const ADMIN_USER_PASSWORD_UPDATE: Input = body(&[USER_ID, text("password", true)]);
 // what a route that reads rows takes in its query string (`read.rs`)
 // The defaults are what `read.rs` does when a key is not sent (a test holds the two together).
-const READ: Input = Input { path: &[], query: &[COLUMN, FILTER, ORDER, LIMIT, AFTER, RELATION], body: None, is_bearer: false };
+const READ: Input = Input { file: None, path: &[], query: &[COLUMN, FILTER, ORDER, LIMIT, AFTER, RELATION], body: None, is_bearer: false };
 // A table's rows: the table in the path, the rest as any read. No default order is shown: it is
 // the table's key, newest first, whatever the key is called.
-const OBJECT_READ: Input = Input { path: &[text("table", true)], query: &[COLUMN, FILTER, ORDER, LIMIT, AFTER, RELATION], body: None, is_bearer: false };
+const OBJECT_READ: Input = Input { file: None, path: &[text("table", true)], query: &[COLUMN, FILTER, ORDER, LIMIT, AFTER, RELATION], body: None, is_bearer: false };
 // The caller's own rows: `owner` names the column that says so, one of the table's
 // `owner_column` in access.json; not sent, the first of them.
-const MY_OBJECT_READ: Input = Input { path: &[text("table", true)], query: &[OWNER_FIELD, COLUMN, FILTER, ORDER, LIMIT, AFTER, RELATION], body: None, is_bearer: false };
+const MY_OBJECT_READ: Input = Input { file: None, path: &[text("table", true)], query: &[OWNER_FIELD, COLUMN, FILTER, ORDER, LIMIT, AFTER, RELATION], body: None, is_bearer: false };
 const OWNER: &str = "owner";
 // The query fields of a read. Each shows what is used when it is not sent, where that is one
 // value: every column, the newest first, a page of 100 (a file of 1000000).
@@ -147,33 +147,33 @@ const OTHER_USER: Field = Field { name: "user_id", kind: Kind::Int, is_required:
 const PAGE_LIMIT: Field = Field { name: "limit", kind: Kind::Int, is_required: false, default: Some("100") };
 const PAGE_AFTER: Field = Field { name: "after", kind: Kind::Int, is_required: false, default: None };
 const MESSAGE_SEND: Input = body(&[OTHER_USER, text("description", true)]);
-const MESSAGE_INBOX: Input = Input { path: &[], query: &[PAGE_LIMIT, PAGE_AFTER], body: None, is_bearer: false };
-const MESSAGE_THREAD: Input = Input { path: &[], query: &[OTHER_USER, PAGE_LIMIT, PAGE_AFTER], body: None, is_bearer: false };
+const MESSAGE_INBOX: Input = Input { file: None, path: &[], query: &[PAGE_LIMIT, PAGE_AFTER], body: None, is_bearer: false };
+const MESSAGE_THREAD: Input = Input { file: None, path: &[], query: &[OTHER_USER, PAGE_LIMIT, PAGE_AFTER], body: None, is_bearer: false };
 const MESSAGE_MARK_READ: Input = body(&[OTHER_USER]);
-const MESSAGE_THREAD_DELETE: Input = Input { path: &[], query: &[OTHER_USER], body: None, is_bearer: false };
+const MESSAGE_THREAD_DELETE: Input = Input { file: None, path: &[], query: &[OTHER_USER], body: None, is_bearer: false };
 // A table's rows counted by the values of columns: `group` names them; `sum`, `avg`, `min` and
 // `max` each take one column; `limit` is how many groups, the largest first.
 const GROUP: Field = text("group", true);
-const OBJECT_GROUP: Input = Input { path: &[text("table", true)], query: &[GROUP, text("sum", false), text("avg", false), text("min", false), text("max", false), FILTER, LIMIT], body: None, is_bearer: false };
-const MY_OBJECT_GROUP: Input = Input { path: &[text("table", true)], query: &[OWNER_FIELD, GROUP, text("sum", false), text("avg", false), text("min", false), text("max", false), FILTER, LIMIT], body: None, is_bearer: false };
+const OBJECT_GROUP: Input = Input { file: None, path: &[text("table", true)], query: &[GROUP, text("sum", false), text("avg", false), text("min", false), text("max", false), FILTER, LIMIT], body: None, is_bearer: false };
+const MY_OBJECT_GROUP: Input = Input { file: None, path: &[text("table", true)], query: &[OWNER_FIELD, GROUP, text("sum", false), text("avg", false), text("min", false), text("max", false), FILTER, LIMIT], body: None, is_bearer: false };
 // A CSV file as the body (`Content-Type: text/csv`), its first line the columns: not a JSON body,
 // so the API list names no field of it.
-const OBJECT_IMPORT: Input = Input { path: &[text("table", true)], query: &[], body: None, is_bearer: false };
+const OBJECT_IMPORT: Input = Input { file: Some("text/csv"), path: &[text("table", true)], query: &[], body: None, is_bearer: false };
 // A table's rows as a CSV file: a read without pages or relations; `limit` is every row unless sent.
-const OBJECT_EXPORT: Input = Input { path: &[text("table", true)], query: &[COLUMN, FILTER, ORDER, EXPORT_LIMIT], body: None, is_bearer: false };
-const MY_OBJECT_EXPORT: Input = Input { path: &[text("table", true)], query: &[OWNER_FIELD, COLUMN, FILTER, ORDER, EXPORT_LIMIT], body: None, is_bearer: false };
+const OBJECT_EXPORT: Input = Input { file: None, path: &[text("table", true)], query: &[COLUMN, FILTER, ORDER, EXPORT_LIMIT], body: None, is_bearer: false };
+const MY_OBJECT_EXPORT: Input = Input { file: None, path: &[text("table", true)], query: &[OWNER_FIELD, COLUMN, FILTER, ORDER, EXPORT_LIMIT], body: None, is_bearer: false };
 // One new row of a table: the table in the path, its columns in the body. Which columns depends
 // on the table, so the body is checked against the table's own fields (`object::Creatable`).
-const OBJECT_CREATE: Input = Input { path: &[text("table", true)], query: &[], body: Some(Body { field: &[], is_open: true }), is_bearer: false };
+const OBJECT_CREATE: Input = Input { file: None, path: &[text("table", true)], query: &[], body: Some(Body { field: &[], is_open: true }), is_bearer: false };
 // A row that is there: the table's key (`id`) in the body with the columns to change. On /my,
 // `owner` in the query string as for a read.
-const OBJECT_UPDATE: Input = Input { path: &[text("table", true)], query: &[], body: Some(Body { field: &[], is_open: true }), is_bearer: false };
+const OBJECT_UPDATE: Input = Input { file: None, path: &[text("table", true)], query: &[], body: Some(Body { field: &[], is_open: true }), is_bearer: false };
 // Rows removed: their keys in the query string, comma separated (a DELETE has no body a proxy
 // must keep). On /my, `owner` as for a read.
-const OBJECT_DELETE: Input = Input { path: &[text("table", true)], query: &[text(ID, true)], body: None, is_bearer: false };
-const MY_OBJECT_DELETE: Input = Input { path: &[text("table", true)], query: &[text(ID, true), OWNER_FIELD], body: None, is_bearer: false };
+const OBJECT_DELETE: Input = Input { file: None, path: &[text("table", true)], query: &[text(ID, true)], body: None, is_bearer: false };
+const MY_OBJECT_DELETE: Input = Input { file: None, path: &[text("table", true)], query: &[text(ID, true), OWNER_FIELD], body: None, is_bearer: false };
 const ID: &str = "id";
-const MY_OBJECT_UPDATE: Input = Input { path: &[text("table", true)], query: &[OWNER_FIELD], body: Some(Body { field: &[], is_open: true }), is_bearer: false };
+const MY_OBJECT_UPDATE: Input = Input { file: None, path: &[text("table", true)], query: &[OWNER_FIELD], body: Some(Body { field: &[], is_open: true }), is_bearer: false };
 const ADMIN_USER_CREATE: Input = body(&[USERNAME, text("password", true), ROLE]);
 // what a user may do: either or both, each as it should be from now on
 const ADMIN_USER_ACCESS_UPDATE: Input = body(&[USER_ID, Field { name: "role", kind: Kind::Int, is_required: false, default: None }, Field { name: "permissions", kind: Kind::List, is_required: false, default: None }]);

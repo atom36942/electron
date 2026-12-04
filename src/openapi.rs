@@ -96,6 +96,10 @@ pub fn document(routes: &[Route], api: &Api, tables: &Tables) -> Vec<u8> {
             }
             operation["x-tables"] = json!(named);
         }
+        // a route whose body is a file: the page offers to pick one, and sends it as it is
+        if let Some(media) = route.input.file {
+            operation["requestBody"] = json!({"required": true, "content": {media: {"schema": {"type": "string", "format": "binary"}}}});
+        }
         if let Some(body) = &route.input.body {
             let properties: Map<String, Value> = body.field.iter().map(|field| (field.name.to_string(), kind(field.kind))).collect();
             let required: Vec<&str> = body.field.iter().filter(|field| field.is_required).map(|field| field.name).collect();
@@ -115,6 +119,7 @@ mod tests {
     #[test]
     fn a_route_is_listed_with_its_entry_and_its_inputs() {
         const TAKES: Input = Input {
+            file: None,
             path: &[Field { name: "name", kind: Kind::Text, is_required: true, default: None }],
             query: &[],
             body: Some(Body { field: &[Field { name: "action", kind: Kind::Text, is_required: true, default: None }, Field { name: "note", kind: Kind::Text, is_required: false, default: None }], is_open: true }),

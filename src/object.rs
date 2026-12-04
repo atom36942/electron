@@ -72,7 +72,7 @@ pub fn writables(access: &Access, schema: &Schema, routes: &[(&'static str, &'st
             tables.insert(
                 name.clone(),
                 Writable {
-                    input: Input { path: &[], query: &[], body: Some(Body { field: Box::leak(fields.into_boxed_slice()), is_open: false }), is_bearer: false },
+                    input: Input { file: None, path: &[], query: &[], body: Some(Body { field: Box::leak(fields.into_boxed_slice()), is_open: false }), is_bearer: false },
                     row: format!("(to_jsonb(t) - ARRAY[{}]::text[])::text", hidden.join(", ")),
                     key_datatype: key.as_ref().and_then(|key| table.column.iter().find(|column| &column.name == key)).map(|column| column.datatype.clone()).unwrap_or_default(),
                     key,
