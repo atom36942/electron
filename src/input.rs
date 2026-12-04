@@ -28,8 +28,6 @@ pub struct Field {
     pub is_required: bool,
     // what the route uses when the field is not sent, written as it would be sent: shown by the API list
     pub default: Option<&'static str>,
-    // a few words on what to write, where no one value says it: shown grey in the API page's empty box, never sent
-    pub hint: Option<&'static str>,
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -150,11 +148,11 @@ mod tests {
     const TAKES: Input = Input {
         path: &[],
         query: &[],
-        body: Some(Body { field: &[Field { name: "username", kind: Kind::Text, is_required: true, default: None, hint: None }, Field { name: "role", kind: Kind::Int, is_required: true, default: None, hint: None }, Field { name: "name", kind: Kind::Text, is_required: false, default: None, hint: None }], is_open: false }),
+        body: Some(Body { field: &[Field { name: "username", kind: Kind::Text, is_required: true, default: None }, Field { name: "role", kind: Kind::Int, is_required: true, default: None }, Field { name: "name", kind: Kind::Text, is_required: false, default: None }], is_open: false }),
         is_bearer: false,
     };
 
-    const PGWEB_LIKE: Input = Input { path: &[], query: &[], body: Some(Body { field: &[Field { name: "action", kind: Kind::Text, is_required: true, default: None, hint: None }], is_open: true }), is_bearer: false };
+    const PGWEB_LIKE: Input = Input { path: &[], query: &[], body: Some(Body { field: &[Field { name: "action", kind: Kind::Text, is_required: true, default: None }], is_open: true }), is_bearer: false };
 
     fn refused(body: &str) -> String {
         TAKES.read(body).err().expect("the body is refused").1
@@ -182,7 +180,7 @@ mod tests {
 
     #[test]
     fn each_kind_takes_its_own_values() {
-        const FIELDS: [Field; 5] = [Field { name: "a", kind: Kind::Number, is_required: false, default: None, hint: None }, Field { name: "b", kind: Kind::Bool, is_required: false, default: None, hint: None }, Field { name: "c", kind: Kind::List, is_required: false, default: None, hint: None }, Field { name: "d", kind: Kind::Json, is_required: false, default: None, hint: None }, Field { name: "e", kind: Kind::Int, is_required: false, default: None, hint: None }];
+        const FIELDS: [Field; 5] = [Field { name: "a", kind: Kind::Number, is_required: false, default: None }, Field { name: "b", kind: Kind::Bool, is_required: false, default: None }, Field { name: "c", kind: Kind::List, is_required: false, default: None }, Field { name: "d", kind: Kind::Json, is_required: false, default: None }, Field { name: "e", kind: Kind::Int, is_required: false, default: None }];
         let takes = Input { path: &[], body: Some(Body { field: &FIELDS, is_open: false }), query: &[], is_bearer: false };
         assert!(takes.read(r#"{"a": 1.5, "b": true, "c": [1, 2], "d": {"x": 1}, "e": 3}"#).is_ok());
         assert_eq!(takes.read(r#"{"a": "1.5", "b": 1, "c": "x", "d": "anything", "e": 1.5}"#).err().unwrap().1, "'a' must be a number; 'b' must be true or false; 'c' must be a list; 'e' must be a whole number");

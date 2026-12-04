@@ -49,7 +49,7 @@ pub fn writables(access: &Access, schema: &Schema, routes: &[(&'static str, &'st
                 _ => None,
             };
             // kept for as long as the server runs, like the routes themselves
-            let field = |name: &str, datatype: &str, is_required: bool| Field { name: Box::leak(name.to_string().into_boxed_str()), kind: Kind::of(datatype), is_required, default: None, hint: None };
+            let field = |name: &str, datatype: &str, is_required: bool| Field { name: Box::leak(name.to_string().into_boxed_str()), kind: Kind::of(datatype), is_required, default: None };
             let mut fields: Vec<Field> = table.column.iter().filter(|column| key.as_ref() == Some(&column.name)).map(|column| field(&column.name, &column.datatype, true)).collect();
             fields.extend(table.column.iter().filter(|column| !SYSTEM_COLUMN.contains(&column.name.as_str()) && !rule.blocked_column.contains(&column.name) && key.as_ref() != Some(&column.name)).map(|column| field(&column.name, &column.datatype, false)));
             let hidden: Vec<String> = match access.get(*read).and_then(|entry| entry.get(name)) {

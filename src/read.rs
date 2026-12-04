@@ -254,6 +254,9 @@ fn scalar(value: &Value, column: &str) -> Result<String, String> {
 
 // `column=*`: every column that may be read, the same as not sending `column`.
 pub const COLUMN_ALL: &str = "*";
+// The order of a read that names none, as the API page shows it: the newest first. It is the
+// table's key, which is `id` in every table Electron ships.
+pub const ORDER_DEFAULT: &str = "id desc";
 
 fn plan(table: &Table, tables: &Tables, request: &Request) -> Result<Plan, String> {
     let mut build = Build { table, values: Vec::new(), conditions: 0 };
