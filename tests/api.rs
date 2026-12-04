@@ -2293,8 +2293,8 @@ fn the_root_address_serves_the_page_named_in_the_settings() {
 }
 
 // A create written later (`mode=buffer`): only for a table whose entry under the route says
-// `is_buffer`. The caller is answered "buffered" at once; a worker writes the rows together every
-// few seconds, each with who created it; a row the table refuses is left out alone and takes no
+// `buffer_rows`. The caller is answered "buffered" at once; a worker writes the rows together when
+// that many wait or every few seconds, each with who created it; a row the table refuses is left out alone and takes no
 // other with it; and a server asked to stop writes every row that waits before it does.
 #[test]
 fn rows_are_written_later_where_the_access_file_buffers_the_table() {
@@ -2302,15 +2302,15 @@ fn rows_are_written_later_where_the_access_file_buffers_the_table() {
     let deployment = Deployment::new("buffer");
     deployment.schema(include_str!("../schema.json"));
     let mut access: Value = serde_json::from_str(include_str!("../access.json")).unwrap();
-    access["POST /my/object-create/{table}"] = json!({"test": {"blocked_column": [], "is_buffer": true}});
+    access["POST /my/object-create/{table}"] = json!({"test": {"blocked_column": [], "buffer_rows": 3}});
     deployment.access(&access.to_string());
     let mut api: Value = serde_json::from_str(&api_unlogged()).unwrap();
     api["POST /my/object-create/{table}"]["rate_limit"] = Value::Null;
     deployment.api(&api.to_string());
-    // where it may not be: on another route, or written as false
+    // where it may not be: on another route, or out of range
     for (route, rule, problem) in [
-        ("PUT /my/object-update/{table}", json!({"test": {"blocked_column": [], "owner_column": ["created_by_id"], "is_buffer": true}}), "is_buffer is only for a table under an object create route"),
-        ("POST /my/object-create/{table}", json!({"test": {"blocked_column": [], "is_buffer": false}}), "is_buffer is written only as true"),
+        ("PUT /my/object-update/{table}", json!({"test": {"blocked_column": [], "owner_column": ["created_by_id"], "buffer_rows": 3}}), "buffer_rows is only for a table under an object create route"),
+        ("POST /my/object-create/{table}", json!({"test": {"blocked_column": [], "buffer_rows": 0}}), "buffer_rows is a number from 1 to 10000"),
     ] {
         let mut wrong = access.clone();
         wrong[route] = rule;
@@ -2339,14 +2339,15 @@ fn rows_are_written_later_where_the_access_file_buffers_the_table() {
     // the rows are checked as they come, and what is wrong is told to the caller
     assert_eq!(refused(PORT, "POST", "/my/object-create/test?mode=later", Some(&token), json!({"title": mark})), (400, "'mode' is now or buffer".to_string()));
     assert_eq!(refused(PORT, "POST", "/my/object-create/test?mode=buffer", Some(&token), json!({"title": mark, "nothing": 1})).0, 400);
-    assert_eq!(refused(PORT, "POST", "/public/object-create/test?mode=buffer", None, json!({"title": mark})), (400, "table 'test' is not written later here: its entry in access.json has no is_buffer".to_string()));
+    assert_eq!(refused(PORT, "POST", "/public/object-create/test?mode=buffer", None, json!({"title": mark})), (400, "table 'test' is not written later here: its entry in access.json has no buffer_rows".to_string()));
 
-    // three rows wait and the worker writes them together, each with its creator. One of them is
+    // the third row makes three waiting, the table's number: the worker writes them together at
+    // once, each with its creator. One of them is
     // refused by the table (a rating out of its range): it alone is left out
     assert_eq!(call(PORT, "POST", "/my/object-create/test?mode=buffer", Some(&token), json!({"title": mark, "rating": 4})), (200, json!({"status": 1, "message": "buffered"})));
     assert_eq!(call(PORT, "POST", "/my/object-create/test?mode=buffer", Some(&token), json!({"title": mark, "rating": 99})).0, 200);
     assert_eq!(call(PORT, "POST", "/my/object-create/test?mode=buffer", Some(&token), json!({"title": mark, "rating": 5})).0, 200);
-    assert_eq!(until(2, 8), 2);
+    assert_eq!(until(2, 3), 2);
     assert_eq!(sql(&format!("SELECT string_agg(rating::text || ' by ' || created_by_id, ', ' ORDER BY rating) FROM test WHERE title = '{mark}'")), [format!("4 by {user_id}, 5 by {user_id}")]);
     // without `mode`, a create answers its row as always
     assert_eq!(call(PORT, "POST", "/my/object-create/test", Some(&token), json!({"title": mark})).1["message"]["title"], json!(mark));

@@ -118,9 +118,9 @@ pub const UPDATER_COLUMN: &str = "updated_by_id";
 // how many one call may hold (a file takes more: the import routes)
 pub const OBJECT_LIST_KEY: &str = "obj_list";
 pub const OBJECT_LIST_MAX: usize = 100;
-// a create that asks to be written later (`buffer.rs`): what the caller sends for it; how many
-// rows of a table waiting are written at once, and how often the rows that wait are written
-// whatever their number; how many one statement writes; the most that may wait in all (a create
+// a create that asks to be written later (`buffer.rs`): what the caller sends for it; the most a
+// table's `buffer_rows` in access.json may be (that many of its rows waiting are written at
+// once), and how often the rows that wait are written whatever their number; how many one statement writes; the most that may wait in all (a create
 // past it is refused, never dropped); and how often the last write is tried as the server stops,
 // with what pause
 pub const OBJECT_MODE_KEY: &str = "mode";
@@ -129,7 +129,7 @@ pub const OBJECT_MODE_BUFFER: &str = "buffer";
 pub const OBJECT_MODE: [&str; 2] = [OBJECT_MODE_NOW, OBJECT_MODE_BUFFER];
 // what a create that is written later answers
 pub const OBJECT_BUFFERED: &str = "buffered";
-pub const OBJECT_BUFFER_FLUSH_ROWS: usize = 1000;
+pub const OBJECT_BUFFER_ROWS_LIMIT: usize = 10_000;
 pub const OBJECT_BUFFER_FLUSH_SEC: u64 = 5;
 pub const OBJECT_BUFFER_STATEMENT_ROWS: usize = 1000;
 pub const OBJECT_BUFFER_ROWS_MAX: usize = 100_000;

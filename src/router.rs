@@ -176,7 +176,7 @@ const OBJECT_EXPORT: Input = Input { file: None, path: &[text("table", true)], q
 const MY_OBJECT_EXPORT: Input = Input { file: None, path: &[text("table", true)], query: &[OWNER_FIELD, COLUMN, FILTER, ORDER, EXPORT_LIMIT], body: None, is_bearer: false };
 // One new row of a table: the table in the path, its columns in the body. Which columns depends
 // on the table, so the body is checked against the table's own fields (`object::Creatable`).
-// `mode=buffer`: written later with other rows, where the table's entry in access.json has `is_buffer`.
+// `mode=buffer`: written later with other rows, where the table's entry in access.json has `buffer_rows`.
 const OBJECT_CREATE: Input = Input { file: None, path: &[text("table", true)], query: &[Field { name: OBJECT_MODE_KEY, kind: Kind::Text, is_required: false, default: Some(OBJECT_MODE_NOW), options: &crate::constant::OBJECT_MODE }], body: Some(Body { field: &[], is_open: true }), is_bearer: false };
 // A row that is there: the table's key (`id`) in the body with the columns to change. On /my,
 // `owner` in the query string as for a read.

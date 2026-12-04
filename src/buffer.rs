@@ -1,12 +1,12 @@
 // Rows a create was asked to write later (`mode=buffer`): the caller is answered at once and the
 // rows are written together. For rows that arrive in great number and are each worth little
 // (events, readings): many small writes become a few large ones. The price is the caller's to
-// take, and is why a table is written later only where `access.json` says so (`is_buffer`): the
+// take, and is why a table is written later only where `access.json` says so (`buffer_rows`): the
 // answer holds no row and no id, and a row the table refuses is said in the server's output, not
 // to its caller.
 //
 // The rows are kept as safe as rows in memory can be:
-// - a worker writes them when OBJECT_BUFFER_FLUSH_ROWS of a table wait, and every
+// - a worker writes them when a table's `buffer_rows` wait, and every
 //   OBJECT_BUFFER_FLUSH_SEC whatever their number, so none waits longer than that;
 // - rows that could not be written (Postgres out of reach) go back in front and are tried again;
 // - one write runs at a time, so when the server is asked to stop, the write in progress ends
@@ -24,7 +24,7 @@ use axum::http::StatusCode;
 use deadpool_postgres::Pool;
 use tokio::sync::Notify;
 
-use crate::constant::{OBJECT_BUFFER_FLUSH_ROWS, OBJECT_BUFFER_FLUSH_SEC, OBJECT_BUFFER_ROWS_MAX, OBJECT_BUFFER_STATEMENT_ROWS, OBJECT_BUFFER_STOP_PAUSE_MS, OBJECT_BUFFER_STOP_TRIES};
+use crate::constant::{OBJECT_BUFFER_FLUSH_SEC, OBJECT_BUFFER_ROWS_MAX, OBJECT_BUFFER_STATEMENT_ROWS, OBJECT_BUFFER_STOP_PAUSE_MS, OBJECT_BUFFER_STOP_TRIES};
 use crate::response::Failure;
 use crate::App;
 
@@ -56,8 +56,8 @@ impl Buffer {
 
     // Rows of a table, each a JSON object of `columns`. Refused whole when the rows that wait
     // would pass OBJECT_BUFFER_ROWS_MAX: the database has been out of reach, and a row is never
-    // dropped without its caller being told.
-    pub fn add(&self, table: &str, columns: Vec<String>, rows: Vec<String>) -> Result<(), Failure> {
+    // dropped without its caller being told. `rows_wanted`: the table's `buffer_rows`.
+    pub fn add(&self, table: &str, columns: Vec<String>, rows: Vec<String>, rows_wanted: usize) -> Result<(), Failure> {
         let mut waiting = self.waiting.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
         if waiting.count + rows.len() > OBJECT_BUFFER_ROWS_MAX {
             return Err(Failure::new(StatusCode::SERVICE_UNAVAILABLE, format!("{OBJECT_BUFFER_ROWS_MAX} rows wait to be written, the most that may: try again shortly")));
@@ -67,7 +67,7 @@ impl Buffer {
         let before = group.len();
         group.extend(rows);
         // said once, as the number is reached: while a write keeps failing the timer alone tries again
-        if before < OBJECT_BUFFER_FLUSH_ROWS && group.len() >= OBJECT_BUFFER_FLUSH_ROWS {
+        if before < rows_wanted && group.len() >= rows_wanted {
             self.full.notify_one();
         }
         Ok(())
@@ -166,7 +166,7 @@ async fn write(pool: &Pool, sql: &str, rows: &[String]) -> Result<(), (bool, Str
     client.execute(&statement, &[&body]).await.map(|_| ()).map_err(|error| (error.as_db_error().is_some(), error.as_db_error().map_or(error.to_string(), |database| database.message().to_string())))
 }
 
-// The worker: writes the rows every OBJECT_BUFFER_FLUSH_SEC, or sooner when OBJECT_BUFFER_FLUSH_ROWS of a table wait.
+// The worker: writes the rows every OBJECT_BUFFER_FLUSH_SEC, or sooner when a table's `buffer_rows` wait.
 pub fn flush_start(app: App) {
     tokio::spawn(async move {
         let mut timer = tokio::time::interval(Duration::from_secs(OBJECT_BUFFER_FLUSH_SEC));
@@ -192,15 +192,15 @@ mod tests {
     fn rows_wait_by_table_and_columns_and_go_back_in_front() {
         let buffer = Buffer::new();
         let title = || vec!["title".to_string()];
-        assert!(buffer.add("event", title(), rows(2)).is_ok());
-        assert!(buffer.add("event", vec!["title".to_string(), "code".to_string()], rows(1)).is_ok());
-        assert!(buffer.add("other", title(), rows(3)).is_ok());
+        assert!(buffer.add("event", title(), rows(2), 10).is_ok());
+        assert!(buffer.add("event", vec!["title".to_string(), "code".to_string()], rows(1), 10).is_ok());
+        assert!(buffer.add("other", title(), rows(3), 10).is_ok());
         assert_eq!(buffer.waiting(), 6);
         let taken = buffer.take();
         assert_eq!((taken.len(), buffer.waiting()), (3, 0));
         // not written: back in front of what came meanwhile
         let group = Group { table: "event".to_string(), columns: title() };
-        assert!(buffer.add("event", title(), vec!["new".to_string()]).is_ok());
+        assert!(buffer.add("event", title(), vec!["new".to_string()], 10).is_ok());
         buffer.put_back(group.clone(), taken[&group].clone());
         assert_eq!(buffer.take()[&group], [r#"{"title":"0"}"#, r#"{"title":"1"}"#, "new"]);
     }
@@ -208,8 +208,8 @@ mod tests {
     #[test]
     fn past_the_most_that_may_wait_rows_are_refused_not_dropped() {
         let buffer = Buffer::new();
-        assert!(buffer.add("event", vec!["title".to_string()], rows(OBJECT_BUFFER_ROWS_MAX)).is_ok());
-        let Err(refused) = buffer.add("event", vec!["title".to_string()], rows(1)) else { panic!("one more is refused") };
+        assert!(buffer.add("event", vec!["title".to_string()], rows(OBJECT_BUFFER_ROWS_MAX), 10).is_ok());
+        let Err(refused) = buffer.add("event", vec!["title".to_string()], rows(1), 10) else { panic!("one more is refused") };
         assert_eq!((refused.0, buffer.waiting()), (StatusCode::SERVICE_UNAVAILABLE, OBJECT_BUFFER_ROWS_MAX));
     }
 }
