@@ -39,6 +39,18 @@ pub const ROOT_USER_PASSWORD_LENGTH_MIN: usize = 8;
 pub const POSTGRES_POOL_SIZE_MAX: usize = 20;
 // how many prepared statements one connection keeps (`postgres::kept`)
 pub const POSTGRES_STATEMENT_KEPT_MAX: usize = 256;
+// how many connections are open before the first request: opening one to a database far away
+// takes a dozen trips (encryption, sign-in), which the first callers after a start would wait for
+pub const POSTGRES_POOL_WARM: usize = 5;
+// a connection that rests is probed after this long, then every POSTGRES_KEEPALIVE_INTERVAL_SEC,
+// and is closed after POSTGRES_KEEPALIVE_RETRIES unanswered: a network between the server and
+// the database drops what is quiet for minutes without telling either side. What is sent and
+// not acknowledged for POSTGRES_UNANSWERED_TIMEOUT_SEC closes it too (Linux), so a dead
+// connection fails one request, not every request for a quarter of an hour
+pub const POSTGRES_KEEPALIVE_IDLE_SEC: u64 = 60;
+pub const POSTGRES_KEEPALIVE_INTERVAL_SEC: u64 = 10;
+pub const POSTGRES_KEEPALIVE_RETRIES: u32 = 3;
+pub const POSTGRES_UNANSWERED_TIMEOUT_SEC: u64 = 30;
 pub const POSTGRES_CONNECT_TIMEOUT_SEC: u64 = 5;
 pub const POSTGRES_POOL_WAIT_TIMEOUT_SEC: u64 = 5;
 pub const POSTGRES_READ_ONLY_OPTION: &str = "-c default_transaction_read_only=on";

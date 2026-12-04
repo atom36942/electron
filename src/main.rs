@@ -141,6 +141,7 @@ async fn main() {
         log::flush_start(app.clone());
         log::retention_start(app.clone());
     }
+    postgres::warm(&app.pool).await;
     let router = router::create(app.clone());
     let listener = match tokio::net::TcpListener::bind((constant::BIND_ADDRESS, port)).await {
         Ok(listener) => listener,

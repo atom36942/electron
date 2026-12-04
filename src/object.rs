@@ -345,11 +345,14 @@ pub async fn import(app: &AppState, route: &str, table: &str, mode: Import, body
 
     let mut client = client(app).await?;
     let transaction = client.transaction().await.map_err(refused)?;
-    // a file takes longer than a request's statement may: it has its own time
-    transaction.batch_execute(&format!("SET LOCAL statement_timeout = {}", crate::constant::IMPORT_TIMEOUT_SEC * 1000)).await.map_err(refused)?;
-    // the file's columns with the table's own types and none of its rules: the rules are the table's, met when the rows are written
-    transaction.batch_execute(&format!("CREATE TEMP TABLE {IMPORT_TABLE} ON COMMIT DROP AS SELECT {} FROM \"{table}\" WITH NO DATA", quoted(&all))).await.map_err(refused)?;
-    let sink = transaction.copy_in::<_, axum::body::Bytes>(&format!("COPY {IMPORT_TABLE} ({}) FROM STDIN WITH (FORMAT csv, HEADER true)", quoted(&all))).await.map_err(refused)?;
+    // a file takes longer than a request's statement may: it has its own time. Its columns go into
+    // a table with the table's own types and none of its rules: the rules are the table's, met
+    // when the rows are written. (Sent together with the copy's start: one trip, not three.)
+    let setup = format!("SET LOCAL statement_timeout = {}; CREATE TEMP TABLE {IMPORT_TABLE} ON COMMIT DROP AS SELECT {} FROM \"{table}\" WITH NO DATA", crate::constant::IMPORT_TIMEOUT_SEC * 1000, quoted(&all));
+    let copy = format!("COPY {IMPORT_TABLE} ({}) FROM STDIN WITH (FORMAT csv, HEADER true)", quoted(&all));
+    let (set, sink) = tokio::join!(transaction.batch_execute(&setup), transaction.copy_in::<_, axum::body::Bytes>(&copy));
+    set.map_err(refused)?;
+    let sink = sink.map_err(refused)?;
     let mut sink = std::pin::pin!(sink);
     sink.send(body).await.map_err(refused_line)?;
     let rows = sink.finish().await.map_err(refused_line)?;

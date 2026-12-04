@@ -34,8 +34,10 @@ fn number(query: &Query, key: &str, default: i32, max: i32) -> Result<i32, Failu
     }
 }
 
-// Each statement in turn inside one read-only transaction that is stopped past its time;
-// answers the one JSON text each gives.
+// Every statement inside one read-only transaction that is stopped past its time; answers the
+// one JSON text each gives. All of it goes to Postgres in one trip: the statements are kept on the
+// connection (`postgres::kept`), and the start, the time limit, the statements and the end are
+// sent together and answered in turn, so a database far away costs one wait, not one a statement.
 async fn texts(app: &AppState, statements: &[(&str, &[&(dyn ToSql + Sync)])]) -> Result<Vec<String>, Failure> {
     let failed = |error: tokio_postgres::Error| match error.as_db_error() {
         Some(database) if database.code() == &tokio_postgres::error::SqlState::QUERY_CANCELED => Failure::new(StatusCode::GATEWAY_TIMEOUT, format!("the read was stopped after {MONITOR_TIMEOUT_SEC} seconds: ask for a shorter time")),
@@ -44,17 +46,23 @@ async fn texts(app: &AppState, statements: &[(&str, &[&(dyn ToSql + Sync)])]) ->
             Failure::new(StatusCode::INTERNAL_SERVER_ERROR, "something went wrong")
         }
     };
-    let mut client = app.pool.get().await.map_err(|error| {
+    let client = app.pool.get().await.map_err(|error| {
         eprintln!("electron: monitor: {error}");
         Failure::new(StatusCode::SERVICE_UNAVAILABLE, "postgres cannot be reached")
     })?;
-    let transaction = client.build_transaction().read_only(true).start().await.map_err(failed)?;
-    transaction.batch_execute(&format!("SET LOCAL statement_timeout = {}", MONITOR_TIMEOUT_SEC * 1000)).await.map_err(failed)?;
-    let mut found = Vec::with_capacity(statements.len());
-    for (sql, values) in statements {
-        found.push(transaction.query_one(*sql, values).await.map_err(failed)?.get(0));
-    }
-    Ok(found)
+    let kept = futures_util::future::try_join_all(statements.iter().map(|(sql, _)| crate::postgres::kept(&client, sql, &[]))).await.map_err(failed)?;
+    let start = format!("BEGIN READ ONLY; SET LOCAL statement_timeout = {}", MONITOR_TIMEOUT_SEC * 1000);
+    // sent in this order as they are first asked for, all before the first answer is read; the
+    // end is sent whatever a statement answers, so the connection never goes back inside a transaction
+    let (started, found, ended) = tokio::join!(
+        client.batch_execute(&start),
+        futures_util::future::join_all(kept.iter().zip(statements).map(|(statement, (_, values))| client.query_one(statement, values))),
+        client.batch_execute("ROLLBACK"),
+    );
+    started.map_err(failed)?;
+    let found = found.into_iter().collect::<Result<Vec<_>, _>>().map_err(failed)?;
+    ended.map_err(failed)?;
+    Ok(found.iter().map(|row| row.get(0)).collect())
 }
 
 // The routes by their id, as two lists a statement joins the log to: a line holds only the id.

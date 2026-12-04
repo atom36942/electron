@@ -39,8 +39,10 @@ pub async fn csv(pool: &Pool, copy_sql: String, name: &str, is_callers_sql: bool
         let work = async {
             // an export only reads, whatever its statement calls: Postgres refuses a write in it
             // (it runs as long as an export may: stopped below, not by the connection's own limit)
-            client.batch_execute("BEGIN READ ONLY; SET LOCAL statement_timeout = 0").await?;
-            let mut rows = std::pin::pin!(client.copy_out(copy_sql.as_str()).await?);
+            // (both are sent together, in this order: one trip to the database, not two)
+            let (started, rows) = tokio::join!(client.batch_execute("BEGIN READ ONLY; SET LOCAL statement_timeout = 0"), client.copy_out(copy_sql.as_str()));
+            started?;
+            let mut rows = std::pin::pin!(rows?);
             let mut chunk = Vec::with_capacity(EXPORT_CHUNK_BYTES + 4096);
             while let Some(row) = rows.try_next().await? {
                 chunk.extend_from_slice(&row);
@@ -63,6 +65,8 @@ pub async fn csv(pool: &Pool, copy_sql: String, name: &str, is_callers_sql: bool
                 let _ = sender.send(Err(Failure::new(StatusCode::GATEWAY_TIMEOUT, format!("the export was stopped after {EXPORT_TIMEOUT_SEC} seconds")))).await;
             }
         }
+        // the file is whole: its caller does not wait for the transaction to end
+        drop(sender);
         // the transaction ends here whatever happened, and with it anything the statement set
         let _ = client.batch_execute("ROLLBACK").await;
     });
