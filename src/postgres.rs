@@ -2,7 +2,9 @@
 
 use std::sync::atomic::Ordering::{Acquire, Relaxed, Release};
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize};
+use std::future::Future;
 use std::sync::Arc;
+use std::task::Poll;
 use std::time::Duration;
 
 use deadpool_postgres::{Manager, ManagerConfig, Object, Pool, RecyclingMethod, Runtime};
@@ -10,7 +12,7 @@ use tokio_postgres::types::{ToSql, Type};
 use tokio_postgres::{Error, Row, Statement};
 use tokio_postgres_rustls::MakeRustlsConnect;
 
-use crate::constant::{POSTGRES_SHARED_READ_KNOWN_MAX, POSTGRES_SHARED_READ_MICROS, POSTGRES_SHARED_READ_TIMES, POSTGRES_SHARED_DEPTH, POSTGRES_SHARED_KEYED_MAX, POSTGRES_SHARED_READ_MAX, POSTGRES_SHARED_SILENT_MICROS, POSTGRES_SHARED_SILENT_TIMES, POSTGRES_KEEPALIVE_IDLE_SEC, POSTGRES_KEEPALIVE_INTERVAL_SEC, POSTGRES_KEEPALIVE_RETRIES, POSTGRES_POOL_WARM, POSTGRES_UNANSWERED_TIMEOUT_SEC, POSTGRES_CONNECT_TIMEOUT_SEC, POSTGRES_POOL_WAIT_TIMEOUT_SEC, POSTGRES_READ_ONLY_OPTION, POSTGRES_IDLE_TRANSACTION_TIMEOUT_SEC, POSTGRES_LOCK_TIMEOUT_SEC, POSTGRES_STATEMENT_KEPT_MAX, POSTGRES_STATEMENT_TIMEOUT_SEC};
+use crate::constant::{POSTGRES_SHARED_READ_KNOWN_MAX, POSTGRES_SHARED_READ_MICROS, POSTGRES_SHARED_READ_TIMES, POSTGRES_SHARED_DEPTH, POSTGRES_SHARED_KEYED_MAX, POSTGRES_SHARED_READ_MAX, POSTGRES_SHARED_SILENT_MICROS, POSTGRES_SHARED_WRITE_MAX, POSTGRES_SHARED_SILENT_TIMES, POSTGRES_KEEPALIVE_IDLE_SEC, POSTGRES_KEEPALIVE_INTERVAL_SEC, POSTGRES_KEEPALIVE_RETRIES, POSTGRES_POOL_WARM, POSTGRES_POOL_WARM_ALONE, POSTGRES_UNANSWERED_TIMEOUT_SEC, POSTGRES_CONNECT_TIMEOUT_SEC, POSTGRES_POOL_WAIT_TIMEOUT_SEC, POSTGRES_READ_ONLY_OPTION, POSTGRES_IDLE_TRANSACTION_TIMEOUT_SEC, POSTGRES_LOCK_TIMEOUT_SEC, POSTGRES_STATEMENT_KEPT_MAX, POSTGRES_STATEMENT_TIMEOUT_SEC};
 
 // How a connection is encrypted. The URL decides whether it is: `sslmode=require` (it must be),
 // `sslmode=disable` (never), or nothing written (when the server offers it). An encrypted
@@ -87,11 +89,22 @@ pub async fn kept(client: &Object, sql: &str, types: &[Type]) -> Result<Statemen
 
 // The rows a statement answers, each value sent with its type. The one way a route asks Postgres
 // for rows with a statement made from what the caller sent.
+//
+// A statement new to its connection is asked in the trip that prepares it: sent once to be kept
+// and once to be answered, one behind the other, where preparing first and asking after would be
+// two trips. Every connection meets every statement once, so with the database 50 ms away the
+// calls after a start took 100 ms each until all had; now they take 50.
 pub async fn rows(client: &Object, sql: &str, values: &[(&(dyn ToSql + Sync), Type)]) -> Result<Vec<Row>, Error> {
     let types: Vec<Type> = values.iter().map(|(_, kind)| kind.clone()).collect();
-    let statement = kept(client, sql, &types).await?;
-    let values: Vec<&(dyn ToSql + Sync)> = values.iter().map(|(value, _)| *value).collect();
-    client.query(&statement, &values).await
+    let mut prepared = std::pin::pin!(kept(client, sql, &types));
+    // one that is kept is there at once; one that is not has now been sent to be prepared
+    match std::future::poll_fn(|context| Poll::Ready(prepared.as_mut().poll(context))).await {
+        Poll::Ready(statement) => {
+            let values: Vec<&(dyn ToSql + Sync)> = values.iter().map(|(value, _)| *value).collect();
+            client.query(&statement?, &values).await
+        }
+        Poll::Pending => tokio::join!(prepared, client.query_typed(sql, values)).1,
+    }
 }
 
 // Connections that many requests use at once. A statement that stands alone (a read, one write)
@@ -121,7 +134,7 @@ pub struct Shared {
     pool: Pool,
     slots: Vec<Slot>,
     // how many statements may be in flight on a lane's connections together; the next wait their turn
-    turns: [tokio::sync::Semaphore; 2],
+    turns: [tokio::sync::Semaphore; 3],
     // where the last request began to look: the next begins one further, so requests that find
     // the connections equally busy do not all take the same one
     next: AtomicUsize,
@@ -173,8 +186,11 @@ impl Drop for Read<'_> {
 // What a statement is, for who it shares a connection with.
 #[derive(Clone, Copy)]
 pub enum Lane {
-    // found or written by its key (a user's row, a login, one row changed): quick by its making
+    // found by its key and only read (the user check, a login, a profile): quick by its making
     Keyed,
+    // one row written, or a few by their keys: quick too, but each waits for its commit to reach
+    // the disk, which a lookup sent behind it would wait for as well
+    Write,
     // rows of a table as a caller asks for them: as slow as the filter and the order make it
     Read,
 }
@@ -220,8 +236,8 @@ impl Drop for Lent<'_> {
 
 impl Shared {
     pub fn new(pool: Pool) -> Arc<Shared> {
-        let slots = (0..POSTGRES_SHARED_KEYED_MAX + POSTGRES_SHARED_READ_MAX).map(|_| Slot::default()).collect();
-        let turns = [POSTGRES_SHARED_KEYED_MAX, POSTGRES_SHARED_READ_MAX].map(|connections| tokio::sync::Semaphore::new(connections * POSTGRES_SHARED_DEPTH));
+        let slots = (0..POSTGRES_SHARED_KEYED_MAX + POSTGRES_SHARED_WRITE_MAX + POSTGRES_SHARED_READ_MAX).map(|_| Slot::default()).collect();
+        let turns = [POSTGRES_SHARED_KEYED_MAX, POSTGRES_SHARED_WRITE_MAX, POSTGRES_SHARED_READ_MAX].map(|connections| tokio::sync::Semaphore::new(connections * POSTGRES_SHARED_DEPTH));
         Arc::new(Shared { pool, slots, turns, next: AtomicUsize::new(0), usual: AtomicU64::new(0), reads: std::sync::Mutex::default(), started: std::time::Instant::now() })
     }
 
@@ -249,7 +265,8 @@ impl Shared {
     pub async fn get(self: &Arc<Shared>, lane: Lane) -> Result<Lent<'_>, String> {
         let (lane, slots) = match lane {
             Lane::Keyed => (0, 0..POSTGRES_SHARED_KEYED_MAX),
-            Lane::Read => (1, POSTGRES_SHARED_KEYED_MAX..self.slots.len()),
+            Lane::Write => (1, POSTGRES_SHARED_KEYED_MAX..POSTGRES_SHARED_KEYED_MAX + POSTGRES_SHARED_WRITE_MAX),
+            Lane::Read => (2, POSTGRES_SHARED_KEYED_MAX + POSTGRES_SHARED_WRITE_MAX..self.slots.len()),
         };
         let turn = tokio::time::timeout(Duration::from_secs(POSTGRES_POOL_WAIT_TIMEOUT_SEC), self.turns[lane].acquire()).await.map_err(|_| "every shared connection is full".to_string())?.map_err(|error| error.to_string())?;
         loop {
@@ -316,10 +333,15 @@ impl Shared {
     // after a start would wait for. One that cannot be opened is only said: it is opened when it
     // is needed anyway, and the database has already answered (`ping`).
     pub async fn warm(&self) {
-        let keyed = (POSTGRES_POOL_WARM / 2).clamp(1, POSTGRES_SHARED_KEYED_MAX);
-        let read = POSTGRES_POOL_WARM.saturating_sub(keyed).clamp(1, POSTGRES_SHARED_READ_MAX);
-        let positions = (0..keyed).chain(POSTGRES_SHARED_KEYED_MAX..POSTGRES_SHARED_KEYED_MAX + read);
-        let opened = futures_util::future::join_all(positions.map(|position| self.open(position))).await;
+        // one for the writes, the rest halved between the lookups and the reads
+        let keyed = (POSTGRES_POOL_WARM.saturating_sub(1) / 2).clamp(1, POSTGRES_SHARED_KEYED_MAX);
+        let read = POSTGRES_POOL_WARM.saturating_sub(1 + keyed).clamp(1, POSTGRES_SHARED_READ_MAX);
+        let reads = POSTGRES_SHARED_KEYED_MAX + POSTGRES_SHARED_WRITE_MAX;
+        let positions = (0..keyed).chain(POSTGRES_SHARED_KEYED_MAX..=POSTGRES_SHARED_KEYED_MAX).chain(reads..reads + read);
+        // the ones for what needs a connection alone are taken together with the shared ones, so each
+        // is one more, and go back to the pool to rest
+        let (opened, alone) = tokio::join!(futures_util::future::join_all(positions.map(|position| self.open(position))), futures_util::future::join_all((0..POSTGRES_POOL_WARM_ALONE).map(|_| self.pool.get())));
+        drop(alone);
         let failed = opened.iter().filter(|connection| connection.is_err()).count();
         if failed > 0 {
             eprintln!("electron: postgres: {failed} of {} connections could not be opened ahead of the first request", opened.len());

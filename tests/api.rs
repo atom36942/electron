@@ -2054,7 +2054,7 @@ fn the_log_is_read_by_its_user_and_by_the_monitor() {
     assert!(log["timeline"].as_array().unwrap().len() == 7 && log["timeline"][6]["requests"].as_i64().unwrap() >= 5);
     assert!(log["latest"].as_array().unwrap().iter().any(|line| line["status_code"].as_i64().unwrap() >= 400 && line["error"].is_string() && line["api"].is_string()));
     let database = view("database");
-    assert!(database["info"]["size_bytes"].as_u64().unwrap() > 0 && database["info"]["max_connections"].is_u64() && database["pool"]["max"] == json!(24) && database["long_queries"].is_array() && database["statements"].is_array(), "{}", database["info"]);
+    assert!(database["info"]["size_bytes"].as_u64().unwrap() > 0 && database["info"]["max_connections"].is_u64() && database["pool"]["max"] == json!(32) && database["long_queries"].is_array() && database["statements"].is_array(), "{}", database["info"]);
     assert!(database["tables"].as_array().unwrap().iter().any(|table| table["name"] == "log_api" && table["size_bytes"].as_u64().unwrap() > 0));
     let memory = view("memory");
     assert!(memory["process"]["uptime_sec"].is_u64() && memory["history"].is_array() && memory["held"].as_array().unwrap().iter().any(|held| held["name"] == "pages" && held["bytes"].as_u64().unwrap() > 0), "{memory}");

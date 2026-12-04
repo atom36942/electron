@@ -32,7 +32,7 @@ fn failed(error: tokio_postgres::Error) -> Failure {
 // Every statement here stands alone: it goes on a connection shared with other requests
 // (`postgres::Shared`). A message sent is one row written, found by its keys.
 async fn client(app: &AppState) -> Result<crate::postgres::Lent<'_>, Failure> {
-    app.shared.get(crate::postgres::Lane::Keyed).await.map_err(unreachable)
+    app.shared.get(crate::postgres::Lane::Write).await.map_err(unreachable)
 }
 
 // The rest read or change a whole conversation, as long as that is: each shares a connection
@@ -119,8 +119,9 @@ fn page(found: &[tokio_postgres::Row], limit: i64) -> Vec<u8> {
 
 async fn rows(app: &AppState, sql: &str, values: &[&(dyn ToSql + Sync)], limit: i64) -> Result<Vec<u8>, Failure> {
     let client = reader(app, sql).await?;
-    let statement = crate::postgres::kept(&client, sql, &[]).await.map_err(failed)?;
-    Ok(page(&client.query(&statement, values).await.map_err(failed)?, limit))
+    // every value of these reads is a bigint, said up front, so one new to its connection takes one trip (`postgres::rows`)
+    let values: Vec<(&(dyn ToSql + Sync), tokio_postgres::types::Type)> = values.iter().map(|value| (*value, tokio_postgres::types::Type::INT8)).collect();
+    Ok(page(&crate::postgres::rows(&client, sql, &values).await.map_err(failed)?, limit))
 }
 
 // `POST /my/message-send`: a message from the caller to another user. Both must be there and

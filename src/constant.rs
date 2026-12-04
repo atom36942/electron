@@ -36,13 +36,15 @@ pub const TOKEN_SECRET_KEY_LENGTH_MIN: usize = 32;
 pub const ROOT_USER_PASSWORD_LENGTH_MIN: usize = 8;
 
 // postgres
-pub const POSTGRES_POOL_SIZE_MAX: usize = 24;
+pub const POSTGRES_POOL_SIZE_MAX: usize = 32;
 // how many prepared statements one connection keeps (`postgres::kept`)
 pub const POSTGRES_STATEMENT_KEPT_MAX: usize = 256;
 // how many of the pool's connections are shared by the statements that stand alone
-// (`postgres::Shared`): by the ones found by a key, and by the reads of a table; the rest of the
-// pool is for what needs a connection alone. And how many statements may be in flight on each
+// (`postgres::Shared`): by the ones found by a key, by the ones that write a row, and by the reads
+// of a table; the rest of the pool is for what needs a connection alone. And how many statements
+// may be in flight on each
 pub const POSTGRES_SHARED_KEYED_MAX: usize = 8;
+pub const POSTGRES_SHARED_WRITE_MAX: usize = 8;
 pub const POSTGRES_SHARED_READ_MAX: usize = 8;
 pub const POSTGRES_SHARED_DEPTH: usize = 32;
 // a shared connection with statements in flight that has answered none for this many times what a
@@ -57,6 +59,9 @@ pub const POSTGRES_SHARED_SILENT_MICROS: u64 = 10_000;
 // how many connections are open before the first request: opening one to a database far away
 // takes a dozen trips (encryption, sign-in), which the first callers after a start would wait for
 pub const POSTGRES_POOL_WARM: usize = 5;
+// and how many more are open and resting for what needs a connection alone, so the first read of
+// a table (not yet known to be quick) and the first export do not wait for one to be opened
+pub const POSTGRES_POOL_WARM_ALONE: usize = 2;
 // a connection that rests is probed after this long, then every POSTGRES_KEEPALIVE_INTERVAL_SEC,
 // and is closed after POSTGRES_KEEPALIVE_RETRIES unanswered: a network between the server and
 // the database drops what is quiet for minutes without telling either side. What is sent and

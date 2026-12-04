@@ -127,7 +127,7 @@ fn writable<'a>(app: &'a AppState, route: &str, table: &str, action: &str) -> Re
 
 // A write is one statement: it goes on a connection shared with other requests (`postgres::Shared`).
 async fn client(app: &AppState) -> Result<crate::postgres::Lent<'_>, Failure> {
-    app.shared.get(crate::postgres::Lane::Keyed).await.map_err(|error| {
+    app.shared.get(crate::postgres::Lane::Write).await.map_err(|error| {
         eprintln!("electron: object: {error}");
         Failure::new(StatusCode::SERVICE_UNAVAILABLE, "postgres cannot be reached")
     })
