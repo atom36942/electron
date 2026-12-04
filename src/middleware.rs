@@ -14,7 +14,7 @@ use axum::response::{IntoResponse, Response};
 use futures_util::FutureExt;
 use serde::{Deserialize, Serialize};
 
-use crate::constant::{IMPORT_BODY_BYTES_MAX, API_METHOD, CACHE_HEADER, CACHE_HEADER_HIT, CORS_ALLOW_HEADER, CORS_EXPOSE_HEADER, CORS_MAX_AGE_SEC, CORS_ORIGIN_ANY, CORS_ORIGIN_NONE, PROXY_ADDRESS_HEADER, RATE_LIMIT_CLEANUP_SEC, REQUEST_BODY_BYTES_MAX, COMPRESS_BYTES_MIN, PAGE_CONTENT_POLICY, REQUEST_ID_HEADER, SECURITY_HEADER, REFUSAL_BYTES_MAX, REQUEST_TIMEOUT_SEC};
+use crate::constant::{IMPORT_BODY_BYTES_MAX, API_METHOD, CACHE_HEADER, CACHE_HEADER_HIT, CORS_ALLOW_HEADER, CORS_EXPOSE_HEADER, CORS_MAX_AGE_SEC, CORS_ORIGIN_ANY, CORS_ORIGIN_NONE, PROXY_ADDRESS_HEADER, RATE_LIMIT_CLEANUP_SEC, REQUEST_BODY_BYTES_MAX, PAGE_CONTENT_POLICY, REQUEST_ID_HEADER, SECURITY_HEADER, REFUSAL_BYTES_MAX, REQUEST_TIMEOUT_SEC};
 use crate::load::written;
 use crate::log;
 use crate::response::{method_not_allowed, route_not_found, Failure, FailureMessage};
@@ -169,26 +169,34 @@ pub async fn outer(request: Request, next: Next) -> Response {
     if content_type.starts_with("text/html") {
         headers.insert(header::CONTENT_SECURITY_POLICY, header::HeaderValue::from_static(PAGE_CONTENT_POLICY));
     }
-    if !content_type.starts_with("application/json") || headers.contains_key(header::CONTENT_ENCODING) {
+    if !content_type.starts_with(JSON) {
         return response;
     }
     // what is sent depends on what the caller reads, which anything keeping the answer must know
-    headers.append(header::VARY, header::HeaderValue::from_static("accept-encoding"));
-    if !is_gzip_read {
+    if !headers.get_all(header::VARY).iter().any(|value| value == ACCEPT_ENCODING) {
+        headers.append(header::VARY, header::HeaderValue::from_static(ACCEPT_ENCODING));
+    }
+    if !is_gzip_read || headers.contains_key(header::CONTENT_ENCODING) {
         return response;
     }
-    let (mut parts, body) = response.into_parts();
+    let (parts, body) = response.into_parts();
     let Ok(bytes) = axum::body::to_bytes(body, usize::MAX).await else {
         return Failure::new(StatusCode::INTERNAL_SERVER_ERROR, "something went wrong").into_response();
     };
-    match Some(&bytes).filter(|bytes| bytes.len() >= COMPRESS_BYTES_MIN).and_then(|bytes| crate::response::compress_fast(bytes)).filter(|compressed| compressed.len() < bytes.len()) {
-        Some(compressed) => {
-            parts.headers.remove(header::CONTENT_LENGTH);
-            parts.headers.insert(header::CONTENT_ENCODING, header::HeaderValue::from_static(crate::response::COMPRESSION));
-            Response::from_parts(parts, axum::body::Body::from(compressed))
-        }
+    match crate::response::compressed(&bytes) {
+        Some(compressed) => encoded(parts, compressed),
         None => Response::from_parts(parts, axum::body::Body::from(bytes)),
     }
+}
+
+const JSON: &str = "application/json";
+const ACCEPT_ENCODING: &str = "accept-encoding";
+
+// An answer whose body is sent compressed.
+fn encoded(mut parts: axum::http::response::Parts, compressed: axum::body::Bytes) -> Response {
+    parts.headers.remove(header::CONTENT_LENGTH);
+    parts.headers.insert(header::CONTENT_ENCODING, header::HeaderValue::from_static(crate::response::COMPRESSION));
+    Response::from_parts(parts, axum::body::Body::from(compressed))
 }
 
 // A name for one request, unlike any other's: when this server started (to the second, with its
@@ -276,17 +284,22 @@ async fn answer(app: &App, entry: &Entry, address: IpAddr, mut request: Request,
     let Some(cache) = entry.cache else { return caught(next.run(request)).await };
     let who = user_id.filter(|_| cache.is_per_user).map(|id| id.to_string()).unwrap_or_default();
     let key = format!("{}|{who}|{}", entry.id, request.uri().path_and_query().map_or("", |uri| uri.as_str()));
-    if let Some((content_type, body)) = app.cache.get(&key, Instant::now()) {
-        let mut response = body.into_response();
-        if let Some(content_type) = content_type {
-            response.headers_mut().insert(header::CONTENT_TYPE, content_type);
+    let is_gzip_read = crate::response::accepts_gzip(request.headers());
+    if let Some(kept) = app.cache.get(&key, Instant::now()) {
+        let (mut parts, ()) = Response::new(()).into_parts();
+        if let Some(content_type) = kept.content_type {
+            parts.headers.insert(header::CONTENT_TYPE, content_type);
         }
-        response.headers_mut().insert(CACHE_HEADER, header::HeaderValue::from_static(CACHE_HEADER_HIT));
-        return response;
+        parts.headers.insert(CACHE_HEADER, header::HeaderValue::from_static(CACHE_HEADER_HIT));
+        return match kept.compressed.filter(|_| is_gzip_read) {
+            Some(compressed) => encoded(parts, compressed),
+            None => Response::from_parts(parts, axum::body::Body::from(kept.body)),
+        };
     }
 
-    // 5. the route; its answer is kept when it is a plain 200 (a compressed one fits only the
-    // callers that asked for it, so it is not kept)
+    // 5. the route; its answer is kept when it is a plain 200 (one the route compressed itself
+    // fits only the callers that asked for it, so it is not kept). A JSON answer is compressed
+    // here, once, and every caller that reads gzip is sent that
     let response = caught(next.run(request)).await;
     if response.status() != StatusCode::OK || response.headers().contains_key(header::CONTENT_ENCODING) {
         return response;
@@ -294,8 +307,13 @@ async fn answer(app: &App, entry: &Entry, address: IpAddr, mut request: Request,
     let (parts, body) = response.into_parts();
     match axum::body::to_bytes(body, usize::MAX).await {
         Ok(bytes) => {
-            app.cache.put(key, parts.headers.get(header::CONTENT_TYPE).cloned(), bytes.clone(), cache.ttl_sec, Instant::now());
-            Response::from_parts(parts, axum::body::Body::from(bytes))
+            let content_type = parts.headers.get(header::CONTENT_TYPE).cloned();
+            let compressed = content_type.as_ref().filter(|value| value.as_bytes().starts_with(JSON.as_bytes())).and_then(|_| crate::response::compressed(&bytes));
+            app.cache.put(key, crate::cache::Answer { content_type, body: bytes.clone(), compressed: compressed.clone() }, cache.ttl_sec, Instant::now());
+            match compressed.filter(|_| is_gzip_read) {
+                Some(compressed) => encoded(parts, compressed),
+                None => Response::from_parts(parts, axum::body::Body::from(bytes)),
+            }
         }
         Err(_) => Failure::new(StatusCode::INTERNAL_SERVER_ERROR, "something went wrong").into_response(),
     }

@@ -10,9 +10,17 @@ use std::time::{Duration, Instant};
 use axum::body::Bytes;
 use axum::http::HeaderValue;
 
+// An answer as it is kept: its body, and the same body compressed where the middleware made one,
+// so an answer read many times is compressed once.
+#[derive(Clone)]
+pub struct Answer {
+    pub content_type: Option<HeaderValue>,
+    pub body: Bytes,
+    pub compressed: Option<Bytes>,
+}
+
 struct Item {
-    content_type: Option<HeaderValue>,
-    body: Bytes,
+    answer: Answer,
     expires: Instant,
     // when it was last used, as a place in the order below
     used: u64,
@@ -31,14 +39,14 @@ impl Inner {
     fn remove(&mut self, key: &str) {
         if let Some(item) = self.items.remove(key) {
             self.order.remove(&item.used);
-            self.bytes -= size(key, &item.body);
+            self.bytes -= size(key, &item.answer);
         }
     }
 }
 
-// What an answer takes of the limit: its body, its key and a little for what holds them.
-fn size(key: &str, body: &Bytes) -> usize {
-    body.len() + key.len() + 128
+// What an answer takes of the limit: its body, plain and compressed, its key and a little for what holds them.
+fn size(key: &str, answer: &Answer) -> usize {
+    answer.body.len() + answer.compressed.as_ref().map_or(0, Bytes::len) + key.len() + 128
 }
 
 pub struct Store {
@@ -53,7 +61,7 @@ impl Store {
     }
 
     // The answer kept under the key, while its time has not ended.
-    pub fn get(&self, key: &str, now: Instant) -> Option<(Option<HeaderValue>, Bytes)> {
+    pub fn get(&self, key: &str, now: Instant) -> Option<Answer> {
         let mut inner = self.inner.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
         if inner.items.get(key).is_some_and(|item| item.expires <= now) {
             inner.remove(key);
@@ -61,24 +69,24 @@ impl Store {
         inner.clock += 1;
         let clock = inner.clock;
         let item = inner.items.get_mut(key)?;
-        let (before, found) = (std::mem::replace(&mut item.used, clock), (item.content_type.clone(), item.body.clone()));
+        let (before, found) = (std::mem::replace(&mut item.used, clock), item.answer.clone());
         inner.order.remove(&before);
         inner.order.insert(clock, key.to_string());
         Some(found)
     }
 
     // An answer too large to keep is not kept; the call is answered all the same.
-    pub fn put(&self, key: String, content_type: Option<HeaderValue>, body: Bytes, ttl_sec: u64, now: Instant) {
-        if body.len() > self.answer_bytes_max {
+    pub fn put(&self, key: String, answer: Answer, ttl_sec: u64, now: Instant) {
+        if answer.body.len() > self.answer_bytes_max {
             return;
         }
         let mut inner = self.inner.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
         inner.remove(&key);
         inner.clock += 1;
         let clock = inner.clock;
-        inner.bytes += size(&key, &body);
+        inner.bytes += size(&key, &answer);
         inner.order.insert(clock, key.clone());
-        inner.items.insert(key, Item { content_type, body, expires: now + Duration::from_secs(ttl_sec), used: clock });
+        inner.items.insert(key, Item { answer, expires: now + Duration::from_secs(ttl_sec), used: clock });
         while inner.bytes > self.bytes_max {
             let Some(oldest) = inner.order.values().next().cloned() else { break };
             inner.remove(&oldest);
@@ -106,46 +114,52 @@ mod tests {
     use super::*;
 
     fn body(store: &Store, key: &str, now: Instant) -> Option<String> {
-        store.get(key, now).map(|(_, body)| String::from_utf8_lossy(&body).to_string())
+        store.get(key, now).map(|answer| String::from_utf8_lossy(&answer.body).to_string())
+    }
+
+    fn plain(body: &'static [u8]) -> Answer {
+        Answer { content_type: None, body: Bytes::from_static(body), compressed: None }
     }
 
     #[test]
     fn an_answer_is_kept_until_its_time_ends() {
         let (store, start) = (Store::new(10_000, 1_000), Instant::now());
-        store.put("a".to_string(), Some(HeaderValue::from_static("application/json")), Bytes::from_static(b"one"), 60, start);
-        assert_eq!(store.get("a", start + Duration::from_secs(59)).map(|(kind, body)| (kind.unwrap(), body)), Some((HeaderValue::from_static("application/json"), Bytes::from_static(b"one"))));
+        store.put("a".to_string(), Answer { content_type: Some(HeaderValue::from_static("application/json")), body: Bytes::from_static(b"one"), compressed: Some(Bytes::from_static(b"1")) }, 60, start);
+        assert_eq!(store.get("a", start + Duration::from_secs(59)).map(|answer| (answer.content_type.unwrap(), answer.body, answer.compressed)), Some((HeaderValue::from_static("application/json"), Bytes::from_static(b"one"), Some(Bytes::from_static(b"1")))));
+        // the compressed body counts too
+        assert_eq!(store.held().1, size("a", &plain(b"one")) + 1);
         assert_eq!(body(&store, "a", start + Duration::from_secs(60)), None);
         assert_eq!(body(&store, "other", start), None);
         // kept again under the same key, it is the new one
-        store.put("a".to_string(), None, Bytes::from_static(b"two"), 60, start);
-        store.put("a".to_string(), None, Bytes::from_static(b"three"), 60, start);
+        store.put("a".to_string(), plain(b"two"), 60, start);
+        store.put("a".to_string(), plain(b"three"), 60, start);
         assert_eq!(body(&store, "a", start), Some("three".to_string()));
-        assert_eq!(store.inner.lock().unwrap().bytes, size("a", &Bytes::from_static(b"three")));
+        assert_eq!(store.inner.lock().unwrap().bytes, size("a", &plain(b"three")));
     }
 
     #[test]
     fn past_the_limit_the_answers_used_longest_ago_go_first() {
-        let one = size("a", &Bytes::from_static(b"xxxx"));
+        let one = size("a", &plain(b"xxxx"));
         let (store, start) = (Store::new(one * 2, 4), Instant::now());
         for key in ["a", "b"] {
-            store.put(key.to_string(), None, Bytes::from_static(b"xxxx"), 60, start);
+            store.put(key.to_string(), plain(b"xxxx"), 60, start);
         }
         // `a` is used, so `b` is the one used longest ago when a third comes
         assert!(body(&store, "a", start).is_some());
-        store.put("c".to_string(), None, Bytes::from_static(b"xxxx"), 60, start);
+        store.put("c".to_string(), plain(b"xxxx"), 60, start);
         assert_eq!((body(&store, "a", start).is_some(), body(&store, "b", start).is_some(), body(&store, "c", start).is_some()), (true, false, true));
         // an answer larger than one may be is not kept
-        store.put("d".to_string(), None, Bytes::from_static(b"xxxxx"), 60, start);
+        store.put("d".to_string(), plain(b"xxxxx"), 60, start);
         assert_eq!(body(&store, "d", start), None);
     }
 
     #[test]
     fn ended_answers_are_dropped() {
         let (store, start) = (Store::new(10_000, 1_000), Instant::now());
-        store.put("short".to_string(), None, Bytes::from_static(b"x"), 1, start);
-        store.put("long".to_string(), None, Bytes::from_static(b"x"), 100, start);
+        store.put("short".to_string(), plain(b"x"), 1, start);
+        store.put("long".to_string(), plain(b"x"), 100, start);
         store.cleanup(start + Duration::from_secs(5));
         let inner = store.inner.lock().unwrap();
-        assert!(inner.items.len() == 1 && inner.items.contains_key("long") && inner.order.len() == 1 && inner.bytes == size("long", &Bytes::from_static(b"x")));
+        assert!(inner.items.len() == 1 && inner.items.contains_key("long") && inner.order.len() == 1 && inner.bytes == size("long", &plain(b"x")));
     }
 }

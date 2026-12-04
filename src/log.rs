@@ -82,41 +82,52 @@ impl Buffer {
     }
 }
 
-// Writes every waiting line in one statement, each column sent as one list.
+// Writes every waiting line, LOG_FLUSH_ROWS in a statement at most: a statement is held whole in
+// memory, here and by the connection that sent it, so its size has a limit however many lines wait.
 pub async fn flush(pool: &Pool, buffer: &Buffer) {
-    let lines = buffer.take();
-    if lines.is_empty() {
-        return;
-    }
-    let written = async {
-        let client = pool.get().await.map_err(|error| (false, error.to_string()))?;
-        let statement = client
-            .prepare_cached(
-                "INSERT INTO log_api (created_at, created_by_id, api_id, method, status_code, response_time_ms, ip_address, error, request_id)
-                 SELECT * FROM unnest($1::timestamptz[], $2::bigint[], $3::smallint[], $4::smallint[], $5::smallint[], $6::integer[], $7::text[], $8::text[], $9::text[])",
-            )
-            .await
-            .map_err(|error| (false, error.to_string()))?;
-        let created_at: Vec<SystemTime> = lines.iter().map(|line| line.created_at).collect();
-        let created_by_id: Vec<Option<i64>> = lines.iter().map(|line| line.created_by_id).collect();
-        let api_id: Vec<i16> = lines.iter().map(|line| line.api_id).collect();
-        let method: Vec<i16> = lines.iter().map(|line| line.method).collect();
-        let status_code: Vec<i16> = lines.iter().map(|line| line.status_code).collect();
-        let response_time_ms: Vec<i32> = lines.iter().map(|line| line.response_time_ms).collect();
-        let ip_address: Vec<&str> = lines.iter().map(|line| line.ip_address.as_str()).collect();
-        let error: Vec<Option<&str>> = lines.iter().map(|line| line.error.as_deref()).collect();
-        let request_id: Vec<&str> = lines.iter().map(|line| line.request_id.as_str()).collect();
-        client.execute(&statement, &[&created_at, &created_by_id, &api_id, &method, &status_code, &response_time_ms, &ip_address, &error, &request_id]).await.map_err(|error| (error.code().is_some_and(|code| code.code().starts_with("22") || code.code().starts_with("23")), error.to_string()))
-    };
-    match written.await {
-        Ok(_) => {}
-        // what Postgres refuses for what the lines hold would be refused at every try: they are let go, so the log goes on
-        Err((true, error)) => eprintln!("electron: log: {} lines cannot be written and are dropped: {error}", lines.len()),
-        Err((false, error)) => {
-            eprintln!("electron: log: {} lines wait for the next try: {error}", lines.len());
-            buffer.put_back(lines);
+    let mut lines = buffer.take();
+    while !lines.is_empty() {
+        let rest = lines.split_off(lines.len().min(LOG_FLUSH_ROWS));
+        match write(pool, &lines).await {
+            Ok(()) => {}
+            // what Postgres refuses for what the lines hold would be refused at every try: they are let go, so the log goes on
+            Err((true, error)) => eprintln!("electron: log: {} lines cannot be written and are dropped: {error}", lines.len()),
+            Err((false, error)) => {
+                lines.extend(rest);
+                eprintln!("electron: log: {} lines wait for the next try: {error}", lines.len());
+                buffer.put_back(lines);
+                return;
+            }
         }
+        lines = rest;
     }
+}
+
+// One statement for the lines, each column sent as one list. The error says whether a new try
+// would be refused the same way (true: what a line holds cannot be stored).
+async fn write(pool: &Pool, lines: &[Line]) -> Result<(), (bool, String)> {
+    let client = pool.get().await.map_err(|error| (false, error.to_string()))?;
+    let statement = client
+        .prepare_cached(
+            "INSERT INTO log_api (created_at, created_by_id, api_id, method, status_code, response_time_ms, ip_address, error, request_id)
+             SELECT * FROM unnest($1::timestamptz[], $2::bigint[], $3::smallint[], $4::smallint[], $5::smallint[], $6::integer[], $7::text[], $8::text[], $9::text[])",
+        )
+        .await
+        .map_err(|error| (false, error.to_string()))?;
+    let created_at: Vec<SystemTime> = lines.iter().map(|line| line.created_at).collect();
+    let created_by_id: Vec<Option<i64>> = lines.iter().map(|line| line.created_by_id).collect();
+    let api_id: Vec<i16> = lines.iter().map(|line| line.api_id).collect();
+    let method: Vec<i16> = lines.iter().map(|line| line.method).collect();
+    let status_code: Vec<i16> = lines.iter().map(|line| line.status_code).collect();
+    let response_time_ms: Vec<i32> = lines.iter().map(|line| line.response_time_ms).collect();
+    let ip_address: Vec<&str> = lines.iter().map(|line| line.ip_address.as_str()).collect();
+    let error: Vec<Option<&str>> = lines.iter().map(|line| line.error.as_deref()).collect();
+    let request_id: Vec<&str> = lines.iter().map(|line| line.request_id.as_str()).collect();
+    client
+        .execute(&statement, &[&created_at, &created_by_id, &api_id, &method, &status_code, &response_time_ms, &ip_address, &error, &request_id])
+        .await
+        .map(|_| ())
+        .map_err(|error| (error.code().is_some_and(|code| code.code().starts_with("22") || code.code().starts_with("23")), error.to_string()))
 }
 
 // Writes the lines every LOG_FLUSH_SEC, or sooner when LOG_FLUSH_ROWS wait.

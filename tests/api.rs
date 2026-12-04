@@ -1513,6 +1513,32 @@ fn a_cached_route_answers_from_memory_until_its_time_ends() {
     assert_eq!(refused(PORT, "GET", &mine, None, Value::Null), (401, "token missing".to_string()));
     assert_eq!(refused(PORT, "GET", &mine, Some("not-a-token"), Value::Null).0, 401);
 
+    // a large answer is compressed once, as it is kept: every caller that reads gzip is sent that, any other the plain one
+    sql(&format!("INSERT INTO test (title, code, type) SELECT '{mark}', '{mark} makes twenty rows a large answer', g FROM generate_series(1, 20) g"));
+    let large = with_query("/public/object-read/test", &[("filter", &format!(r#"[["title","=","{mark}"]]"#)), ("limit", "20")]);
+    let read = |headers: &[(&str, &str)]| {
+        let mut stream = TcpStream::connect(("127.0.0.1", PORT)).expect("the server accepts a connection");
+        let extra: String = headers.iter().map(|(name, value)| format!("{name}: {value}\r\n")).collect();
+        write!(stream, "GET {large} HTTP/1.1\r\nHost: localhost\r\n{extra}Connection: close\r\n\r\n").unwrap();
+        let mut response = Vec::new();
+        stream.read_to_end(&mut response).unwrap();
+        let end = response.windows(4).position(|part| part == b"\r\n\r\n").expect("a response has a head and a body");
+        let (head, body) = (String::from_utf8_lossy(&response[..end]).to_lowercase(), &response[end + 4..]);
+        let mut text = String::new();
+        if head.contains("content-encoding: gzip") {
+            flate2::read::GzDecoder::new(body).read_to_string(&mut text).expect("a gzip body");
+        } else {
+            text = String::from_utf8_lossy(body).to_string();
+        }
+        (head, text)
+    };
+    let gzip = [("Accept-Encoding", "gzip")];
+    let ((made_head, made), (kept_head, kept), (plain_head, plain)) = (read(&gzip), read(&gzip), read(&[]));
+    assert!(made_head.contains("content-encoding: gzip") && !made_head.contains("x-cache"), "{made_head}");
+    assert!(kept_head.contains("content-encoding: gzip") && kept_head.contains("x-cache: hit") && kept_head.contains("vary: accept-encoding"), "{kept_head}");
+    assert!(!plain_head.contains("content-encoding") && plain_head.contains("x-cache: hit") && plain_head.contains("vary: accept-encoding"), "{plain_head}");
+    assert!(made == kept && kept == plain && serde_json::from_str::<Value>(&plain).unwrap()["message"]["rows"].as_array().unwrap().len() == 20, "{plain}");
+
     sql(&format!("DELETE FROM test WHERE title = '{mark}'"));
     sql(&format!("BEGIN; ALTER TABLE users DISABLE TRIGGER electron_delete_disabled; DELETE FROM users WHERE id IN ({first_id}, {second_id}); ALTER TABLE users ENABLE TRIGGER electron_delete_disabled; COMMIT"));
 }

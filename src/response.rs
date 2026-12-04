@@ -6,7 +6,7 @@ use axum::http::{header, HeaderMap, HeaderValue, StatusCode};
 use axum::response::{IntoResponse, Response};
 use axum::Json;
 
-use crate::constant::{RESPONSE_STATUS_FAILURE, RESPONSE_STATUS_OK};
+use crate::constant::{COMPRESS_BYTES_MIN, RESPONSE_STATUS_FAILURE, RESPONSE_STATUS_OK};
 
 #[derive(serde::Serialize)]
 struct Body<Message> {
@@ -78,12 +78,16 @@ pub fn accepts_gzip(request: &HeaderMap) -> bool {
     request.get(header::ACCEPT_ENCODING).and_then(|value| value.to_str().ok()).is_some_and(|value| value.split(',').any(|part| part.trim().split(';').next() == Some(COMPRESSION)))
 }
 
-// A body compressed for one answer: quickly, since it is done on each request.
-pub fn compress_fast(body: &[u8]) -> Option<Bytes> {
+// A body of COMPRESS_BYTES_MIN or more compressed for one answer, where that makes it smaller:
+// quickly, since it is done as the answer is made.
+pub fn compressed(body: &[u8]) -> Option<Bytes> {
     use std::io::Write;
+    if body.len() < COMPRESS_BYTES_MIN {
+        return None;
+    }
     let mut encoder = flate2::write::GzEncoder::new(Vec::with_capacity(body.len() / 4), flate2::Compression::fast());
     encoder.write_all(body).ok()?;
-    encoder.finish().ok().map(Bytes::from)
+    encoder.finish().ok().map(Bytes::from).filter(|compressed| compressed.len() < body.len())
 }
 
 // Done once per kept answer at startup, so the strongest level costs nothing per request.
