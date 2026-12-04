@@ -35,6 +35,9 @@ fn schema(field: &crate::input::Field) -> Value {
     if let Some(default) = field.default {
         schema["default"] = if field.kind == Kind::Int { default.parse::<i64>().map_or(json!(default), |number| json!(number)) } else { json!(default) };
     }
+    if !field.options.is_empty() {
+        schema["enum"] = json!(field.options);
+    }
     schema
 }
 
@@ -120,9 +123,9 @@ mod tests {
     fn a_route_is_listed_with_its_entry_and_its_inputs() {
         const TAKES: Input = Input {
             file: None,
-            path: &[Field { name: "name", kind: Kind::Text, is_required: true, default: None }],
+            path: &[Field { name: "name", kind: Kind::Text, is_required: true, default: None, options: &[] }],
             query: &[],
-            body: Some(Body { field: &[Field { name: "action", kind: Kind::Text, is_required: true, default: None }, Field { name: "note", kind: Kind::Text, is_required: false, default: None }], is_open: true }),
+            body: Some(Body { field: &[Field { name: "action", kind: Kind::Text, is_required: true, default: None, options: &[] }, Field { name: "note", kind: Kind::Text, is_required: false, default: None, options: &[] }], is_open: true }),
             is_bearer: false,
         };
         let routes = [Route { key: "GET /a".to_string(), input: NONE }, Route { key: "POST /a/{name}".to_string(), input: TAKES }];
@@ -139,8 +142,8 @@ mod tests {
         assert_eq!(document["paths"]["/a"]["get"]["security"], json!([]));
         assert_eq!(operation["x-rate-limit"], json!({"limit": 5, "window_sec": 60}));
         assert_eq!(operation["parameters"], json!([{"name": "name", "in": "path", "required": true, "schema": {"type": "string"}}]));
-        assert_eq!(schema(&Field { name: "limit", kind: Kind::Int, is_required: false, default: Some("100") }), json!({"type": "integer", "default": 100}));
-        assert_eq!(schema(&Field { name: "order", kind: Kind::Text, is_required: false, default: Some("id desc") }), json!({"type": "string", "default": "id desc"}));
+        assert_eq!(schema(&Field { name: "limit", kind: Kind::Int, is_required: false, default: Some("100"), options: &[] }), json!({"type": "integer", "default": 100}));
+        assert_eq!(schema(&Field { name: "order", kind: Kind::Text, is_required: false, default: Some("id desc"), options: &[] }), json!({"type": "string", "default": "id desc"}));
         let schema = &operation["requestBody"]["content"]["application/json"]["schema"];
         assert_eq!(schema["required"], json!(["action"]));
         assert_eq!(schema["properties"]["note"]["type"], "string");

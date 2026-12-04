@@ -11,7 +11,7 @@ use axum::http::{HeaderMap, Method, StatusCode};
 use axum::routing::{on, MethodFilter};
 use axum::Router;
 
-use crate::constant::REQUEST_BODY_BYTES_MAX;
+use crate::constant::{OBJECT_MODE_BUFFER, OBJECT_MODE_KEY, OBJECT_MODE_NOW, REQUEST_BODY_BYTES_MAX};
 use crate::input::{Body, Field, Input, Kind, NONE};
 use crate::middleware::{bearer, User};
 use crate::openapi::Route;
@@ -87,19 +87,19 @@ fn routes() -> Routes {
 
 // What the routes take; a route that takes nothing has `NONE`.
 const fn text(name: &'static str, is_required: bool) -> Field {
-    Field { name, kind: Kind::Text, is_required, default: None }
+    Field { name, kind: Kind::Text, is_required, default: None, options: &[] }
 }
 const fn body(field: &'static [Field]) -> Input {
     Input { file: None, path: &[], body: Some(Body { field, is_open: false }), query: &[], is_bearer: false }
 }
 const USERNAME: Field = text("username", true);
-const ROLE: Field = Field { name: "role", kind: Kind::Int, is_required: true, default: None };
+const ROLE: Field = Field { name: "role", kind: Kind::Int, is_required: true, default: None, options: &[] };
 const SIGNUP: Input = body(&[USERNAME, text("password", true), ROLE]);
 const LOGIN: Input = body(&[USERNAME, text("password", true), ROLE]);
 const TOKEN_REFRESH: Input = Input { file: None, path: &[], body: None, query: &[], is_bearer: true };
-const PAGE: Input = Input { file: None, path: &[text("name", true)], body: None, query: &[], is_bearer: false };
+const PAGE: Input = Input { file: None, path: &[Field { name: "name", kind: Kind::Text, is_required: true, default: None, options: &crate::constant::PAGE_NAME }], body: None, query: &[], is_bearer: false };
 const PGWEB: Input = Input { file: None, path: &[], body: Some(Body { field: &[text("action", true)], is_open: true }), query: &[], is_bearer: false };
-const USER_ID: Field = Field { name: "id", kind: Kind::Int, is_required: true, default: None };
+const USER_ID: Field = Field { name: "id", kind: Kind::Int, is_required: true, default: None, options: &[] };
 // What the two update routes of `users` take: every column of `schema.json` that Electron does
 // not fill itself and `access.json` does not block for the route, each of its own kind (an admin
 // also names the user by `id`). Known only once the files are read, so set at startup.
@@ -115,7 +115,7 @@ fn users_update_fields(schema: &crate::schema::Schema, access: &crate::access::A
     let mut fields = first.to_vec();
     for (name, datatype) in crate::access::users_update_column(access, schema, route) {
         // kept for as long as the server runs, like the routes themselves
-        fields.push(Field { name: Box::leak(name.into_boxed_str()), kind: Kind::of(&datatype), is_required: false, default: None });
+        fields.push(Field { name: Box::leak(name.into_boxed_str()), kind: Kind::of(&datatype), is_required: false, default: None, options: &[] });
     }
     fields
 }
@@ -140,27 +140,27 @@ const MY_OBJECT_READ: Input = Input { file: None, path: &[text("table", true)], 
 const OWNER: &str = "owner";
 // The query fields of a read. Each shows what is used when it is not sent, where that is one
 // value: every column, the newest first, a page of 100 (a file of 1000000).
-const COLUMN: Field = Field { name: "column", kind: Kind::Text, is_required: false, default: Some(crate::read::COLUMN_ALL) };
+const COLUMN: Field = Field { name: "column", kind: Kind::Text, is_required: false, default: Some(crate::read::COLUMN_ALL), options: &[] };
 const FILTER: Field = text("filter", false);
-const ORDER: Field = Field { name: "order", kind: Kind::Text, is_required: false, default: Some(crate::read::ORDER_DEFAULT) };
-const LIMIT: Field = Field { name: "limit", kind: Kind::Int, is_required: false, default: Some("100") };
-const EXPORT_LIMIT: Field = Field { name: "limit", kind: Kind::Int, is_required: false, default: Some("1000000") };
+const ORDER: Field = Field { name: "order", kind: Kind::Text, is_required: false, default: Some(crate::read::ORDER_DEFAULT), options: &[] };
+const LIMIT: Field = Field { name: "limit", kind: Kind::Int, is_required: false, default: Some("100"), options: &[] };
+const EXPORT_LIMIT: Field = Field { name: "limit", kind: Kind::Int, is_required: false, default: Some("1000000"), options: &[] };
 const AFTER: Field = text("after", false);
 const RELATION: Field = text("relation", false);
 const OWNER_FIELD: Field = text(OWNER, false);
 
 // The other user of a conversation, in a body and in a query string.
-const OTHER_USER: Field = Field { name: "user_id", kind: Kind::Int, is_required: true, default: None };
-const PAGE_LIMIT: Field = Field { name: "limit", kind: Kind::Int, is_required: false, default: Some("100") };
-const PAGE_AFTER: Field = Field { name: "after", kind: Kind::Int, is_required: false, default: None };
+const OTHER_USER: Field = Field { name: "user_id", kind: Kind::Int, is_required: true, default: None, options: &[] };
+const PAGE_LIMIT: Field = Field { name: "limit", kind: Kind::Int, is_required: false, default: Some("100"), options: &[] };
+const PAGE_AFTER: Field = Field { name: "after", kind: Kind::Int, is_required: false, default: None, options: &[] };
 const MESSAGE_SEND: Input = body(&[OTHER_USER, text("description", true)]);
 const MESSAGE_INBOX: Input = Input { file: None, path: &[], query: &[PAGE_LIMIT, PAGE_AFTER], body: None, is_bearer: false };
 const MESSAGE_THREAD: Input = Input { file: None, path: &[], query: &[OTHER_USER, PAGE_LIMIT, PAGE_AFTER], body: None, is_bearer: false };
 const MESSAGE_MARK_READ: Input = body(&[OTHER_USER]);
 const MESSAGE_THREAD_DELETE: Input = Input { file: None, path: &[], query: &[OTHER_USER], body: None, is_bearer: false };
 // The caller's calls of the last `day` days; the server's traffic of the last `hour` hours.
-const API_USAGE: Input = Input { file: None, path: &[], query: &[Field { name: "day", kind: Kind::Int, is_required: false, default: Some("7") }], body: None, is_bearer: false };
-const MONITOR: Input = Input { file: None, path: &[], query: &[text("view", true), Field { name: "group", kind: Kind::Text, is_required: false, default: None }], body: None, is_bearer: false };
+const API_USAGE: Input = Input { file: None, path: &[], query: &[Field { name: "day", kind: Kind::Int, is_required: false, default: Some("7"), options: &[] }], body: None, is_bearer: false };
+const MONITOR: Input = Input { file: None, path: &[], query: &[Field { name: "view", kind: Kind::Text, is_required: true, default: None, options: &crate::constant::MONITOR_VIEW }, Field { name: "group", kind: Kind::Text, is_required: false, default: Some(crate::constant::MONITOR_GROUP_NAME[0]), options: &crate::constant::MONITOR_GROUP_NAME }], body: None, is_bearer: false };
 // One SQL statement that answers rows.
 const QUERY: Input = body(&[text("query", true)]);
 // A table's rows counted by the values of columns: `group` names them; `sum`, `avg`, `min` and
@@ -176,7 +176,8 @@ const OBJECT_EXPORT: Input = Input { file: None, path: &[text("table", true)], q
 const MY_OBJECT_EXPORT: Input = Input { file: None, path: &[text("table", true)], query: &[OWNER_FIELD, COLUMN, FILTER, ORDER, EXPORT_LIMIT], body: None, is_bearer: false };
 // One new row of a table: the table in the path, its columns in the body. Which columns depends
 // on the table, so the body is checked against the table's own fields (`object::Creatable`).
-const OBJECT_CREATE: Input = Input { file: None, path: &[text("table", true)], query: &[], body: Some(Body { field: &[], is_open: true }), is_bearer: false };
+// `mode=buffer`: written later with other rows, where the table's entry in access.json has `buffer_rows`.
+const OBJECT_CREATE: Input = Input { file: None, path: &[text("table", true)], query: &[Field { name: OBJECT_MODE_KEY, kind: Kind::Text, is_required: false, default: Some(OBJECT_MODE_NOW), options: &crate::constant::OBJECT_MODE }], body: Some(Body { field: &[], is_open: true }), is_bearer: false };
 // A row that is there: the table's key (`id`) in the body with the columns to change. On /my,
 // `owner` in the query string as for a read.
 const OBJECT_UPDATE: Input = Input { file: None, path: &[text("table", true)], query: &[], body: Some(Body { field: &[], is_open: true }), is_bearer: false };
@@ -188,7 +189,7 @@ const ID: &str = "id";
 const MY_OBJECT_UPDATE: Input = Input { file: None, path: &[text("table", true)], query: &[OWNER_FIELD], body: Some(Body { field: &[], is_open: true }), is_bearer: false };
 const ADMIN_USER_CREATE: Input = body(&[USERNAME, text("password", true), ROLE]);
 // what a user may do: either or both, each as it should be from now on
-const ADMIN_USER_ACCESS_UPDATE: Input = body(&[USER_ID, Field { name: "role", kind: Kind::Int, is_required: false, default: None }, Field { name: "permissions", kind: Kind::List, is_required: false, default: None }]);
+const ADMIN_USER_ACCESS_UPDATE: Input = body(&[USER_ID, Field { name: "role", kind: Kind::Int, is_required: false, default: None, options: &[] }, Field { name: "permissions", kind: Kind::List, is_required: false, default: None, options: &[] }]);
 const MY_ACCOUNT_DEACTIVATE: Input = body(&[text("reason", true)]);
 const ADMIN_USER_DEACTIVATE: Input = body(&[USER_ID, text("reason", true)]);
 const ADMIN_USER_ACTIVATE: Input = body(&[USER_ID]);
@@ -428,16 +429,31 @@ async fn admin_object_read(State(app): State<App>, Path(table): Path<String>, Qu
 
 // One new row of a table written under the route in access.json; answers the row.
 
-async fn public_object_create(State(app): State<App>, Path(table): Path<String>, body: String) -> Answer {
-    Ok(ok_raw(crate::object::create(&app, crate::access::PUBLIC_OBJECT_CREATE, &table, &body, None).await?))
+async fn public_object_create(State(app): State<App>, Path(table): Path<String>, Query(query): Query<Vec<(String, String)>>, body: String) -> Answer {
+    Ok(ok_raw(crate::object::create(&app, crate::access::PUBLIC_OBJECT_CREATE, &table, &body, None, is_buffered(query)?).await?))
 }
 
-async fn my_object_create(State(app): State<App>, Extension(user): Extension<User>, Path(table): Path<String>, body: String) -> Answer {
-    Ok(ok_raw(crate::object::create(&app, crate::access::MY_OBJECT_CREATE, &table, &body, Some(user.id)).await?))
+async fn my_object_create(State(app): State<App>, Extension(user): Extension<User>, Path(table): Path<String>, Query(query): Query<Vec<(String, String)>>, body: String) -> Answer {
+    Ok(ok_raw(crate::object::create(&app, crate::access::MY_OBJECT_CREATE, &table, &body, Some(user.id), is_buffered(query)?).await?))
 }
 
-async fn admin_object_create(State(app): State<App>, Extension(user): Extension<User>, Path(table): Path<String>, body: String) -> Answer {
-    Ok(ok_raw(crate::object::create(&app, crate::access::ADMIN_OBJECT_CREATE, &table, &body, Some(user.id)).await?))
+async fn admin_object_create(State(app): State<App>, Extension(user): Extension<User>, Path(table): Path<String>, Query(query): Query<Vec<(String, String)>>, body: String) -> Answer {
+    Ok(ok_raw(crate::object::create(&app, crate::access::ADMIN_OBJECT_CREATE, &table, &body, Some(user.id), is_buffered(query)?).await?))
+}
+
+// What a create takes in its query string: `mode`, once, `now` (when not sent) or `buffer`.
+fn is_buffered(query: Vec<(String, String)>) -> Result<bool, Failure> {
+    let refuse = |message: String| Err(Failure::new(StatusCode::BAD_REQUEST, message));
+    match query.as_slice() {
+        [] => Ok(false),
+        [(key, mode)] if key == OBJECT_MODE_KEY => match mode.as_str() {
+            OBJECT_MODE_NOW => Ok(false),
+            OBJECT_MODE_BUFFER => Ok(true),
+            _ => refuse(format!("'{OBJECT_MODE_KEY}' is {OBJECT_MODE_NOW} or {OBJECT_MODE_BUFFER}")),
+        },
+        [(key, _), ..] if key != OBJECT_MODE_KEY => refuse(format!("'{key}' is not accepted")),
+        _ => refuse(format!("'{OBJECT_MODE_KEY}' is sent twice")),
+    }
 }
 
 // A row of a table written under the route in access.json, changed; answers the row as it is now.

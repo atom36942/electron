@@ -9,7 +9,7 @@ use tokio_postgres::error::SqlState;
 use tokio_postgres::types::{ToSql, Type};
 
 use crate::access::Access;
-use crate::constant::{CREATOR_COLUMN, OBJECT_LIST_KEY, OBJECT_LIST_MAX, IMPORT_ROW_MAX, IMPORT_TABLE, OBJECT_DELETE_ID_MAX, SYSTEM_COLUMN, UPDATER_COLUMN};
+use crate::constant::{OBJECT_BUFFERED, CREATOR_COLUMN, OBJECT_LIST_KEY, OBJECT_LIST_MAX, IMPORT_ROW_MAX, IMPORT_TABLE, OBJECT_DELETE_ID_MAX, SYSTEM_COLUMN, UPDATER_COLUMN};
 use crate::input::{Body, Field, Input, Kind};
 use crate::response::Failure;
 use crate::schema::Schema;
@@ -30,6 +30,8 @@ pub struct Writable {
     // the table has `created_by_id`, `updated_by_id`: set to the caller, where there is one
     is_creator_set: bool,
     is_updater_set: bool,
+    // the table's `buffer_rows` under a create route: it may be written later, this many at once
+    buffer_rows: Option<usize>,
 }
 
 impl Writable {
@@ -60,7 +62,7 @@ pub fn writables(access: &Access, schema: &Schema, routes: &[(&'static str, &'st
                 _ => None,
             };
             // kept for as long as the server runs, like the routes themselves
-            let field = |name: &str, datatype: &str, is_required: bool| Field { name: Box::leak(name.to_string().into_boxed_str()), kind: Kind::of(datatype), is_required, default: None };
+            let field = |name: &str, datatype: &str, is_required: bool| Field { name: Box::leak(name.to_string().into_boxed_str()), kind: Kind::of(datatype), is_required, default: None, options: &[] };
             let mut fields: Vec<Field> = table.column.iter().filter(|column| key.as_ref() == Some(&column.name)).map(|column| field(&column.name, &column.datatype, true)).collect();
             fields.extend(table.column.iter().filter(|column| !SYSTEM_COLUMN.contains(&column.name.as_str()) && !rule.blocked_column.contains(&column.name) && key.as_ref() != Some(&column.name)).map(|column| field(&column.name, &column.datatype, false)));
             let hidden: Vec<String> = match access.get(*read).and_then(|entry| entry.get(name)) {
@@ -79,6 +81,7 @@ pub fn writables(access: &Access, schema: &Schema, routes: &[(&'static str, &'st
                     owner: rule.owner_column.clone().unwrap_or_default(),
                     is_creator_set: has(CREATOR_COLUMN),
                     is_updater_set: has(UPDATER_COLUMN),
+                    buffer_rows: rule.buffer_rows,
                 },
             );
         }
@@ -175,11 +178,25 @@ fn rows_answered(found: &[tokio_postgres::Row], is_list: bool) -> Vec<u8> {
 // not sent takes its default. One row, or several (`obj_list`) written by the same statement, so
 // all or none. `caller`: who creates them, where the route has a token. Answers the row, or the
 // list of rows, as the tier reads the table.
-pub async fn create(app: &AppState, route: &str, table: &str, body: &str, caller: Option<i64>) -> Result<Vec<u8>, Failure> {
+// `is_buffered` (`mode=buffer`): the rows are checked now and written later with others
+// (`buffer.rs`), where the table's entry has `buffer_rows`; the answer is then only "buffered".
+pub async fn create(app: &AppState, route: &str, table: &str, body: &str, caller: Option<i64>, is_buffered: bool) -> Result<Vec<u8>, Failure> {
     let writable = writable(app, route, table, "created in")?;
-    let (rows, is_list) = rows_given(writable, body)?;
+    let (mut rows, is_list) = rows_given(writable, body)?;
     if rows[0].is_empty() {
         return Err(refuse("send at least one column"));
+    }
+    if is_buffered {
+        let rows_wanted = writable.buffer_rows.ok_or_else(|| refuse(format!("table '{table}' is not written later here: its entry in access.json has no buffer_rows")))?;
+        // who creates a row goes with it: the rows of many callers are written by one statement
+        if let (true, Some(caller)) = (writable.is_creator_set, caller) {
+            for row in &mut rows {
+                row.insert(CREATOR_COLUMN.to_string(), caller.into());
+            }
+        }
+        let columns = rows[0].keys().cloned().collect();
+        app.buffer.add(table, columns, rows.into_iter().map(|row| serde_json::Value::Object(row).to_string()).collect(), rows_wanted)?;
+        return Ok(format!("\"{OBJECT_BUFFERED}\"").into_bytes());
     }
     let mut columns: Vec<String> = rows[0].keys().map(|column| format!("\"{column}\"")).collect();
     let mut values: Vec<String> = rows[0].keys().map(|column| format!("r.\"{column}\"")).collect();

@@ -1,4 +1,5 @@
 mod access;
+mod buffer;
 mod cache;
 mod config;
 mod encode;
@@ -31,6 +32,7 @@ use deadpool_postgres::Pool;
 pub struct AppState {
     pub config: config::Config,
     pub pool: Pool,
+    pub buffer: buffer::Buffer,
     pub shared: Arc<postgres::Shared>,
     pub pgweb: pgweb::Pgweb,
     pub api: middleware::Api,
@@ -134,7 +136,7 @@ async fn main() {
     let write = object::writables(&access, &postgres_schema, &access::WRITE_ROUTE);
     let openapi = response::Kept::new(openapi::document(&router::list(), &api, &openapi::tables(&read, &write)), "application/json");
     let page = [(pgweb::PAGE_NAME, response::Kept::new(pgweb::PAGE, HTML)), (openapi::PAGE_NAME, response::Kept::new(openapi::PAGE, HTML)), (monitor::PAGE_NAME, response::Kept::new(monitor::PAGE, HTML))];
-    let app: App = Arc::new(AppState { config, shared: postgres::Shared::new(pool.clone()), pool, pgweb: pgweb::Pgweb::new(), api, signup_role, openapi, page, rate_limit_counters: middleware::RateLimitCounters::new(), log: log::Buffer::new(), read, users: access::Users::new(&access, &postgres_schema), write, cache: cache::Store::new(constant::CACHE_BYTES_MAX, constant::CACHE_ANSWER_BYTES_MAX), cors, started: std::time::Instant::now(), memory: monitor::MemoryHistory::default() });
+    let app: App = Arc::new(AppState { config, buffer: buffer::Buffer::new(), shared: postgres::Shared::new(pool.clone()), pool, pgweb: pgweb::Pgweb::new(), api, signup_role, openapi, page, rate_limit_counters: middleware::RateLimitCounters::new(), log: log::Buffer::new(), read, users: access::Users::new(&access, &postgres_schema), write, cache: cache::Store::new(constant::CACHE_BYTES_MAX, constant::CACHE_ANSWER_BYTES_MAX), cors, started: std::time::Instant::now(), memory: monitor::MemoryHistory::default() });
     monitor::memory_sample_start(app.clone());
     middleware::rate_limit_cleanup_start(app.clone());
     // the log is written and cleaned only where the database can be written
@@ -143,6 +145,10 @@ async fn main() {
         log::retention_start(app.clone());
     }
     app.shared.warm().await;
+    // rows are written later only where the database can be written
+    if !app.config.config_is_read_only {
+        buffer::flush_start(app.clone());
+    }
     let router = router::create(app.clone());
     let listener = match tokio::net::TcpListener::bind((constant::BIND_ADDRESS, port)).await {
         Ok(listener) => listener,
@@ -152,6 +158,7 @@ async fn main() {
     // asked to stop (Ctrl+C, or the host's signal): requests in progress finish, then the waiting log lines are written
     serve(listener, router).await;
     if !app.config.config_is_read_only {
+        buffer::flush(&app.pool, &app.buffer).await;
         log::flush(&app.pool, &app.log).await;
     }
     println!("electron: stopped");
