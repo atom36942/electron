@@ -38,6 +38,8 @@ fn routes() -> Routes {
         // the rows of a table written under the route in access.json; never `users`, which has its own routes
         .add(Method::GET, "/public/object-read/{table}", public_object_read, OBJECT_READ)
         .add(Method::GET, "/private/object-read/{table}", private_object_read, OBJECT_READ)
+        .add(Method::GET, "/public/object-group/{table}", public_object_group, OBJECT_GROUP)
+        .add(Method::GET, "/private/object-group/{table}", private_object_group, OBJECT_GROUP)
         .add(Method::POST, "/public/object-create/{table}", public_object_create, OBJECT_CREATE)
         // my: the logged-in user; every route here needs the access token
         .add(Method::GET, "/my/profile", my_profile, NONE)
@@ -45,6 +47,7 @@ fn routes() -> Routes {
         .add(Method::PUT, "/my/password-update", my_password_update, MY_PASSWORD_UPDATE)
         .add(Method::PUT, "/my/account-deactivate", my_account_deactivate, MY_ACCOUNT_DEACTIVATE)
         .add(Method::GET, "/my/object-read/{table}", my_object_read, MY_OBJECT_READ)
+        .add(Method::GET, "/my/object-group/{table}", my_object_group, MY_OBJECT_GROUP)
         .add(Method::GET, "/my/object-export/{table}", my_object_export, MY_OBJECT_EXPORT)
         .add(Method::POST, "/my/object-create/{table}", my_object_create, OBJECT_CREATE)
         .add(Method::PUT, "/my/object-update/{table}", my_object_update, MY_OBJECT_UPDATE)
@@ -64,6 +67,7 @@ fn routes() -> Routes {
         .add(Method::PUT, "/admin/user-deactivate", admin_user_deactivate, ADMIN_USER_DEACTIVATE)
         .add(Method::PUT, "/admin/user-activate", admin_user_activate, ADMIN_USER_ACTIVATE)
         .add(Method::GET, "/admin/object-read/{table}", admin_object_read, OBJECT_READ)
+        .add(Method::GET, "/admin/object-group/{table}", admin_object_group, OBJECT_GROUP)
         .add(Method::GET, "/admin/object-export/{table}", admin_object_export, OBJECT_EXPORT)
         .add(Method::POST, "/admin/object-create/{table}", admin_object_create, OBJECT_CREATE)
         .add(Method::PUT, "/admin/object-update/{table}", admin_object_update, OBJECT_UPDATE)
@@ -143,6 +147,11 @@ const MESSAGE_INBOX: Input = Input { path: &[], query: &[PAGE_LIMIT, PAGE_AFTER]
 const MESSAGE_THREAD: Input = Input { path: &[], query: &[OTHER_USER, PAGE_LIMIT, PAGE_AFTER], body: None, is_bearer: false };
 const MESSAGE_MARK_READ: Input = body(&[OTHER_USER]);
 const MESSAGE_THREAD_DELETE: Input = Input { path: &[], query: &[OTHER_USER], body: None, is_bearer: false };
+// A table's rows counted by the values of columns: `group` names them; `sum`, `avg`, `min` and
+// `max` each take one column; `limit` is how many groups, the largest first.
+const GROUP: Field = text("group", true);
+const OBJECT_GROUP: Input = Input { path: &[text("table", true)], query: &[GROUP, text("sum", false), text("avg", false), text("min", false), text("max", false), FILTER, LIMIT], body: None, is_bearer: false };
+const MY_OBJECT_GROUP: Input = Input { path: &[text("table", true)], query: &[OWNER_FIELD, GROUP, text("sum", false), text("avg", false), text("min", false), text("max", false), FILTER, LIMIT], body: None, is_bearer: false };
 // A table's rows as a CSV file: a read without pages or relations; `limit` is every row unless sent.
 const OBJECT_EXPORT: Input = Input { path: &[text("table", true)], query: &[COLUMN, FILTER, ORDER, EXPORT_LIMIT], body: None, is_bearer: false };
 const MY_OBJECT_EXPORT: Input = Input { path: &[text("table", true)], query: &[OWNER_FIELD, COLUMN, FILTER, ORDER, EXPORT_LIMIT], body: None, is_bearer: false };
@@ -318,6 +327,35 @@ fn object_request<'a>(app: &'a App, route: &str, name: &str, mut query: Vec<(Str
     let mut request = crate::read::Request::read(query).map_err(refuse)?;
     request.owner = owner.zip(column).map(|(id, column)| (column, id));
     Ok((tables, table, request))
+}
+
+// The rows of a table counted by the values of columns; the caller's own on /my.
+async fn object_group(app: &App, route: &str, name: &str, mut query: Vec<(String, String)>, owner: Option<i64>) -> Answer {
+    let refuse = |message: String| Failure::new(StatusCode::BAD_REQUEST, message);
+    let table = app.read.get(route).and_then(|tables| tables.get(name)).filter(|_| name != crate::schema::TABLE_USERS).ok_or_else(|| refuse(format!("table '{name}' cannot be read")))?;
+    let column = match owner {
+        Some(_) => Some(crate::object::owner_of(&table.owner, owner_named(&mut query)?.as_deref())?.to_string()),
+        None => None,
+    };
+    let mut request = crate::read::GroupRequest::read(query).map_err(refuse)?;
+    request.owner = owner.zip(column).map(|(id, column)| (column, id));
+    Ok(ok_raw(crate::read::groups(&app.pool, table, &request).await?))
+}
+
+async fn public_object_group(State(app): State<App>, Path(table): Path<String>, Query(query): Query<Vec<(String, String)>>) -> Answer {
+    object_group(&app, crate::access::PUBLIC_OBJECT_GROUP, &table, query, None).await
+}
+
+async fn private_object_group(State(app): State<App>, Path(table): Path<String>, Query(query): Query<Vec<(String, String)>>) -> Answer {
+    object_group(&app, crate::access::PRIVATE_OBJECT_GROUP, &table, query, None).await
+}
+
+async fn my_object_group(State(app): State<App>, Extension(user): Extension<User>, Path(table): Path<String>, Query(query): Query<Vec<(String, String)>>) -> Answer {
+    object_group(&app, crate::access::MY_OBJECT_GROUP, &table, query, Some(user.id)).await
+}
+
+async fn admin_object_group(State(app): State<App>, Path(table): Path<String>, Query(query): Query<Vec<(String, String)>>) -> Answer {
+    object_group(&app, crate::access::ADMIN_OBJECT_GROUP, &table, query, None).await
 }
 
 async fn my_object_export(State(app): State<App>, Extension(user): Extension<User>, Path(table): Path<String>, Query(query): Query<Vec<(String, String)>>) -> Answer {

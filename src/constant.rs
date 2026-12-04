@@ -110,6 +110,10 @@ pub const READ_RELATION_ROWS_MAX: usize = 100;
 // messages: the table the message routes use, and the columns they need in it
 pub const MESSAGE_TABLE: &str = "message";
 pub const MESSAGE_COLUMN: [(&str, &str); 9] = [("id", "bigint"), ("created_at", "timestamptz"), ("created_by_id", "bigint"), ("updated_by_id", "bigint"), ("received_by_id", "bigint"), ("description", "text"), ("read_at", "timestamptz"), ("is_creator_deleted", "boolean"), ("is_receiver_deleted", "boolean")];
+// group: rows counted by the values of some columns. How many columns one call groups by, and
+// how long it may run before it is stopped (every matching row is read, so it is bounded by time).
+pub const GROUP_COLUMN_MAX: usize = 3;
+pub const GROUP_TIMEOUT_SEC: u64 = 5;
 // export: a read sent as a CSV file. The most rows one file holds (also what `limit` may ask
 // for), how the rows are passed on (in chunks, a few waiting when the caller is slow), and how
 // long one export may run before it is stopped.

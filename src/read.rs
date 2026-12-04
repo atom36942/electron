@@ -15,7 +15,7 @@ use deadpool_postgres::Pool;
 use serde_json::Value;
 use tokio_postgres::types::{ToSql, Type};
 
-use crate::constant::{EXPORT_ROW_MAX, READ_FILTER_MAX, READ_LIMIT_DEFAULT, READ_LIMIT_MAX, READ_LIST_MAX, READ_RELATION_MAX, READ_RELATION_ROWS_DEFAULT, READ_RELATION_ROWS_MAX};
+use crate::constant::{EXPORT_ROW_MAX, GROUP_COLUMN_MAX, GROUP_TIMEOUT_SEC, READ_FILTER_MAX, READ_LIMIT_DEFAULT, READ_LIMIT_MAX, READ_LIST_MAX, READ_RELATION_MAX, READ_RELATION_ROWS_DEFAULT, READ_RELATION_ROWS_MAX};
 use crate::response::Failure;
 
 // A table as a route lets it be read: its name, the columns that may be read with their
@@ -396,6 +396,145 @@ pub fn export_sql(table: &Table, tables: &Tables, request: &Request) -> Result<S
     Ok(format!("COPY ({sql}) TO STDOUT WITH (FORMAT csv, HEADER true)"))
 }
 
+// What a group route was sent, each as its text in the query string.
+#[derive(Default)]
+pub struct GroupRequest {
+    pub group: Option<String>,
+    pub sum: Option<String>,
+    pub avg: Option<String>,
+    pub min: Option<String>,
+    pub max: Option<String>,
+    pub filter: Option<String>,
+    pub limit: Option<String>,
+    // not from the query string, set by a /my route: only the caller's own rows are counted
+    pub owner: Option<(String, i64)>,
+}
+
+impl GroupRequest {
+    pub fn read(pairs: Vec<(String, String)>) -> Result<GroupRequest, String> {
+        let mut request = GroupRequest::default();
+        for (key, value) in pairs {
+            let place = match key.as_str() {
+                "group" => &mut request.group,
+                "sum" => &mut request.sum,
+                "avg" => &mut request.avg,
+                "min" => &mut request.min,
+                "max" => &mut request.max,
+                "filter" => &mut request.filter,
+                "limit" => &mut request.limit,
+                _ => return Err(format!("'{key}' is not accepted")),
+            };
+            if place.replace(value).is_some() {
+                return Err(format!("'{key}' is sent twice"));
+            }
+        }
+        Ok(request)
+    }
+}
+
+// Rows counted by the values of one to `GROUP_COLUMN_MAX` columns: one row of the answer for each
+// combination found, with how many rows have it (`count`), the largest first. `sum`, `avg`, `min`
+// and `max` each add what they are of one column (`rating_sum`). The different values of a column
+// are its groups, so this is also how they are listed.
+fn group_plan(table: &Table, request: &GroupRequest) -> Result<Plan, String> {
+    let mut build = Build { table, values: Vec::new(), conditions: 0 };
+    let is_plain = |datatype: &str| !datatype.ends_with("[]") && datatype != "jsonb";
+    let Some(named) = request.group.as_deref().filter(|named| !named.trim().is_empty()) else { return Err("'group' is required: the columns to count the rows by".to_string()) };
+    let groups: Vec<&str> = named.split(',').map(str::trim).collect();
+    if groups.len() > GROUP_COLUMN_MAX {
+        return Err(format!("group holds at most {GROUP_COLUMN_MAX} columns"));
+    }
+    for (position, column) in groups.iter().enumerate() {
+        if !is_plain(build.datatype(column)?) {
+            return Err(format!("group: '{column}' is a list or JSON column"));
+        }
+        if groups[..position].contains(column) {
+            return Err(format!("group: '{column}' is named twice"));
+        }
+    }
+    let mut selected: Vec<String> = groups.iter().map(|column| format!("t.\"{column}\"")).collect();
+    let mut names: Vec<String> = groups.iter().map(|column| column.to_string()).collect();
+    selected.push("count(*) AS \"count\"".to_string());
+    names.push("count".to_string());
+    for (take, of) in [("sum", &request.sum), ("avg", &request.avg), ("min", &request.min), ("max", &request.max)] {
+        let Some(column) = of.as_deref().map(str::trim) else { continue };
+        let datatype = build.datatype(column)?;
+        let is_number = ["smallint", "integer", "bigint", "numeric", "double precision"].contains(&datatype);
+        if !is_plain(datatype) || (!is_number && (take == "sum" || take == "avg")) {
+            return Err(format!("'{take}' cannot be taken of '{column}', a {datatype} column"));
+        }
+        let name = format!("{column}_{take}");
+        if names.contains(&name) {
+            return Err(format!("the row already has '{name}'"));
+        }
+        selected.push(format!("{take}(t.\"{column}\") AS \"{name}\""));
+        names.push(name);
+    }
+
+    // the rows counted: the table's own condition, the caller's own on /my, and the filter
+    let mut conditions: Vec<String> = table.only.iter().map(|only| only.replace("{t}", "t")).collect();
+    if let Some((column, id)) = &request.owner {
+        if !table.owner.contains(column) {
+            return Err(format!("table '{}' has no owner column '{column}'", table.name));
+        }
+        let place = build.value(id.to_string(), "bigint");
+        conditions.push(format!("t.\"{column}\" = {place}"));
+    }
+    if let Some(filter) = request.filter.as_deref() {
+        let Ok(Value::Array(entries)) = serde_json::from_str::<Value>(filter) else { return Err("filter is a JSON list of entries".to_string()) };
+        for entry in &entries {
+            conditions.push(build.entry(entry)?);
+        }
+    }
+    let limit = match request.limit.as_deref() {
+        None => READ_LIMIT_DEFAULT,
+        Some(text) => text.parse::<usize>().ok().filter(|limit| (1..=READ_LIMIT_MAX).contains(limit)).ok_or_else(|| format!("limit is a number from 1 to {READ_LIMIT_MAX}"))?,
+    };
+    // one group more is read, to know whether some were left out
+    let place = build.value((limit + 1).to_string(), "bigint");
+    let by: Vec<String> = groups.iter().map(|column| format!("t.\"{column}\"")).collect();
+    let filter = if conditions.is_empty() { String::new() } else { format!(" WHERE {}", conditions.join(" AND ")) };
+    let sql = format!("SELECT row_to_json(r)::text FROM (SELECT {} FROM \"{}\" t{filter} GROUP BY {} ORDER BY count(*) DESC, {} LIMIT {place}) r", selected.join(", "), table.name, by.join(", "), by.join(", "));
+    Ok(Plan { sql, flat: String::new(), values: build.values, limit, keys: 0 })
+}
+
+// The groups asked for, as the JSON the route answers: {"rows": [...], "is_more": false}.
+// `is_more`: there are more groups than `limit`, and the smallest were left out.
+pub async fn groups(pool: &Pool, table: &Table, request: &GroupRequest) -> Result<Vec<u8>, Failure> {
+    let plan = group_plan(table, request).map_err(|message| Failure::new(StatusCode::BAD_REQUEST, message))?;
+    let client = pool.get().await.map_err(|error| {
+        eprintln!("electron: read: {error}");
+        Failure::new(StatusCode::SERVICE_UNAVAILABLE, "postgres cannot be reached")
+    })?;
+    let values: Vec<(&(dyn ToSql + Sync), Type)> = plan.values.iter().map(|value| (value as &(dyn ToSql + Sync), Type::TEXT)).collect();
+    // every matching row is read, so the call is bounded by time: past it, it is stopped on the server too
+    let cancel = client.cancel_token();
+    let found = match tokio::time::timeout(std::time::Duration::from_secs(GROUP_TIMEOUT_SEC), client.query_typed(&plan.sql, &values)).await {
+        Ok(found) => found.map_err(|error| match error.as_db_error() {
+            Some(database) if database.code().code().starts_with("22") => Failure::new(StatusCode::BAD_REQUEST, database.message().to_string()),
+            _ => {
+                eprintln!("electron: read: {error}");
+                Failure::new(StatusCode::INTERNAL_SERVER_ERROR, "something went wrong")
+            }
+        })?,
+        Err(_) => {
+            let _ = cancel.cancel_query(crate::postgres::tls()).await;
+            return Err(Failure::new(StatusCode::GATEWAY_TIMEOUT, format!("the read was stopped after {GROUP_TIMEOUT_SEC} seconds: narrow it with a filter")));
+        }
+    };
+    let shown = &found[..found.len().min(plan.limit)];
+    let mut answer = Vec::with_capacity(shown.iter().map(|row| row.get::<_, &str>(0).len() + 1).sum::<usize>() + 48);
+    answer.extend_from_slice(b"{\"rows\":[");
+    for (position, row) in shown.iter().enumerate() {
+        if position > 0 {
+            answer.push(b',');
+        }
+        answer.extend_from_slice(row.get::<_, &str>(0).as_bytes());
+    }
+    answer.extend_from_slice(if found.len() > plan.limit { b"],\"is_more\":true}" } else { b"],\"is_more\":false}" });
+    Ok(answer)
+}
+
 // The rows asked for, as the JSON the route answers: {"rows": [...], "after": "..." or null}.
 // `after` is what the caller sends back to get the next page; null on the last one.
 pub async fn rows(pool: &Pool, tables: &Tables, table: &Table, request: &Request) -> Result<Vec<u8>, Failure> {
@@ -497,6 +636,28 @@ mod tests {
         let many = format!("[{}]", (1..=11).map(|number| format!(r#"["id","!=",{number}]"#)).collect::<Vec<_>>().join(","));
         let sql = export(&many, Request::default()).unwrap();
         assert!(sql.contains(r#"t."id" <> (E'1'::text)::bigint AND t."id" <> (E'2'::text)::bigint"#) && sql.contains(r#"t."id" <> (E'10'::text)::bigint AND t."id" <> (E'11'::text)::bigint"#) && !sql.contains('$'), "{sql}");
+    }
+
+    // Rows counted by the values of columns: one statement, the largest group first.
+    #[test]
+    fn rows_are_counted_by_the_values_of_columns() {
+        let group = |request: GroupRequest| group_plan(&table(), &request);
+        let text = |value: &str| Some(value.to_string());
+        let plan = group(GroupRequest { group: text("role, name"), sum: text("id"), max: text("created_at"), filter: text(r#"[["role",">",1]]"#), owner: Some(("created_by_id".to_string(), 7)), limit: text("50"), ..GroupRequest::default() }).unwrap();
+        assert_eq!(plan.sql, r#"SELECT row_to_json(r)::text FROM (SELECT t."role", t."name", count(*) AS "count", sum(t."id") AS "id_sum", max(t."created_at") AS "created_at_max" FROM "item" t WHERE t."created_by_id" = ($1::text)::bigint AND t."role" > ($2::text)::smallint GROUP BY t."role", t."name" ORDER BY count(*) DESC, t."role", t."name" LIMIT ($3::text)::bigint) r"#);
+        assert_eq!((plan.values, plan.limit), (vec!["7".to_string(), "1".to_string(), "51".to_string()], 50));
+        let refused = |request: GroupRequest| group(request).unwrap_err();
+        assert_eq!(refused(GroupRequest::default()), "'group' is required: the columns to count the rows by");
+        assert_eq!(refused(GroupRequest { group: text("role,name,id,created_at"), ..GroupRequest::default() }), "group holds at most 3 columns");
+        assert_eq!(refused(GroupRequest { group: text("role,role"), ..GroupRequest::default() }), "group: 'role' is named twice");
+        assert_eq!(refused(GroupRequest { group: text("tags"), ..GroupRequest::default() }), "group: 'tags' is a list or JSON column");
+        assert_eq!(refused(GroupRequest { group: text("password"), ..GroupRequest::default() }), "column 'password' cannot be read");
+        assert_eq!(refused(GroupRequest { group: text("role"), sum: text("name"), ..GroupRequest::default() }), "'sum' cannot be taken of 'name', a text column");
+        assert_eq!(refused(GroupRequest { group: text("role"), min: text("data"), ..GroupRequest::default() }), "'min' cannot be taken of 'data', a jsonb column");
+        assert_eq!(refused(GroupRequest { group: text("role"), limit: text("0"), ..GroupRequest::default() }), "limit is a number from 1 to 1000");
+        assert_eq!(refused(GroupRequest { group: text("role"), owner: Some(("user_id".to_string(), 7)), ..GroupRequest::default() }), "table 'item' has no owner column 'user_id'");
+        assert_eq!(GroupRequest::read(vec![("order".to_string(), "x".to_string())]).err().unwrap(), "'order' is not accepted");
+        assert_eq!(GroupRequest::read(vec![("group".to_string(), "a".to_string()), ("group".to_string(), "b".to_string())]).err().unwrap(), "'group' is sent twice");
     }
 
     #[test]

@@ -108,7 +108,7 @@ Which columns a route does not read or write. `schema.json` says what the tables
 - One shape everywhere: the route (keyed like `api.json`), under it each table the route may touch, with `blocked_column`, and under a `/my` object route also `owner_column` (see below). On a `GET` a blocked column is never answered; on a `PUT` it is refused when sent (400 `'<column>' is not accepted`). A route's answer after a write is the row as that tier reads it (the owner: `GET /my/profile`'s list; an admin: `GET /admin/user-read`'s).
 - Closed unless written: a table not under a route is not reached by it (`/admin/user-read` reaches another table through `relation` only when that table is written under it). Block lists, so a column added to a table that is written is open at once on that route until it is blocked.
 - Only the routes that take an entry are in the file (`access::ROUTE`), and each of them must be; a route with fixed fields (`/login`, the password, access and deactivate routes) has none. The four object routes (`GET /<tier>/object-read/{table}`) take theirs in the same shape and ship with only the table `test` under each (whole, so the routes can be tried; a project replaces it with its own tables): tables are an allow list (a table is read only where it is written under the route), its columns a block list. `users` is never the table such a route reads (it has its own routes, on every tier; 400 `table 'users' has its own routes (user-read)`); written under one, it is only what a `relation` may bring, with `password` blocked, and never a deactivated user except for an admin. A table under a `/my` object route that finds the caller's own rows (`object-read`, `object-update`) names its `owner_column`.
-- `owner_column`: whose row it is. A list of bigint columns of that table, each holding a user's id (`["created_by_id", "received_by_id"]`); a row is the caller's when the column used holds them. The first is used unless the caller sends `owner=<one of the list>`; one column a call. It is per route, so the actions differ: a message is read by who sent or received it and changed only by who sent it. Mandatory, with at least one column, for every table but `users` under `GET /my/object-read/{table}`, `GET /my/object-export/{table}`, `PUT /my/object-update/{table}` and `DELETE /my/object-delete/{table}`; refused anywhere else. Ownership is nowhere in `constant.rs`: a project adds a column to its table and names it here.
+- `owner_column`: whose row it is. A list of bigint columns of that table, each holding a user's id (`["created_by_id", "received_by_id"]`); a row is the caller's when the column used holds them. The first is used unless the caller sends `owner=<one of the list>`; one column a call. It is per route, so the actions differ: a message is read by who sent or received it and changed only by who sent it. Mandatory, with at least one column, for every table but `users` under `GET /my/object-read/{table}`, `GET /my/object-group/{table}`, `GET /my/object-export/{table}`, `PUT /my/object-update/{table}` and `DELETE /my/object-delete/{table}`; refused anywhere else. Ownership is nowhere in `constant.rs`: a project adds a column to its table and names it here.
 - Not in the file, because no caller ever sends them (`constant.rs`): `SYSTEM_COLUMN` (`id`, `created_at`, `created_by_id`, `updated_at`, `updated_by_id`, on every table) and `USERS_SYSTEM_COLUMN` (`password_changed_at`, `last_active_at`). An update route never takes them. A read route answers them unless the file blocks them.
 - Checked at startup, every problem named (`'access.json': 'PUT /my/profile-update': table 'users' must block 'role' (it has its own route)`): an entry for a route that takes none, a route without its entry, a table or column not in `schema.json`, a column blocked twice, a missing, empty or misplaced `owner_column` or one that is not a bigint column of the table, a table under an update or delete route without a one-column primary key, under an update route with `is_update_disabled`, under a delete route with `is_delete_disabled` or with a blocked column (a delete takes none), a table other than `users` under a route that is only about `users`, and a column that has its own route left open: `password` on every read (`USERS_READ_BLOCKED_COLUMN`), and `password`, `role`, `permissions`, `deactivated_at`, `deactivated_by_id`, `deactivated_reason` on the two updates (`USERS_UPDATE_BLOCKED_COLUMN`). A schema without a `users` table has every entry empty (`{}`).
 
@@ -145,12 +145,15 @@ Every route is listed there once with what it takes (`.add(Method::GET, "/page/{
 | `GET /private/user-read` | The same for any logged-in user. Off as shipped. |
 | `GET /public/object-read/{table}` | The rows of a table `access.json` writes under it, for anyone. |
 | `GET /private/object-read/{table}` | The same for any logged-in user. |
+| `GET /public/object-group/{table}` | A table's rows counted by the values of columns, for anyone. |
+| `GET /private/object-group/{table}` | The same for any logged-in user. |
 | `POST /public/object-create/{table}` | One new row of a table `access.json` writes under it, by anyone; no creator. |
 | `GET /my/profile` | The user's own row. |
 | `PUT /my/profile-update` | The user's own `username`, `name`, `email`, `mobile`. |
 | `PUT /my/password-update` | The user's own password. |
 | `PUT /my/account-deactivate` | The user's own account, switched off, with a reason. |
 | `GET /my/object-read/{table}` | The caller's own rows of a table (`owner`: which column says so). |
+| `GET /my/object-group/{table}` | The caller's own rows counted by the values of columns. |
 | `GET /my/object-export/{table}` | The caller's own rows as a CSV file, every one found. |
 | `POST /my/object-create/{table}` | One new row, the caller's own. |
 | `PUT /my/object-update/{table}` | A row of the caller's own, changed (`owner`: which column says so). |
@@ -168,6 +171,7 @@ Every route is listed there once with what it takes (`.add(Method::GET, "/page/{
 | `PUT /admin/user-deactivate` | Another user's account, switched off, with a reason. |
 | `PUT /admin/user-activate` | A deactivated account, switched on again. |
 | `GET /admin/object-read/{table}` | Every row of a table `access.json` writes under it. |
+| `GET /admin/object-group/{table}` | Every row of a table counted by the values of columns. |
 | `GET /admin/object-export/{table}` | Every row of a table as a CSV file. |
 | `POST /admin/object-create/{table}` | One new row, made by the admin. |
 | `PUT /admin/object-update/{table}` | Any row, changed. |
@@ -210,6 +214,13 @@ Messages between two users, the one module written for a use, not for any table.
 - A message route that is on needs the table with the columns the routes use (`MESSAGE_COLUMN`), checked at startup like the log table; a project without messages switches the five routes off in `api.json`.
 - The table can also be written under the object routes in `access.json` like any other; that is a project's choice, and then bypasses what these routes check.
 
+## Group (`read::groups`)
+The rows of a table counted by the values of columns: `GET /<tier>/object-group/{table}` on public, private, my (the caller's own rows) and admin. One route for the two things a page asks of a table besides its rows: how many rows have each value (a dashboard), and which values a column holds (a filter's list: the values are the groups). There is no route that counts a whole table.
+- `group` is required: one to `GROUP_COLUMN_MAX` (3) columns, `status` or `status,type`. Each combination found is one row of the answer with its `count`, the largest first: `{"rows": [{"status": 1, "count": 4}], "is_more": false}`. `sum`, `avg`, `min`, `max` each take one column and add `<column>_<what>` to every row (`rating_sum`); `sum` and `avg` of a number column only. `filter` is a read's; `limit` is how many groups (100, at most 1000), and `is_more` says some were left out. A list or JSON column is not grouped by.
+- Each route has its own entry in `access.json`, in the shape of its tier's `object-read`: a blocked column is not grouped by, taken of or filtered on. `users` is never written under them.
+- It reads every matching row, as any count does, so it is bounded by time: past `GROUP_TIMEOUT_SEC` (5) it is stopped, on the server too (504). A route like this is what `cache` in `api.json` is for.
+- Measured on the development machine against a local database: about 200,000 rows grouped in 0.015 s.
+
 ## Export (`src/export.rs`, `read::export_sql`)
 A read sent as a file: `GET /my/object-export/{table}` (the caller's own rows) and `GET /admin/object-export/{table}` (every row); no public or private one. Each has its own entry in `access.json`, in the shape of its tier's `object-read` (the table, `blocked_column`, and `owner_column` under `/my`), so a table can be read and not exported, or exported with fewer columns. `users` is never written under them.
 - The query string is a read's without pages: `column`, `filter`, `order`, `limit`, and `owner` under `/my`. Every row found is sent: `limit` is `EXPORT_ROW_MAX` (1,000,000) unless less is asked. `after` and `relation` are refused.
@@ -239,7 +250,7 @@ Username and password only. The names are fixed: `/signup`, `/login` and `/token
 - `/my/profile` answers every column but the ones `access.json` blocks for it (`password`), and is the one place `last_active_at` is written (a page calls it when the user opens it), in the same trip as the read; on a read replica (`config_is_read_only`) it only reads. `/my/profile-update` takes every column of `users` that Electron does not fill itself and `access.json` does not block for it (as shipped: `username`, `name`, `email`, `mobile`), each of its column's kind; a column not among them is refused. A key left out is unchanged, `null` clears it. A column added to `users` in `schema.json` is the owner's to change until it is blocked there. `/my/password-update` takes the new password and answers a new pair (every refresh token made before stops working); the root user is refused (its password is `config_root_user_password`).
 
 ### Tiers
-A route's first path part says whose data it touches. `users` and messages are touched by routes written for a use, one by one. Other tables are read and written by the object routes, one per tier and action, where `access.json` opens them. Built: read, export, create, update, delete.
+A route's first path part says whose data it touches. `users` and messages are touched by routes written for a use, one by one. Other tables are read and written by the object routes, one per tier and action, where `access.json` opens them. Built: read, group, export, create, update, delete.
 | Tier | Token | Touches |
 |---|---|---|
 | index (`/login`, `/signup`, `/token-refresh`) | None; each takes a credential and answers tokens | |

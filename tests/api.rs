@@ -159,7 +159,7 @@ fn api_unlogged() -> String {
     api.to_string()
 }
 
-const ACCESS_EMPTY: &str = r#"{"GET /my/object-export/{table}": {}, "GET /admin/object-export/{table}": {}, "DELETE /my/object-delete/{table}": {}, "DELETE /admin/object-delete/{table}": {}, "PUT /my/object-update/{table}": {}, "PUT /admin/object-update/{table}": {}, "POST /public/object-create/{table}": {}, "POST /my/object-create/{table}": {}, "POST /admin/object-create/{table}": {}, "GET /public/object-read/{table}": {}, "GET /private/object-read/{table}": {}, "GET /my/object-read/{table}": {}, "GET /admin/object-read/{table}": {}, "GET /public/user-read": {}, "GET /private/user-read": {}, "GET /my/profile": {}, "PUT /my/profile-update": {}, "GET /admin/user-read": {}, "PUT /admin/user-update": {}}"#;
+const ACCESS_EMPTY: &str = r#"{"GET /public/object-group/{table}": {}, "GET /private/object-group/{table}": {}, "GET /my/object-group/{table}": {}, "GET /admin/object-group/{table}": {}, "GET /my/object-export/{table}": {}, "GET /admin/object-export/{table}": {}, "DELETE /my/object-delete/{table}": {}, "DELETE /admin/object-delete/{table}": {}, "PUT /my/object-update/{table}": {}, "PUT /admin/object-update/{table}": {}, "POST /public/object-create/{table}": {}, "POST /my/object-create/{table}": {}, "POST /admin/object-create/{table}": {}, "GET /public/object-read/{table}": {}, "GET /private/object-read/{table}": {}, "GET /my/object-read/{table}": {}, "GET /admin/object-read/{table}": {}, "GET /public/user-read": {}, "GET /private/user-read": {}, "GET /my/profile": {}, "PUT /my/profile-update": {}, "GET /admin/user-read": {}, "PUT /admin/user-update": {}}"#;
 
 // A deployment in its own empty folder: no .env there, so the settings come from the environment.
 struct Deployment {
@@ -1732,4 +1732,68 @@ fn users_message_each_other() {
 
     sql(&format!("DELETE FROM message WHERE created_by_id IN ({a_id}, {b_id}, {c_id}) OR received_by_id IN ({a_id}, {b_id}, {c_id})"));
     sql(&format!("BEGIN; ALTER TABLE users DISABLE TRIGGER electron_delete_disabled; DELETE FROM users WHERE id IN ({a_id}, {b_id}, {c_id}); ALTER TABLE users ENABLE TRIGGER electron_delete_disabled; COMMIT"));
+}
+
+// The group routes: the rows of a table counted by the values of columns, where access.json
+// writes the table under the route.
+#[test]
+fn rows_are_counted_by_the_values_of_their_columns() {
+    const PORT: u16 = 8073;
+    let deployment = Deployment::new("object_group");
+    deployment.schema(include_str!("../schema.json"));
+    let mut access: Value = serde_json::from_str(include_str!("../access.json")).unwrap();
+    access["GET /public/object-group/{table}"] = json!({"test": {"blocked_column": ["email", "rating"]}});
+    deployment.access(&access.to_string());
+    let mut api: Value = serde_json::from_str(&api_unlogged()).unwrap();
+    api["GET /public/object-group/{table}"]["rate_limit"] = Value::Null;
+    deployment.api(&api.to_string());
+    let _server = deployment.serve(PORT);
+    let mark = format!("electron_test_group_{}", std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos());
+    let signup = |name: &str| {
+        let (code, pair) = call(PORT, "POST", "/signup", None, json!({"username": format!("{mark}_{name}"), "password": "password-1", "role": 2}));
+        assert_eq!(code, 200, "{pair}");
+        let token = pair["message"]["access_token"].as_str().unwrap().to_string();
+        let id = call(PORT, "GET", "/my/profile", Some(&token), Value::Null).1["message"]["id"].as_i64().unwrap();
+        (token, id)
+    };
+    let ((first, first_id), (second, second_id)) = (signup("a"), signup("b"));
+    let admin = root_token(PORT);
+    // the first user: three rows of status 1 (types 1, 1, 2) and one of status 2; the second user: one of status 1
+    for (token, status, kind, rating) in [(&first, 1, 1, 2), (&first, 1, 1, 4), (&first, 1, 2, 6), (&first, 2, 1, 10), (&second, 1, 1, 8)] {
+        sql(&format!("INSERT INTO test (title, code, slug, status, type, rating, created_by_id) VALUES ('{mark}', gen_random_uuid()::text, gen_random_uuid()::text, {status}, {kind}, {rating}, {})", if std::ptr::eq(token, &first) { first_id } else { second_id }));
+    }
+    let marked = format!(r#"[["title","=","{mark}"]]"#);
+    let groups = |tier: &str, token: Option<&str>, more: &[(&str, &str)]| call(PORT, "GET", &with_query(&format!("/{tier}/object-group/test"), &[&[("filter", marked.as_str())], more].concat()), token, Value::Null).1["message"].clone();
+
+    // one column: each value with how many rows have it, the largest first; these are also the column's different values
+    assert_eq!(groups("private", Some(&second), &[("group", "status")]), json!({"rows": [{"status": 1, "count": 4}, {"status": 2, "count": 1}], "is_more": false}));
+    // several columns, and what is taken of a column for each group
+    assert_eq!(groups("private", Some(&second), &[("group", "status,type"), ("sum", "rating"), ("max", "rating")])["rows"], json!([{"status": 1, "type": 1, "count": 3, "rating_sum": 14, "rating_max": 8}, {"status": 1, "type": 2, "count": 1, "rating_sum": 6, "rating_max": 6}, {"status": 2, "type": 1, "count": 1, "rating_sum": 10, "rating_max": 10}]));
+    assert_eq!(groups("private", Some(&second), &[("group", "status"), ("avg", "rating"), ("min", "rating")])["rows"][0], json!({"status": 1, "count": 4, "rating_avg": 5.0, "rating_min": 2}));
+    // fewer groups than there are: the largest, and it is said that some were left out
+    assert_eq!(groups("private", Some(&second), &[("group", "status"), ("limit", "1")]), json!({"rows": [{"status": 1, "count": 4}], "is_more": true}));
+    // my: the caller's own rows only; admin: every row; public: no token, without its blocked columns
+    assert_eq!(groups("my", Some(&first), &[("group", "status")])["rows"], json!([{"status": 1, "count": 3}, {"status": 2, "count": 1}]));
+    assert_eq!(groups("my", Some(&second), &[("group", "status")])["rows"], json!([{"status": 1, "count": 1}]));
+    assert_eq!(groups("admin", Some(&admin), &[("group", "type")])["rows"], json!([{"type": 1, "count": 4}, {"type": 2, "count": 1}]));
+    assert_eq!(groups("public", None, &[("group", "status")])["rows"][0], json!({"status": 1, "count": 4}));
+
+    // what is refused, each named
+    let refuse = |tier: &str, token: Option<&str>, query: &[(&str, &str)]| refused(PORT, "GET", &with_query(&format!("/{tier}/object-group/test"), query), token, Value::Null);
+    assert_eq!(refuse("private", Some(&first), &[("filter", &marked)]), (400, "'group' is required: the columns to count the rows by".to_string()));
+    assert_eq!(refuse("private", Some(&first), &[("group", "status,type,code,slug")]), (400, "group holds at most 3 columns".to_string()));
+    assert_eq!(refuse("private", Some(&first), &[("group", "tags")]), (400, "group: 'tags' is a list or JSON column".to_string()));
+    assert_eq!(refuse("private", Some(&first), &[("group", "status"), ("sum", "title")]), (400, "'sum' cannot be taken of 'title', a text column".to_string()));
+    assert_eq!(refuse("private", Some(&first), &[("group", "status"), ("order", "status")]), (400, "'order' is not accepted".to_string()));
+    assert_eq!(refuse("public", None, &[("group", "email")]), (400, "column 'email' cannot be read".to_string()));
+    assert_eq!(refuse("public", None, &[("group", "status"), ("sum", "rating")]), (400, "column 'rating' cannot be read".to_string()));
+    assert_eq!(refuse("my", Some(&first), &[("group", "status"), ("owner", "updated_by_id")]), (400, "owner is one of created_by_id".to_string()));
+    assert_eq!(refuse("private", None, &[("group", "status")]), (401, "token missing".to_string()));
+    assert_eq!(refuse("admin", Some(&first), &[("group", "status")]), (403, "permission missing".to_string()));
+    for table in ["message", "users"] {
+        assert_eq!(refused(PORT, "GET", &format!("/private/object-group/{table}?group=id"), Some(&first), Value::Null), (400, format!("table '{table}' cannot be read")));
+    }
+
+    sql(&format!("DELETE FROM test WHERE title = '{mark}'"));
+    sql(&format!("BEGIN; ALTER TABLE users DISABLE TRIGGER electron_delete_disabled; DELETE FROM users WHERE id IN ({first_id}, {second_id}); ALTER TABLE users ENABLE TRIGGER electron_delete_disabled; COMMIT"));
 }
