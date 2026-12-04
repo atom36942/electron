@@ -95,3 +95,6 @@ The tests start the real server against the database of `.env`, so point that at
 ## More
 
 `AGENTS.md` is the full reference: every rule, every key, and what is not built yet.
+
+## Licence
+MIT, see [LICENSE](LICENSE).
