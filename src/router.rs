@@ -72,19 +72,19 @@ fn routes() -> Routes {
 
 // What the routes take; a route that takes nothing has `NONE`.
 const fn text(name: &'static str, is_required: bool) -> Field {
-    Field { name, kind: Kind::Text, is_required, default: None }
+    Field { name, kind: Kind::Text, is_required, default: None, hint: None }
 }
 const fn body(field: &'static [Field]) -> Input {
     Input { path: &[], body: Some(Body { field, is_open: false }), query: &[], is_bearer: false }
 }
 const USERNAME: Field = text("username", true);
-const ROLE: Field = Field { name: "role", kind: Kind::Int, is_required: true, default: None };
+const ROLE: Field = Field { name: "role", kind: Kind::Int, is_required: true, default: None, hint: None };
 const SIGNUP: Input = body(&[USERNAME, text("password", true), ROLE]);
 const LOGIN: Input = body(&[USERNAME, text("password", true), ROLE]);
 const TOKEN_REFRESH: Input = Input { path: &[], body: None, query: &[], is_bearer: true };
 const PAGE: Input = Input { path: &[text("name", true)], body: None, query: &[], is_bearer: false };
 const PGWEB: Input = Input { path: &[], body: Some(Body { field: &[text("action", true)], is_open: true }), query: &[], is_bearer: false };
-const USER_ID: Field = Field { name: "id", kind: Kind::Int, is_required: true, default: None };
+const USER_ID: Field = Field { name: "id", kind: Kind::Int, is_required: true, default: None, hint: None };
 // What the two update routes of `users` take: every column of `schema.json` that Electron does
 // not fill itself and `access.json` does not block for the route, each of its own kind (an admin
 // also names the user by `id`). Known only once the files are read, so set at startup.
@@ -100,7 +100,7 @@ fn users_update_fields(schema: &crate::schema::Schema, access: &crate::access::A
     let mut fields = first.to_vec();
     for (name, datatype) in crate::access::users_update_column(access, schema, route) {
         // kept for as long as the server runs, like the routes themselves
-        fields.push(Field { name: Box::leak(name.into_boxed_str()), kind: Kind::of(&datatype), is_required: false, default: None });
+        fields.push(Field { name: Box::leak(name.into_boxed_str()), kind: Kind::of(&datatype), is_required: false, default: None, hint: None });
     }
     fields
 }
@@ -115,48 +115,39 @@ fn admin_user_update_input() -> Input {
 const ADMIN_USER_PASSWORD_UPDATE: Input = body(&[USER_ID, text("password", true)]);
 // what a route that reads rows takes in its query string (`read.rs`)
 // The defaults are what `read.rs` does when a key is not sent (a test holds the two together).
-const READ: Input = Input {
-    path: &[],
-    query: &[
-        Field { name: "column", kind: Kind::Text, is_required: false, default: Some(crate::read::COLUMN_ALL) },
-        text("filter", false),
-        Field { name: "order", kind: Kind::Text, is_required: false, default: Some("id desc") },
-        Field { name: "limit", kind: Kind::Int, is_required: false, default: Some("100") },
-        text("after", false),
-        text("relation", false),
-    ],
-    body: None,
-    is_bearer: false,
-};
+const READ: Input = Input { path: &[], query: &[COLUMN, FILTER, Field { name: "order", kind: Kind::Text, is_required: false, default: Some("id desc"), hint: None }, LIMIT, AFTER, RELATION], body: None, is_bearer: false };
 // A table's rows: the table in the path, the rest as any read. No default order is shown: it is
 // the table's key, newest first, whatever the key is called.
-const OBJECT_READ: Input = Input {
-    path: &[text("table", true)],
-    query: &[Field { name: "column", kind: Kind::Text, is_required: false, default: Some(crate::read::COLUMN_ALL) }, text("filter", false), text("order", false), Field { name: "limit", kind: Kind::Int, is_required: false, default: Some("100") }, text("after", false), text("relation", false)],
-    body: None,
-    is_bearer: false,
-};
+const OBJECT_READ: Input = Input { path: &[text("table", true)], query: &[COLUMN, FILTER, ORDER, LIMIT, AFTER, RELATION], body: None, is_bearer: false };
 // The caller's own rows: `owner` names the column that says so, one of the table's
 // `owner_column` in access.json; not sent, the first of them.
-const MY_OBJECT_READ: Input = Input {
-    path: &[text("table", true)],
-    query: &[text(OWNER, false), Field { name: "column", kind: Kind::Text, is_required: false, default: Some(crate::read::COLUMN_ALL) }, text("filter", false), text("order", false), Field { name: "limit", kind: Kind::Int, is_required: false, default: Some("100") }, text("after", false), text("relation", false)],
-    body: None,
-    is_bearer: false,
-};
+const MY_OBJECT_READ: Input = Input { path: &[text("table", true)], query: &[OWNER_FIELD, COLUMN, FILTER, ORDER, LIMIT, AFTER, RELATION], body: None, is_bearer: false };
 const OWNER: &str = "owner";
+// The query fields of a read, each with its default or, where no one value says it, a hint.
+const fn hinted(name: &'static str, hint: &'static str) -> Field {
+    Field { name, kind: Kind::Text, is_required: false, default: None, hint: Some(hint) }
+}
+const COLUMN: Field = Field { name: "column", kind: Kind::Text, is_required: false, default: Some(crate::read::COLUMN_ALL), hint: Some("* is every column; or id,title") };
+const FILTER: Field = hinted("filter", r#"[["status","=",1]]; not sent: every row"#);
+const ORDER: Field = hinted("order", "not sent: the table's key, newest first; or title asc");
+const LIMIT: Field = Field { name: "limit", kind: Kind::Int, is_required: false, default: Some("100"), hint: Some("1 to 1000") };
+const EXPORT_LIMIT: Field = Field { name: "limit", kind: Kind::Int, is_required: false, default: Some("1000000"), hint: Some("1 to 1000000: the most rows a file holds") };
+const AFTER: Field = hinted("after", "the after of the page before; not sent: the first page");
+const RELATION: Field = hinted("relation", r#"[{"table":"users","from":"created_by_id","to":"id","take":"row"}]"#);
+const OWNER_FIELD: Field = hinted(OWNER, "not sent: the first of the table's owner_column");
+
 // The other user of a conversation, in a body and in a query string.
-const OTHER_USER: Field = Field { name: "user_id", kind: Kind::Int, is_required: true, default: None };
-const PAGE_LIMIT: Field = Field { name: "limit", kind: Kind::Int, is_required: false, default: Some("100") };
-const PAGE_AFTER: Field = Field { name: "after", kind: Kind::Int, is_required: false, default: None };
+const OTHER_USER: Field = Field { name: "user_id", kind: Kind::Int, is_required: true, default: None, hint: None };
+const PAGE_LIMIT: Field = Field { name: "limit", kind: Kind::Int, is_required: false, default: Some("100"), hint: None };
+const PAGE_AFTER: Field = Field { name: "after", kind: Kind::Int, is_required: false, default: None, hint: None };
 const MESSAGE_SEND: Input = body(&[OTHER_USER, text("description", true)]);
 const MESSAGE_INBOX: Input = Input { path: &[], query: &[PAGE_LIMIT, PAGE_AFTER], body: None, is_bearer: false };
 const MESSAGE_THREAD: Input = Input { path: &[], query: &[OTHER_USER, PAGE_LIMIT, PAGE_AFTER], body: None, is_bearer: false };
 const MESSAGE_MARK_READ: Input = body(&[OTHER_USER]);
 const MESSAGE_THREAD_DELETE: Input = Input { path: &[], query: &[OTHER_USER], body: None, is_bearer: false };
 // A table's rows as a CSV file: a read without pages or relations; `limit` is every row unless sent.
-const OBJECT_EXPORT: Input = Input { path: &[text("table", true)], query: &[Field { name: "column", kind: Kind::Text, is_required: false, default: Some(crate::read::COLUMN_ALL) }, text("filter", false), text("order", false), Field { name: "limit", kind: Kind::Int, is_required: false, default: None }], body: None, is_bearer: false };
-const MY_OBJECT_EXPORT: Input = Input { path: &[text("table", true)], query: &[text(OWNER, false), Field { name: "column", kind: Kind::Text, is_required: false, default: Some(crate::read::COLUMN_ALL) }, text("filter", false), text("order", false), Field { name: "limit", kind: Kind::Int, is_required: false, default: None }], body: None, is_bearer: false };
+const OBJECT_EXPORT: Input = Input { path: &[text("table", true)], query: &[COLUMN, FILTER, ORDER, EXPORT_LIMIT], body: None, is_bearer: false };
+const MY_OBJECT_EXPORT: Input = Input { path: &[text("table", true)], query: &[OWNER_FIELD, COLUMN, FILTER, ORDER, EXPORT_LIMIT], body: None, is_bearer: false };
 // One new row of a table: the table in the path, its columns in the body. Which columns depends
 // on the table, so the body is checked against the table's own fields (`object::Creatable`).
 const OBJECT_CREATE: Input = Input { path: &[text("table", true)], query: &[], body: Some(Body { field: &[], is_open: true }), is_bearer: false };
@@ -165,13 +156,13 @@ const OBJECT_CREATE: Input = Input { path: &[text("table", true)], query: &[], b
 const OBJECT_UPDATE: Input = Input { path: &[text("table", true)], query: &[], body: Some(Body { field: &[], is_open: true }), is_bearer: false };
 // Rows removed: their keys in the query string, comma separated (a DELETE has no body a proxy
 // must keep). On /my, `owner` as for a read.
-const OBJECT_DELETE: Input = Input { path: &[text("table", true)], query: &[text(ID, true)], body: None, is_bearer: false };
-const MY_OBJECT_DELETE: Input = Input { path: &[text("table", true)], query: &[text(ID, true), text(OWNER, false)], body: None, is_bearer: false };
+const OBJECT_DELETE: Input = Input { path: &[text("table", true)], query: &[Field { name: ID, kind: Kind::Text, is_required: true, default: None, hint: Some("5 or 5,6,7: at most 100") }], body: None, is_bearer: false };
+const MY_OBJECT_DELETE: Input = Input { path: &[text("table", true)], query: &[Field { name: ID, kind: Kind::Text, is_required: true, default: None, hint: Some("5 or 5,6,7: at most 100") }, OWNER_FIELD], body: None, is_bearer: false };
 const ID: &str = "id";
-const MY_OBJECT_UPDATE: Input = Input { path: &[text("table", true)], query: &[text(OWNER, false)], body: Some(Body { field: &[], is_open: true }), is_bearer: false };
+const MY_OBJECT_UPDATE: Input = Input { path: &[text("table", true)], query: &[OWNER_FIELD], body: Some(Body { field: &[], is_open: true }), is_bearer: false };
 const ADMIN_USER_CREATE: Input = body(&[USERNAME, text("password", true), ROLE]);
 // what a user may do: either or both, each as it should be from now on
-const ADMIN_USER_ACCESS_UPDATE: Input = body(&[USER_ID, Field { name: "role", kind: Kind::Int, is_required: false, default: None }, Field { name: "permissions", kind: Kind::List, is_required: false, default: None }]);
+const ADMIN_USER_ACCESS_UPDATE: Input = body(&[USER_ID, Field { name: "role", kind: Kind::Int, is_required: false, default: None, hint: None }, Field { name: "permissions", kind: Kind::List, is_required: false, default: None, hint: None }]);
 const MY_ACCOUNT_DEACTIVATE: Input = body(&[text("reason", true)]);
 const ADMIN_USER_DEACTIVATE: Input = body(&[USER_ID, text("reason", true)]);
 const ADMIN_USER_ACTIVATE: Input = body(&[USER_ID]);
@@ -563,6 +554,8 @@ mod tests {
         let default = |name: &str| READ.query.iter().find(|field| field.name == name).and_then(|field| field.default);
         assert_eq!(default("limit"), Some(crate::constant::READ_LIMIT_DEFAULT.to_string().as_str()));
         assert_eq!((default("column"), default("order")), (Some("*"), Some("id desc")));
+        let export = |name: &str| OBJECT_EXPORT.query.iter().find(|field| field.name == name).and_then(|field| field.default);
+        assert_eq!(export("limit"), Some(crate::constant::EXPORT_ROW_MAX.to_string().as_str()));
     }
 
     // What a route's path names between { } is what the route says it takes there.

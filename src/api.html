@@ -1241,7 +1241,7 @@ const createCommandFromOperation = (path, method, op) => {
   const command = { p: path, m: method.toUpperCase(), h: [], q: [], f: [], u: [], j: [], ...routeAccess(op) };
   (op.parameters || []).forEach(param => {
     const schema = resolveSchema(param.schema) || {};
-    const item = { k: param.name, v: schema.default != null ? String(schema.default) : "", e: getSchemaEnum(schema) || param.enum || null, req: !!param.required };
+    const item = { k: param.name, v: schema.default != null ? String(schema.default) : "", e: getSchemaEnum(schema) || param.enum || null, req: !!param.required, ph: param.description || "" };    // ph: what to write, shown grey in the empty box
     ({ header: command.h, query: command.q, path: command.u })[param.in]?.push(item);
   });
   const bodyContent = op.requestBody?.content;
@@ -1680,7 +1680,7 @@ const valHtml = (ct, v, t, e) => {
   return wrapper;
 };
 // a runner row, from a command row {k key, v value, t type, e enum, req}; fixed: the key comes from the spec; filled: the token the page put in an Authorization row
-const mkRow = (ct, { k = "", v = "", t = "string", e = null, req = false, fixed = false, filled = null } = {}) => {
+const mkRow = (ct, { k = "", v = "", t = "string", e = null, req = false, fixed = false, filled = null, ph = "" } = {}) => {
   const row = d.createElement("div");
   row.className = "input-row";
   const key = req
@@ -1690,6 +1690,7 @@ const mkRow = (ct, { k = "", v = "", t = "string", e = null, req = false, fixed 
   const value = row.querySelector(".row-val");
   value.setAttribute("aria-label", k || "Value");
   if (filled != null) value.dataset.filled = filled;
+  if (ph) { value.placeholder = ph; value.title = ph }
   if (!req) row.querySelector(".remove-btn").onclick = () => row.remove();
   bindClear(row);
   ct.appendChild(row);

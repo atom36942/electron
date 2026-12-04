@@ -56,7 +56,7 @@ pub fn document(routes: &[Route], api: &Api) -> Vec<u8> {
             "x-rate-limit": entry.rate_limit.map(|rate_limit| json!({"limit": rate_limit.limit, "window_sec": rate_limit.window_sec})),
             // a route that reads a token: the page gives it an Authorization row
             "security": if entry.is_token || route.input.is_bearer { json!([{"bearer": []}]) } else { json!([]) },
-            "parameters": route.input.path.iter().map(|field| (field, "path")).chain(route.input.query.iter().map(|field| (field, "query"))).map(|(field, place)| json!({"name": field.name, "in": place, "required": field.is_required, "schema": schema(field)})).collect::<Vec<_>>(),
+            "parameters": route.input.path.iter().map(|field| (field, "path")).chain(route.input.query.iter().map(|field| (field, "query"))).map(|(field, place)| json!({"name": field.name, "in": place, "required": field.is_required, "description": field.hint, "schema": schema(field)})).collect::<Vec<_>>(),
             "responses": {"200": {"description": "ok"}},
         });
         if let Some(body) = &route.input.body {
@@ -78,9 +78,9 @@ mod tests {
     #[test]
     fn a_route_is_listed_with_its_entry_and_its_inputs() {
         const TAKES: Input = Input {
-            path: &[Field { name: "name", kind: Kind::Text, is_required: true, default: None }],
+            path: &[Field { name: "name", kind: Kind::Text, is_required: true, default: None, hint: None }],
             query: &[],
-            body: Some(Body { field: &[Field { name: "action", kind: Kind::Text, is_required: true, default: None }, Field { name: "note", kind: Kind::Text, is_required: false, default: None }], is_open: true }),
+            body: Some(Body { field: &[Field { name: "action", kind: Kind::Text, is_required: true, default: None, hint: None }, Field { name: "note", kind: Kind::Text, is_required: false, default: None, hint: None }], is_open: true }),
             is_bearer: false,
         };
         let routes = [Route { key: "GET /a".to_string(), input: NONE }, Route { key: "POST /a/{name}".to_string(), input: TAKES }];
@@ -96,9 +96,9 @@ mod tests {
         assert_eq!(operation["security"], json!([{"bearer": []}]));
         assert_eq!(document["paths"]["/a"]["get"]["security"], json!([]));
         assert_eq!(operation["x-rate-limit"], json!({"limit": 5, "window_sec": 60}));
-        assert_eq!(operation["parameters"], json!([{"name": "name", "in": "path", "required": true, "schema": {"type": "string"}}]));
-        assert_eq!(schema(&Field { name: "limit", kind: Kind::Int, is_required: false, default: Some("100") }), json!({"type": "integer", "default": 100}));
-        assert_eq!(schema(&Field { name: "order", kind: Kind::Text, is_required: false, default: Some("id desc") }), json!({"type": "string", "default": "id desc"}));
+        assert_eq!(operation["parameters"], json!([{"name": "name", "in": "path", "required": true, "description": null, "schema": {"type": "string"}}]));
+        assert_eq!(schema(&Field { name: "limit", kind: Kind::Int, is_required: false, default: Some("100"), hint: None }), json!({"type": "integer", "default": 100}));
+        assert_eq!(schema(&Field { name: "order", kind: Kind::Text, is_required: false, default: Some("id desc"), hint: None }), json!({"type": "string", "default": "id desc"}));
         let schema = &operation["requestBody"]["content"]["application/json"]["schema"];
         assert_eq!(schema["required"], json!(["action"]));
         assert_eq!(schema["properties"]["note"]["type"], "string");
