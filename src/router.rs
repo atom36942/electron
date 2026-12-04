@@ -63,7 +63,7 @@ fn routes() -> Routes {
         .add(Method::DELETE, "/my/message-thread-delete", my_message_thread_delete, MESSAGE_THREAD_DELETE)
         // admin: another user's row, named by `id` in the body; who may call is in api.json
         .add(Method::GET, "/admin/monitor", admin_monitor, MONITOR)
-        // SQL the caller writes, run read-only: off in api.json until a project needs it
+        // SQL the caller writes, run read-only: the root role's alone
         .add(Method::POST, "/admin/query-read", admin_query_read, QUERY)
         .add(Method::POST, "/admin/query-export", admin_query_export, QUERY)
         .add(Method::GET, "/admin/user-read", admin_user_read, READ)

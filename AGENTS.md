@@ -203,8 +203,8 @@ Every route is listed there once with what it takes (`.add(Method::GET, "/page/{
 | `PUT /my/message-mark-read` | A conversation, marked read. |
 | `DELETE /my/message-thread-delete` | A conversation, deleted for the caller alone. |
 | `GET /admin/monitor` | One view of the monitor (`view`: users, log_api, database, memory, app); the root role. |
-| `POST /admin/query-read` | One SQL statement of the caller's, run read-only: its rows. The root role; off as shipped. |
-| `POST /admin/query-export` | The same as a CSV file. The root role; off as shipped. |
+| `POST /admin/query-read` | One SQL statement of the caller's, run read-only: its rows. The root role. |
+| `POST /admin/query-export` | The same as a CSV file. The root role. |
 | `GET /admin/user-read` | The users, a page at a time (see Read). |
 | `POST /admin/user-create` | A new user: `username`, `password`, `role`. |
 | `PUT /admin/user-update` | Another user's columns, every one not blocked. |
@@ -275,7 +275,7 @@ A read sent as a file: `GET /my/object-export/{table}` (the caller's own rows), 
 - Measured on the development machine against a local database: 193,853 rows (13 MB) in 0.06 s, the first byte after 1 ms.
 
 ## Query (`src/query.rs`)
-SQL the caller writes, run so that it can only read: `POST /admin/query-read` answers its rows (`{"rows": [...]}`, at most `READ_LIMIT_MAX`), `POST /admin/query-export` sends them as a CSV file (`query.csv`, at most `EXPORT_ROW_MAX`, sent by `export.rs`). The body is `{"query": "SELECT ..."}`. `access.json` does not apply: the statement reaches every table and column the database user does, the password hashes too. So both ship switched off (`is_active: false`) with `role: [1]`; a project that switches one on decides who holds its permission.
+SQL the caller writes, run so that it can only read: `POST /admin/query-read` answers its rows (`{"rows": [...]}`, at most `READ_LIMIT_MAX`), `POST /admin/query-export` sends them as a CSV file (`query.csv`, at most `EXPORT_ROW_MAX`, sent by `export.rs`). The body is `{"query": "SELECT ..."}`. `access.json` does not apply: the statement reaches every table and column the database user does, the password hashes too. So both ship with `role: [1]` and their own permission: as shipped only the root user reaches them, and a project decides who else holds the permission, or switches them off (`is_active`).
 - One statement that answers rows: Postgres is asked, by preparing the statement alone before anything runs (it prepares only one whole statement, so its brackets, quotes and comments all close and it cannot end the statement it is put inside). Nothing is decided by reading the text. A `;` at its end is taken; `$1` is refused.
 - It runs as `SELECT * FROM (<query>) LIMIT n` inside a read-only transaction, where Postgres refuses every write whatever the statement calls (`nextval`, a function that writes, `DELETE ... RETURNING`). The transaction is always rolled back, so nothing the statement set (`set_config`) stays on the connection.
 - What Postgres refuses is answered in its own words (400): the statement is the caller's to correct. A read is stopped past `QUERY_TIMEOUT_SEC` (30, 504), a file past `EXPORT_TIMEOUT_SEC`.

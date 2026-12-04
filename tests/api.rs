@@ -2080,14 +2080,10 @@ fn the_log_is_read_by_its_user_and_by_the_monitor() {
 #[test]
 fn an_admin_runs_sql_that_only_reads() {
     const PORT: u16 = 8077;
-    // the query routes reach every table, the password hashes too: they ship switched off. The
-    // two exports reach only the table `test`, and ship on
-    let mut api: Value = serde_json::from_str(&api_unlogged()).unwrap();
-    for key in ["POST /admin/query-read", "POST /admin/query-export"] {
-        assert_eq!(api[key]["is_active"], json!(false), "{key} ships switched off");
-        api[key]["is_active"] = json!(true);
-    }
-    for key in ["GET /public/object-export/{table}", "GET /private/object-export/{table}"] {
+    // all four ship switched on: the query routes are the root role's alone, and the two
+    // exports reach only the table `test`
+    let api: Value = serde_json::from_str(&api_unlogged()).unwrap();
+    for key in ["POST /admin/query-read", "POST /admin/query-export", "GET /public/object-export/{table}", "GET /private/object-export/{table}"] {
         assert_eq!(api[key]["is_active"], json!(true), "{key} ships switched on");
     }
     let deployment = Deployment::new("query");
