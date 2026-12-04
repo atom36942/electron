@@ -110,6 +110,12 @@ pub const READ_RELATION_ROWS_MAX: usize = 100;
 // messages: the table the message routes use, and the columns they need in it
 pub const MESSAGE_TABLE: &str = "message";
 pub const MESSAGE_COLUMN: [(&str, &str); 9] = [("id", "bigint"), ("created_at", "timestamptz"), ("created_by_id", "bigint"), ("updated_by_id", "bigint"), ("received_by_id", "bigint"), ("description", "text"), ("read_at", "timestamptz"), ("is_creator_deleted", "boolean"), ("is_receiver_deleted", "boolean")];
+// import: a CSV file whose rows are created, changed or removed in one call. The most rows and
+// the largest body one call may hold (the body limit of every other route stays as it is), and
+// the name of the table the file is loaded into before its rows are written, gone with the call.
+pub const IMPORT_ROW_MAX: i64 = 100_000;
+pub const IMPORT_BODY_BYTES_MAX: usize = 50 * 1024 * 1024;
+pub const IMPORT_TABLE: &str = "electron_import";
 // group: rows counted by the values of some columns. How many columns one call groups by, and
 // how long it may run before it is stopped (every matching row is read, so it is bounded by time).
 pub const GROUP_COLUMN_MAX: usize = 3;

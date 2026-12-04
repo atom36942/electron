@@ -14,7 +14,7 @@ use axum::response::{IntoResponse, Response};
 use futures_util::FutureExt;
 use serde::{Deserialize, Serialize};
 
-use crate::constant::{API_METHOD, CACHE_HEADER, CACHE_HEADER_HIT, CORS_ALLOW_HEADER, CORS_EXPOSE_HEADER, CORS_MAX_AGE_SEC, CORS_ORIGIN_ANY, CORS_ORIGIN_NONE, PROXY_ADDRESS_HEADER, RATE_LIMIT_CLEANUP_SEC, REQUEST_BODY_BYTES_MAX};
+use crate::constant::{IMPORT_BODY_BYTES_MAX, API_METHOD, CACHE_HEADER, CACHE_HEADER_HIT, CORS_ALLOW_HEADER, CORS_EXPOSE_HEADER, CORS_MAX_AGE_SEC, CORS_ORIGIN_ANY, CORS_ORIGIN_NONE, PROXY_ADDRESS_HEADER, RATE_LIMIT_CLEANUP_SEC, REQUEST_BODY_BYTES_MAX};
 use crate::load::written;
 use crate::log;
 use crate::response::{method_not_allowed, route_not_found, Failure, FailureMessage};
@@ -160,12 +160,14 @@ pub async fn check(State(app): State<App>, ConnectInfo(address): ConnectInfo<Soc
     let method = if request.method() == Method::HEAD { Method::GET } else { request.method().clone() };
     let Some(entry) = app.api.get(&format!("{method} {}", path.as_str())) else { return method_not_allowed().into_response() };
     let address = caller(app.config.config_is_behind_proxy, address.ip(), request.headers());
+    // the largest body the route takes: a file's for an import, the usual one for any other
+    let body_bytes_max = if path.as_str().contains("/object-import-") { IMPORT_BODY_BYTES_MAX } else { REQUEST_BODY_BYTES_MAX };
 
     // 2 to 5. the checks, the cache and the route
     let mut user_id = None;
     let response = answer(&app, entry, address, request, next, &mut user_id).await;
     // a body over the limit is refused before the route reads it: answered in Electron's shape
-    let response = if response.status() == StatusCode::PAYLOAD_TOO_LARGE { Failure::new(StatusCode::PAYLOAD_TOO_LARGE, format!("the body is larger than {REQUEST_BODY_BYTES_MAX} bytes")).into_response() } else { response };
+    let response = if response.status() == StatusCode::PAYLOAD_TOO_LARGE { Failure::new(StatusCode::PAYLOAD_TOO_LARGE, format!("the body is larger than {body_bytes_max} bytes")).into_response() } else { response };
 
     // 6. the log: never on a read replica, where nothing can be written
     if entry.is_log && !app.config.config_is_read_only {

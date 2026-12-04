@@ -67,6 +67,10 @@ fn routes() -> Routes {
         .add(Method::PUT, "/admin/user-deactivate", admin_user_deactivate, ADMIN_USER_DEACTIVATE)
         .add(Method::PUT, "/admin/user-activate", admin_user_activate, ADMIN_USER_ACTIVATE)
         .add(Method::GET, "/admin/object-read/{table}", admin_object_read, OBJECT_READ)
+        // a CSV file's rows, created, changed or removed in one call: the body may be large
+        .add_import(Method::POST, "/admin/object-import-create/{table}", admin_object_import_create)
+        .add_import(Method::PUT, "/admin/object-import-update/{table}", admin_object_import_update)
+        .add_import(Method::POST, "/admin/object-import-delete/{table}", admin_object_import_delete)
         .add(Method::GET, "/admin/object-group/{table}", admin_object_group, OBJECT_GROUP)
         .add(Method::GET, "/admin/object-export/{table}", admin_object_export, OBJECT_EXPORT)
         .add(Method::POST, "/admin/object-create/{table}", admin_object_create, OBJECT_CREATE)
@@ -152,6 +156,9 @@ const MESSAGE_THREAD_DELETE: Input = Input { path: &[], query: &[OTHER_USER], bo
 const GROUP: Field = text("group", true);
 const OBJECT_GROUP: Input = Input { path: &[text("table", true)], query: &[GROUP, text("sum", false), text("avg", false), text("min", false), text("max", false), FILTER, LIMIT], body: None, is_bearer: false };
 const MY_OBJECT_GROUP: Input = Input { path: &[text("table", true)], query: &[OWNER_FIELD, GROUP, text("sum", false), text("avg", false), text("min", false), text("max", false), FILTER, LIMIT], body: None, is_bearer: false };
+// A CSV file as the body (`Content-Type: text/csv`), its first line the columns: not a JSON body,
+// so the API list names no field of it.
+const OBJECT_IMPORT: Input = Input { path: &[text("table", true)], query: &[], body: None, is_bearer: false };
 // A table's rows as a CSV file: a read without pages or relations; `limit` is every row unless sent.
 const OBJECT_EXPORT: Input = Input { path: &[text("table", true)], query: &[COLUMN, FILTER, ORDER, EXPORT_LIMIT], body: None, is_bearer: false };
 const MY_OBJECT_EXPORT: Input = Input { path: &[text("table", true)], query: &[OWNER_FIELD, COLUMN, FILTER, ORDER, EXPORT_LIMIT], body: None, is_bearer: false };
@@ -213,6 +220,14 @@ impl Routes {
         self.list.push(Route { key: format!("{method} {path}"), input });
         let filter = MethodFilter::try_from(method).expect("a standard HTTP method");
         self.router = self.router.route(path, on(filter, handler));
+        self
+    }
+
+    // A route whose body is a file: it may be as large as an import may be, not as any other body.
+    fn add_import<H: Handler<T, App>, T: 'static>(mut self, method: Method, path: &'static str, handler: H) -> Routes {
+        self.list.push(Route { key: format!("{method} {path}"), input: OBJECT_IMPORT });
+        let filter = MethodFilter::try_from(method).expect("a standard HTTP method");
+        self.router = self.router.route(path, on(filter, handler).layer(axum::extract::DefaultBodyLimit::max(crate::constant::IMPORT_BODY_BYTES_MAX)));
         self
     }
 }
@@ -456,6 +471,20 @@ async fn my_message_mark_read(State(app): State<App>, Extension(user): Extension
 async fn my_message_thread_delete(State(app): State<App>, Extension(user): Extension<User>, Query(query): Query<Vec<(String, String)>>) -> Answer {
     let other = crate::message::Query::read(query, &["user_id"])?.user(user.id)?;
     Ok(ok(crate::message::thread_delete(&app, user.id, other).await?))
+}
+
+// A CSV file's rows written to a table in one call, all or none; answers how many.
+
+async fn admin_object_import_create(State(app): State<App>, Extension(user): Extension<User>, Path(table): Path<String>, body: axum::body::Bytes) -> Answer {
+    Ok(ok(serde_json::json!({"created": crate::object::import(&app, crate::access::ADMIN_OBJECT_IMPORT_CREATE, &table, crate::object::Import::Create, body, user.id).await?})))
+}
+
+async fn admin_object_import_update(State(app): State<App>, Extension(user): Extension<User>, Path(table): Path<String>, body: axum::body::Bytes) -> Answer {
+    Ok(ok(serde_json::json!({"updated": crate::object::import(&app, crate::access::ADMIN_OBJECT_IMPORT_UPDATE, &table, crate::object::Import::Update, body, user.id).await?})))
+}
+
+async fn admin_object_import_delete(State(app): State<App>, Extension(user): Extension<User>, Path(table): Path<String>, body: axum::body::Bytes) -> Answer {
+    Ok(ok(serde_json::json!({"deleted": crate::object::import(&app, crate::access::ADMIN_OBJECT_IMPORT_DELETE, &table, crate::object::Import::Delete, body, user.id).await?})))
 }
 
 // my

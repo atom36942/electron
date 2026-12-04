@@ -159,7 +159,7 @@ fn api_unlogged() -> String {
     api.to_string()
 }
 
-const ACCESS_EMPTY: &str = r#"{"GET /public/object-group/{table}": {}, "GET /private/object-group/{table}": {}, "GET /my/object-group/{table}": {}, "GET /admin/object-group/{table}": {}, "GET /my/object-export/{table}": {}, "GET /admin/object-export/{table}": {}, "DELETE /my/object-delete/{table}": {}, "DELETE /admin/object-delete/{table}": {}, "PUT /my/object-update/{table}": {}, "PUT /admin/object-update/{table}": {}, "POST /public/object-create/{table}": {}, "POST /my/object-create/{table}": {}, "POST /admin/object-create/{table}": {}, "GET /public/object-read/{table}": {}, "GET /private/object-read/{table}": {}, "GET /my/object-read/{table}": {}, "GET /admin/object-read/{table}": {}, "GET /public/user-read": {}, "GET /private/user-read": {}, "GET /my/profile": {}, "PUT /my/profile-update": {}, "GET /admin/user-read": {}, "PUT /admin/user-update": {}}"#;
+const ACCESS_EMPTY: &str = r#"{"POST /admin/object-import-create/{table}": {}, "PUT /admin/object-import-update/{table}": {}, "POST /admin/object-import-delete/{table}": {}, "GET /public/object-group/{table}": {}, "GET /private/object-group/{table}": {}, "GET /my/object-group/{table}": {}, "GET /admin/object-group/{table}": {}, "GET /my/object-export/{table}": {}, "GET /admin/object-export/{table}": {}, "DELETE /my/object-delete/{table}": {}, "DELETE /admin/object-delete/{table}": {}, "PUT /my/object-update/{table}": {}, "PUT /admin/object-update/{table}": {}, "POST /public/object-create/{table}": {}, "POST /my/object-create/{table}": {}, "POST /admin/object-create/{table}": {}, "GET /public/object-read/{table}": {}, "GET /private/object-read/{table}": {}, "GET /my/object-read/{table}": {}, "GET /admin/object-read/{table}": {}, "GET /public/user-read": {}, "GET /private/user-read": {}, "GET /my/profile": {}, "PUT /my/profile-update": {}, "GET /admin/user-read": {}, "PUT /admin/user-update": {}}"#;
 
 // A deployment in its own empty folder: no .env there, so the settings come from the environment.
 struct Deployment {
@@ -1796,4 +1796,81 @@ fn rows_are_counted_by_the_values_of_their_columns() {
 
     sql(&format!("DELETE FROM test WHERE title = '{mark}'"));
     sql(&format!("BEGIN; ALTER TABLE users DISABLE TRIGGER electron_delete_disabled; DELETE FROM users WHERE id IN ({first_id}, {second_id}); ALTER TABLE users ENABLE TRIGGER electron_delete_disabled; COMMIT"));
+}
+
+// The import routes: a CSV file's rows created, changed or removed in one call, all or none.
+#[test]
+fn a_csv_file_is_imported_all_or_none() {
+    const PORT: u16 = 8074;
+    let deployment = Deployment::new("object_import");
+    deployment.schema(include_str!("../schema.json"));
+    let mut access: Value = serde_json::from_str(include_str!("../access.json")).unwrap();
+    access["POST /admin/object-import-create/{table}"] = json!({"test": {"blocked_column": ["status"]}});
+    deployment.access(&access.to_string());
+    let mut api: Value = serde_json::from_str(&api_unlogged()).unwrap();
+    for route in ["POST /admin/object-import-create/{table}", "PUT /admin/object-import-update/{table}", "POST /admin/object-import-delete/{table}"] {
+        api[route]["rate_limit"] = Value::Null;
+    }
+    deployment.api(&api.to_string());
+    let _server = deployment.serve(PORT);
+    let mark = format!("electron_test_import_{}", std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos());
+    let admin = root_token(PORT);
+    let (code, pair) = call(PORT, "POST", "/signup", None, json!({"username": mark, "password": "password-1", "role": 2}));
+    assert_eq!(code, 200, "{pair}");
+    let user = pair["message"]["access_token"].as_str().unwrap().to_string();
+    let user_id = call(PORT, "GET", "/my/profile", Some(&user), Value::Null).1["message"]["id"].as_i64().unwrap();
+    let file = |method: &str, action: &str, token: &str, csv: &str| {
+        let (code, text) = send(PORT, method, &format!("/admin/object-import-{action}/test"), &[("Authorization", &format!("Bearer {token}")), ("Content-Type", "text/csv")], csv);
+        (code, serde_json::from_str::<Value>(&text).unwrap_or_else(|_| panic!("not JSON: {text}"))["message"].clone())
+    };
+    let count = || sql(&format!("SELECT count(*) FROM test WHERE code = '{mark}'"))[0].clone();
+
+    // create: each line a row; a value with a comma or a quote as CSV writes it; an empty cell is null; the admin is the creator; a column not in the file takes its default
+    let csv = format!("title,code,type,rating,email\nplain,{mark},1,2.5,a@example.com\n\"with, a comma and a \"\"quote\"\"\",{mark},2,,\nthird,{mark},3,9,\n");
+    assert_eq!(file("POST", "create", &admin, &csv), (200, json!({"created": 3})));
+    assert_eq!(sql(&format!("SELECT title || '|' || type || '|' || coalesce(rating::text, 'null') || '|' || coalesce(email, 'null') || '|' || status || '|' || created_by_id FROM test WHERE code = '{mark}' ORDER BY type")), ["plain|1|2.5|a@example.com|1|1", "with, a comma and a \"quote\"|2|null|null|1|1", "third|3|9|null|1|1"]);
+    // all or none: a line Postgres refuses is named, a rule of the table is named, and nothing of the file is written
+    assert_eq!(file("POST", "create", &admin, &format!("title,code,type,rating\nfine,{mark},4,1\nbad,{mark},5,high\n")), (400, json!("line 3: invalid input syntax for type numeric: \"high\"")));
+    assert_eq!(file("POST", "create", &admin, &format!("title,code,type,rating\nfine,{mark},4,1\nbad,{mark},5,11\n")), (400, json!("check failed: test_rating_range")));
+    assert_eq!(file("POST", "create", &admin, &format!("title,code,type\nfine,{mark},4\nsame,{mark},1\n")).0, 409);
+    assert_eq!(file("POST", "create", &admin, &format!("code,type\n{mark},4\n")), (400, json!("'title' cannot be null")));
+    assert_eq!(count(), "3");
+    // the first line: only columns the route takes, each once; a file with no row is refused
+    assert_eq!(file("POST", "create", &admin, "title,status\nx,2\n"), (400, json!("'status' is not accepted")));
+    assert_eq!(file("POST", "create", &admin, "title,id\nx,2\n"), (400, json!("'id' is not accepted")));
+    assert_eq!(file("POST", "create", &admin, "title,created_by_id\nx,2\n"), (400, json!("'created_by_id' is not accepted")));
+    assert_eq!(file("POST", "create", &admin, "title,title\nx,y\n"), (400, json!("'title' is named twice")));
+    assert_eq!(file("POST", "create", &admin, "title\n"), (400, json!("the file holds no row")));
+    assert_eq!(file("POST", "create", &admin, ""), (400, json!("the file is empty: its first line names the columns")));
+    assert_eq!(file("POST", "create", &user, "title\nx\n"), (403, json!("permission missing")));
+    for table in ["users", "log_api", "message"] {
+        let (code, text) = send(PORT, "POST", &format!("/admin/object-import-create/{table}"), &[("Authorization", &format!("Bearer {admin}"))], "id\n1\n");
+        assert!(code == 400 && text.contains(&format!("table '{table}' cannot be created in")), "{text}");
+    }
+
+    // update: the row named by id takes the file's other columns, and no other; who changed it is written
+    let ids = sql(&format!("SELECT id FROM test WHERE code = '{mark}' ORDER BY type"));
+    assert_eq!(file("PUT", "update", &admin, &format!("id,title,status\n{},plain changed,2\n{},third changed,3\n", ids[0], ids[2])), (200, json!({"updated": 2})));
+    assert_eq!(sql(&format!("SELECT title || '|' || status || '|' || coalesce(rating::text, 'null') || '|' || coalesce(updated_by_id::text, 'null') FROM test WHERE code = '{mark}' ORDER BY type")), ["plain changed|2|2.5|1", "with, a comma and a \"quote\"|1|null|null", "third changed|3|9|1"]);
+    assert_eq!(file("PUT", "update", &admin, &format!("id,title\n{},again\n999999999999,missing\n", ids[0])), (404, json!("1 of 2 rows not found: nothing is updated")));
+    assert_eq!(file("PUT", "update", &admin, &format!("id,title\n{0},one\n{0},two\n", ids[0])), (400, json!("'id' names 1 rows in 2 lines: each line names one row, once")));
+    assert_eq!(file("PUT", "update", &admin, "title\nx\n"), (400, json!("'id' is required: it names the row")));
+    assert_eq!(file("PUT", "update", &admin, &format!("id\n{}\n", ids[0])), (400, json!("the file names no column to change")));
+    assert_eq!(sql(&format!("SELECT title FROM test WHERE id = {}", ids[0])), ["plain changed"]);
+
+    // a file larger than any other body: 30,000 rows in one call
+    let large: String = std::iter::once("title,code,slug\n".to_string()).chain((0..30_000).map(|number| format!("large row number {number} with some more text to make the file larger,{mark},{mark}-{number}\n"))).collect();
+    assert!(large.len() > 2 * 1024 * 1024);
+    assert_eq!(file("POST", "create", &admin, &large), (200, json!({"created": 30000})));
+    assert_eq!(count(), "30003");
+
+    // delete: the rows named by id, and the file holds nothing else
+    let all = sql(&format!("SELECT id FROM test WHERE code = '{mark}'"));
+    assert_eq!(file("POST", "delete", &admin, &format!("id,title\n{},x\n", ids[0])), (400, json!("a delete takes 'id' alone, not 'title'")));
+    assert_eq!(file("POST", "delete", &admin, &format!("id\n{}\n999999999999\n", ids[0])), (404, json!("1 of 2 rows not found: nothing is deleted")));
+    assert_eq!(count(), "30003");
+    assert_eq!(file("POST", "delete", &admin, &format!("id\n{}\n", all.join("\n"))), (200, json!({"deleted": 30003})));
+    assert_eq!(count(), "0");
+
+    sql(&format!("BEGIN; ALTER TABLE users DISABLE TRIGGER electron_delete_disabled; DELETE FROM users WHERE id = {user_id}; ALTER TABLE users ENABLE TRIGGER electron_delete_disabled; COMMIT"));
 }

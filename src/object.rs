@@ -9,7 +9,7 @@ use tokio_postgres::error::SqlState;
 use tokio_postgres::types::{ToSql, Type};
 
 use crate::access::Access;
-use crate::constant::{CREATOR_COLUMN, OBJECT_DELETE_ID_MAX, SYSTEM_COLUMN, UPDATER_COLUMN};
+use crate::constant::{CREATOR_COLUMN, IMPORT_ROW_MAX, IMPORT_TABLE, OBJECT_DELETE_ID_MAX, SYSTEM_COLUMN, UPDATER_COLUMN};
 use crate::input::{Body, Field, Input, Kind};
 use crate::response::Failure;
 use crate::schema::Schema;
@@ -231,4 +231,118 @@ pub async fn delete(app: &AppState, route: &str, table: &str, ids: &str, caller:
         return Err(Failure::new(StatusCode::NOT_FOUND, message));
     }
     Ok(removed)
+}
+
+// What an import does with the rows of its file.
+#[derive(Clone, Copy, PartialEq)]
+pub enum Import {
+    Create,
+    Update,
+    Delete,
+}
+
+// The columns a CSV file names in its first line; a name may be in double quotes.
+fn header(body: &[u8]) -> Result<Vec<String>, Failure> {
+    let line = body.split(|byte| *byte == b'\n').next().unwrap_or_default();
+    let line = std::str::from_utf8(line).map_err(|_| refuse("the file is not UTF-8 text"))?.trim_start_matches('\u{feff}').trim_end_matches('\r');
+    if line.trim().is_empty() {
+        return Err(refuse("the file is empty: its first line names the columns"));
+    }
+    Ok(line.split(',').map(|name| name.trim().trim_matches('"').to_string()).collect())
+}
+
+// A file's rows written in one call, all or none: the body is a CSV file, its first line the
+// columns. Postgres loads it itself (`COPY`) into a table that lives for the call, and one
+// statement writes its rows from there, so a row that is refused leaves nothing written.
+//   create: every row of the file is a new row; a column not in the file takes its default
+//   update: the row named by the table's key takes the file's other columns
+//   delete: the rows named by the table's key are removed; the file holds the key alone
+// Answers how many rows it was.
+pub async fn import(app: &AppState, route: &str, table: &str, mode: Import, body: axum::body::Bytes, caller: i64) -> Result<u64, Failure> {
+    use futures_util::SinkExt;
+    let action = match mode {
+        Import::Create => "created in",
+        Import::Update => "updated",
+        Import::Delete => "deleted from",
+    };
+    let writable = writable(app, route, table, action)?;
+    let key = writable.key.as_deref();
+    let columns = header(&body)?;
+    for (position, column) in columns.iter().enumerate() {
+        if !writable.fields().iter().any(|field| field.name == column) {
+            return Err(refuse(format!("'{column}' is not accepted")));
+        }
+        if columns[..position].contains(column) {
+            return Err(refuse(format!("'{column}' is named twice")));
+        }
+    }
+    let others: Vec<&String> = columns.iter().filter(|column| Some(column.as_str()) != key).collect();
+    match (mode, key) {
+        (Import::Create, _) => {}
+        (_, None) => return Err(refuse(format!("table '{table}' cannot be {action}"))),
+        (_, Some(key)) if !columns.iter().any(|column| column == key) => return Err(refuse(format!("'{key}' is required: it names the row"))),
+        (Import::Update, _) if others.is_empty() => return Err(refuse("the file names no column to change")),
+        (Import::Delete, Some(key)) if !others.is_empty() => return Err(refuse(format!("a delete takes '{key}' alone, not '{}'", others[0]))),
+        _ => {}
+    }
+    let quoted = |names: &[&String]| names.iter().map(|name| format!("\"{name}\"")).collect::<Vec<_>>().join(", ");
+    let all: Vec<&String> = columns.iter().collect();
+
+    let mut client = client(app).await?;
+    let transaction = client.transaction().await.map_err(refused)?;
+    // the file's columns with the table's own types and none of its rules: the rules are the table's, met when the rows are written
+    transaction.batch_execute(&format!("CREATE TEMP TABLE {IMPORT_TABLE} ON COMMIT DROP AS SELECT {} FROM \"{table}\" WITH NO DATA", quoted(&all))).await.map_err(refused)?;
+    let sink = transaction.copy_in::<_, axum::body::Bytes>(&format!("COPY {IMPORT_TABLE} ({}) FROM STDIN WITH (FORMAT csv, HEADER true)", quoted(&all))).await.map_err(refused)?;
+    let mut sink = std::pin::pin!(sink);
+    sink.send(body).await.map_err(refused_line)?;
+    let rows = sink.finish().await.map_err(refused_line)?;
+    if rows == 0 {
+        return Err(refuse("the file holds no row"));
+    }
+    if rows > u64::try_from(IMPORT_ROW_MAX).unwrap_or(u64::MAX) {
+        return Err(refuse(format!("the file holds {rows} rows: at most {IMPORT_ROW_MAX} in one call")));
+    }
+    // a row is named once, and by a key
+    if let Some(key) = key.filter(|_| mode != Import::Create) {
+        let named = transaction.query_one(&format!("SELECT count(DISTINCT \"{key}\") FROM {IMPORT_TABLE}"), &[]).await.map_err(refused)?.get::<_, i64>(0);
+        if u64::try_from(named).unwrap_or(0) != rows {
+            return Err(refuse(format!("'{key}' names {named} rows in {rows} lines: each line names one row, once")));
+        }
+    }
+    let statement = match (mode, key) {
+        (Import::Create, _) => {
+            let (mut into, mut from) = (quoted(&all), quoted(&all));
+            if writable.is_creator_set {
+                into.push_str(&format!(", \"{CREATOR_COLUMN}\""));
+                from.push_str(", $1::bigint");
+            }
+            format!("INSERT INTO \"{table}\" ({into}) SELECT {from} FROM {IMPORT_TABLE} WHERE $1::bigint IS NOT NULL")
+        }
+        (Import::Update, Some(key)) => {
+            let mut sets: Vec<String> = others.iter().map(|column| format!("\"{column}\" = i.\"{column}\"")).collect();
+            if writable.is_updater_set {
+                sets.push(format!("\"{UPDATER_COLUMN}\" = $1::bigint"));
+            }
+            format!("UPDATE \"{table}\" t SET {} FROM {IMPORT_TABLE} i WHERE t.\"{key}\" = i.\"{key}\" AND $1::bigint IS NOT NULL", sets.join(", "))
+        }
+        (_, Some(key)) => format!("DELETE FROM \"{table}\" t USING {IMPORT_TABLE} i WHERE t.\"{key}\" = i.\"{key}\" AND $1::bigint IS NOT NULL"),
+        (_, None) => return Err(refuse(format!("table '{table}' cannot be {action}"))),
+    };
+    let written = transaction.execute(&statement, &[&caller]).await.map_err(refused)?;
+    if written != rows {
+        // dropping the transaction undoes what was written
+        return Err(Failure::new(StatusCode::NOT_FOUND, format!("{} of {rows} rows not found: nothing is {}", rows - written, if mode == Import::Update { "updated" } else { "deleted" })));
+    }
+    transaction.commit().await.map_err(refused)?;
+    Ok(written)
+}
+
+// What Postgres refused of the file itself, with the line it was on.
+fn refused_line(error: tokio_postgres::Error) -> Failure {
+    let Some(database) = error.as_db_error() else { return refused(error) };
+    let line = database.where_().and_then(|place| place.split("line ").nth(1)).and_then(|rest| rest.split(|character: char| !character.is_ascii_digit()).next()).filter(|line| !line.is_empty());
+    match line {
+        Some(line) => refuse(format!("line {line}: {}", database.message())),
+        None => refuse(database.message().to_string()),
+    }
 }
