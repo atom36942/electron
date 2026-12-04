@@ -855,7 +855,7 @@ const formatPct = (part, total) => total ? `${(part / total * 100).toFixed(1)}%`
 const FEATURES = [['<circle cx="9" cy="8" r="4"/><path d="M2 21a7 7 0 0 1 14 0M17 4a4 4 0 0 1 0 8M22 21a7 7 0 0 0-4-6.3"/>', "Users"], ['<path d="M4 19V10M10 19V5M16 19v-7M22 19V8"/>', "Requests"], ['<ellipse cx="12" cy="5" rx="8" ry="3"/><path d="M4 5v14c0 1.7 3.6 3 8 3s8-1.3 8-3V5M4 12c0 1.7 3.6 3 8 3s8-1.3 8-3"/>', "Database"], ['<rect x="3" y="4" width="18" height="7" rx="2"/><rect x="3" y="13" width="18" height="7" rx="2"/><path d="M7 7.5h.01M7 16.5h.01"/>', "Server"]];
 $("loginFeatures").innerHTML = FEATURES.map(([icon, title]) => `<div class="login-feature"><span class="feature-icon"><svg viewBox="0 0 24 24" aria-hidden="true">${icon}</svg></span><strong>${esc(title)}</strong></div>`).join("");
 Page.eyeToggle($("loginPassword"), $("loginEye"));
-const loginShow = () => { for (const node of document.body.children) node.inert = !(node === $("loginPage") || node.tagName === "DIALOG" || node.tagName === "SCRIPT" || node.id === "toast"); $("loginPage").hidden = false; if (!$("loginUsername").value) $("loginUsername").value = "admin"; ($("loginUsername").value ? $("loginPassword") : $("loginUsername")).focus() };
+const loginShow = () => { for (const node of document.body.children) node.inert = !(node === $("loginPage") || node.tagName === "DIALOG" || node.tagName === "SCRIPT" || node.id === "toast"); $("loginPage").hidden = false; $("loginUsername").focus() };
 const loginHide = () => { $("loginPage").hidden = true; for (const node of document.body.children) node.inert = false };
 $("loginForm").addEventListener("submit", async event => {
   event.preventDefault();
