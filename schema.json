@@ -80,16 +80,19 @@
         {"name": "updated_by_id", "datatype": "bigint", "is_not_null": false, "default": null, "identity": null, "old_name": null},
         {"name": "received_by_id", "datatype": "bigint", "is_not_null": true, "default": null, "identity": null, "old_name": null},
         {"name": "description", "datatype": "text", "is_not_null": true, "default": null, "identity": null, "old_name": null},
-        {"name": "read_at", "datatype": "timestamptz", "is_not_null": false, "default": null, "identity": null, "old_name": null}
+        {"name": "read_at", "datatype": "timestamptz", "is_not_null": false, "default": null, "identity": null, "old_name": null},
+        {"name": "is_creator_deleted", "datatype": "boolean", "is_not_null": true, "default": "false", "identity": null, "old_name": null},
+        {"name": "is_receiver_deleted", "datatype": "boolean", "is_not_null": true, "default": "false", "identity": null, "old_name": null}
       ],
       "primary_key": ["id"],
       "unique": [],
       "index": [
-        {"method": "btree", "on": "created_at"},
-        {"method": "btree", "on": "created_by_id"},
-        {"method": "btree", "on": "received_by_id"}
+        {"method": "btree", "on": "created_by_id, received_by_id, id"},
+        {"method": "btree", "on": "received_by_id, created_by_id, id"}
       ],
-      "check": [],
+      "check": [
+        {"name": "message_description_length", "sql": "length(description) <= 5000"}
+      ],
       "is_update_disabled": false,
       "is_delete_disabled": false
     },

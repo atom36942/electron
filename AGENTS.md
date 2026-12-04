@@ -155,6 +155,11 @@ Every route is listed there once with what it takes (`.add(Method::GET, "/page/{
 | `POST /my/object-create/{table}` | One new row, the caller's own. |
 | `PUT /my/object-update/{table}` | A row of the caller's own, changed (`owner`: which column says so). |
 | `DELETE /my/object-delete/{table}` | Rows of the caller's own, removed (`id`: one or several). |
+| `POST /my/message-send` | A message from the caller to another user. |
+| `GET /my/message-inbox-read` | The caller's conversations, each with its last message and what is unread. |
+| `GET /my/message-thread-read` | One conversation, a page at a time. |
+| `PUT /my/message-read-mark` | A conversation, marked read. |
+| `DELETE /my/message-thread-delete` | A conversation, deleted for the caller alone. |
 | `GET /admin/user-read` | The users, a page at a time (see Read). |
 | `POST /admin/user-create` | A new user: `username`, `password`, `role`. |
 | `PUT /admin/user-update` | Another user's columns, every one not blocked. |
@@ -195,6 +200,16 @@ One engine for every route that reads rows of a table. A route says which table 
 - Speed, by design: Postgres writes each row as JSON (`row_to_json`) and the bytes go into the answer unread; every value is sent as text and cast to its column's type in SQL, said to be text up front (`query_typed`), so a read is one trip and no statement is kept; one row more than the limit is read to know whether a page follows. Measured on 100,000 users: 100 rows of 3 columns in 0.2 ms, one user by name in 0.16 ms, page 500 as fast as page 1; 100 rows each with its parent row and a count of its children in about 1 ms, each with its 5 newest children in 5 ms.
 - Refused with 400 and what is wrong: a column that may not be read (also in a filter or an order), an unknown key in the query string, an operator that does not fit the column, a value Postgres cannot turn into the column's type (its words), an `after` of another list.
 
+## Messages (`src/message.rs`, table `message`)
+Messages between two users, the one module written for a use, not for any table. A conversation is every message between the caller and one other user, who is `user_id` on every route (in the body of a write, in the query string of a read and of the delete). All five are `/my` routes; they have no entry in `access.json`, their fields being fixed.
+- `POST /my/message-send` (`user_id`, `description`): one message, answered. The caller and the other user must both be there and not deactivated, checked in the same statement (404 `user not found`; a deactivated caller 403); never to oneself. The text is at most 5000 characters (`message_description_length` in `schema.json`).
+- `GET /my/message-inbox-read`: one row a conversation, the one with the newest message first: the other user (`user_id`, `name`), the last message (`id`, `description`, `created_at`), `is_mine` (the caller wrote it), `unread_count` (messages of the other user the caller has not read). `GET /my/message-thread-read?user_id=`: the messages of one conversation, the newest first. Both answer `{"rows", "after"}` like a read, with `limit` (100, at most 1000) and `after`, which here is the id of the last message of the page before.
+- `PUT /my/message-read-mark` (`user_id`): what the other user wrote to the caller is read now (`read_at`); answers `{"marked": 2}`. Reading a conversation does not mark it: a GET writes nothing.
+- `DELETE /my/message-thread-delete?user_id=`: the conversation is gone for the caller and stays for the other user. Each side hides it for itself (`is_creator_deleted`, `is_receiver_deleted`); a message both have deleted is removed for good, in the same statement. A message sent afterwards starts the conversation again. Answers `{"deleted": 3}`.
+- Every statement is fixed, kept on its connection, and one trip. A conversation is found by two indexes (`created_by_id, received_by_id, id` and the reverse).
+- A message route that is on needs the table with the columns the routes use (`MESSAGE_COLUMN`), checked at startup like the log table; a project without messages switches the five routes off in `api.json`.
+- The table can also be written under the object routes in `access.json` like any other; that is a project's choice, and then bypasses what these routes check.
+
 ## Export (`src/export.rs`, `read::export_sql`)
 A read sent as a file: `GET /my/object-export/{table}` (the caller's own rows) and `GET /admin/object-export/{table}` (every row); no public or private one. Each has its own entry in `access.json`, in the shape of its tier's `object-read` (the table, `blocked_column`, and `owner_column` under `/my`), so a table can be read and not exported, or exported with fewer columns. `users` is never written under them.
 - The query string is a read's without pages: `column`, `filter`, `order`, `limit`, and `owner` under `/my`. Every row found is sent: `limit` is `EXPORT_ROW_MAX` (1,000,000) unless less is asked. `after` and `relation` are refused.
@@ -224,7 +239,7 @@ Username and password only. The names are fixed: `/signup`, `/login` and `/token
 - `/my/profile` answers every column but the ones `access.json` blocks for it (`password`), and is the one place `last_active_at` is written (a page calls it when the user opens it), in the same trip as the read; on a read replica (`config_is_read_only`) it only reads. `/my/profile-update` takes every column of `users` that Electron does not fill itself and `access.json` does not block for it (as shipped: `username`, `name`, `email`, `mobile`), each of its column's kind; a column not among them is refused. A key left out is unchanged, `null` clears it. A column added to `users` in `schema.json` is the owner's to change until it is blocked there. `/my/password-update` takes the new password and answers a new pair (every refresh token made before stops working); the root user is refused (its password is `config_root_user_password`).
 
 ### Tiers
-A route's first path part says whose data it touches. `users` is touched only by routes written for a use, one by one. Other tables are read and written by the object routes, one per tier and action, where `access.json` opens them. Built: read, export, create, update, delete.
+A route's first path part says whose data it touches. `users` and messages are touched by routes written for a use, one by one. Other tables are read and written by the object routes, one per tier and action, where `access.json` opens them. Built: read, export, create, update, delete.
 | Tier | Token | Touches |
 |---|---|---|
 | index (`/login`, `/signup`, `/token-refresh`) | None; each takes a credential and answers tokens | |

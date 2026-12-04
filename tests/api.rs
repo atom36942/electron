@@ -149,8 +149,12 @@ fn schema_plain(table_name: &str) -> String {
 // log_api table can then start.
 fn api_unlogged() -> String {
     let mut api: Value = serde_json::from_str(include_str!("../api.json")).unwrap();
-    for entry in api.as_object_mut().unwrap().values_mut() {
+    for (key, entry) in api.as_object_mut().unwrap() {
         entry["is_log"] = json!(false);
+        // and the message routes off, which need the table `message`; the test of them switches them on
+        if key.contains(" /my/message-") {
+            entry["is_active"] = json!(false);
+        }
     }
     api.to_string()
 }
@@ -1613,4 +1617,106 @@ fn a_table_is_sent_as_a_csv_file() {
 
     sql(&format!("DELETE FROM test WHERE code = '{mark}'"));
     sql(&format!("BEGIN; ALTER TABLE users DISABLE TRIGGER electron_delete_disabled; DELETE FROM users WHERE id IN ({first_id}, {second_id}); ALTER TABLE users ENABLE TRIGGER electron_delete_disabled; COMMIT"));
+}
+
+// The message module: send, the conversations, one conversation, mark it read, delete it for
+// the caller alone.
+#[test]
+fn users_message_each_other() {
+    const PORT: u16 = 8072;
+    let deployment = Deployment::new("message");
+    // a message route that is on needs the table: a schema without it stops startup
+    deployment.schema(&schema_plain("electron_test_none"));
+    deployment.api(&api_unlogged().replace(r#""POST /my/message-send":{"id":35,"is_active":false"#, r#""POST /my/message-send":{"id":35,"is_active":true"#));
+    let message = deployment.stops(&postgres_url()).1;
+    assert!(message.contains("'api.json': a message route is active, so 'schema.json' needs table 'message' with column 'received_by_id' of datatype bigint"), "got: {message}");
+
+    deployment.schema(include_str!("../schema.json"));
+    let mut api: Value = serde_json::from_str(&api_unlogged()).unwrap();
+    for (key, entry) in api.as_object_mut().unwrap() {
+        if key.contains(" /my/message-") {
+            entry["is_active"] = json!(true);
+        }
+    }
+    deployment.api(&api.to_string());
+    let _server = deployment.serve(PORT);
+    let mark = format!("electron_test_message_{}", std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos());
+    let signup = |name: &str| {
+        let (code, pair) = call(PORT, "POST", "/signup", None, json!({"username": format!("{mark}_{name}"), "password": "password-1", "role": 2}));
+        assert_eq!(code, 200, "{pair}");
+        let token = pair["message"]["access_token"].as_str().unwrap().to_string();
+        let id = call(PORT, "PUT", "/my/profile-update", Some(&token), json!({"name": format!("User {name}")})).1["message"]["id"].as_i64().unwrap();
+        (token, id)
+    };
+    let ((a, a_id), (b, b_id), (c, c_id)) = (signup("a"), signup("b"), signup("c"));
+    let send = |token: &str, to: i64, text: &str| call(PORT, "POST", "/my/message-send", Some(token), json!({"user_id": to, "description": text}));
+    let rows = |path: &str, token: &str| { let (code, answer) = call(PORT, "GET", path, Some(token), Value::Null); assert_eq!(code, 200, "{answer}"); (answer["message"]["rows"].as_array().unwrap().clone(), answer["message"]["after"].clone()) };
+
+    // sending: the message is answered; what is refused is named
+    let (code, sent) = send(&a, b_id, "one");
+    assert_eq!((code, &sent["message"]["created_by_id"], &sent["message"]["received_by_id"], &sent["message"]["description"], &sent["message"]["read_at"]), (200, &json!(a_id), &json!(b_id), &json!("one"), &Value::Null), "{sent}");
+    assert_eq!((send(&a, b_id, "two").0, send(&b, a_id, "three").0, send(&c, a_id, "from c").0), (200, 200, 200));
+    let refuse = |body: Value| refused(PORT, "POST", "/my/message-send", Some(&a), body);
+    assert_eq!(refuse(json!({"user_id": a_id, "description": "to myself"})), (400, "'user_id' is another user, not the caller".to_string()));
+    assert_eq!(refuse(json!({"user_id": 999_999_999_999_i64, "description": "x"})), (404, "user not found".to_string()));
+    assert_eq!(refuse(json!({"user_id": b_id, "description": "  "})), (400, "'description' cannot be empty or only spaces".to_string()));
+    assert_eq!(refuse(json!({"description": "x"})), (400, "'user_id' is required".to_string()));
+    assert_eq!(refuse(json!({"user_id": b_id, "description": "x".repeat(5001)})), (400, "check failed: message_description_length".to_string()));
+    assert_eq!(refused(PORT, "POST", "/my/message-send", None, json!({"user_id": b_id, "description": "x"})), (401, "token missing".to_string()));
+
+    // the inbox: one row a conversation, the newest first, with the other user, who wrote the last message, and what is unread
+    let (inbox, after) = rows("/my/message-inbox-read", &a);
+    assert_eq!(after, Value::Null);
+    let seen: Vec<Value> = inbox.iter().map(|row| json!([row["user_id"], row["name"], row["description"], row["is_mine"], row["unread_count"]])).collect();
+    assert_eq!(seen, [json!([c_id, "User c", "from c", false, 1]), json!([b_id, "User b", "three", false, 1])]);
+    let (inbox, _) = rows("/my/message-inbox-read", &b);
+    assert_eq!(json!([inbox[0]["user_id"], inbox[0]["description"], inbox[0]["is_mine"], inbox[0]["unread_count"]]), json!([a_id, "three", true, 2]));
+    let (page, after) = rows("/my/message-inbox-read?limit=1", &a);
+    assert!(page.len() == 1 && page[0]["user_id"] == json!(c_id) && after.is_i64(), "{page:?} {after}");
+    assert_eq!(rows(&format!("/my/message-inbox-read?limit=1&after={after}"), &a).0[0]["user_id"], json!(b_id));
+
+    // one conversation, the newest first, a page at a time; both sides read the same messages
+    let thread = format!("/my/message-thread-read?user_id={b_id}");
+    let texts = |found: &[Value]| found.iter().map(|row| row["description"].as_str().unwrap().to_string()).collect::<Vec<_>>();
+    assert_eq!(texts(&rows(&thread, &a).0), ["three", "two", "one"]);
+    assert_eq!(texts(&rows(&format!("/my/message-thread-read?user_id={a_id}"), &b).0), ["three", "two", "one"]);
+    let (page, after) = rows(&format!("{thread}&limit=2"), &a);
+    assert_eq!((texts(&page), after.is_i64()), (vec!["three".to_string(), "two".to_string()], true));
+    let (page, last) = rows(&format!("{thread}&limit=2&after={after}"), &a);
+    assert_eq!((texts(&page), last), (vec!["one".to_string()], Value::Null));
+    assert!(rows(&format!("/my/message-thread-read?user_id={c_id}"), &b).0.is_empty());
+    for (path, message) in [("/my/message-thread-read", "'user_id' is required"), ("/my/message-thread-read?user_id=x", "'user_id' must be a whole number"), ("/my/message-thread-read?user_id=5&limit=0", "limit is a number from 1 to 1000"), ("/my/message-thread-read?user_id=5&order=id", "'order' is not accepted"), ("/my/message-inbox-read?limit=1&limit=2", "'limit' is sent twice")] {
+        assert_eq!(refused(PORT, "GET", path, Some(&a), Value::Null), (400, message.to_string()), "{path}");
+    }
+
+    // marking read: what the other user wrote to the caller, once
+    assert_eq!(call(PORT, "PUT", "/my/message-read-mark", Some(&b), json!({"user_id": a_id})), (200, json!({"status": 1, "message": {"marked": 2}})));
+    assert_eq!(call(PORT, "PUT", "/my/message-read-mark", Some(&b), json!({"user_id": a_id})).1["message"]["marked"], json!(0));
+    assert_eq!(rows("/my/message-inbox-read", &b).0[0]["unread_count"], json!(0));
+    let (found, _) = rows(&thread, &a);
+    assert_eq!(found.iter().map(|row| row["read_at"].is_string()).collect::<Vec<_>>(), [false, true, true]);
+
+    // deleting is for the caller alone: the other user keeps the conversation; when both have deleted, the messages are gone
+    let delete = |token: &str, other: i64| call(PORT, "DELETE", &format!("/my/message-thread-delete?user_id={other}"), Some(token), Value::Null);
+    assert_eq!(delete(&a, b_id), (200, json!({"status": 1, "message": {"deleted": 3}})));
+    assert!(rows(&thread, &a).0.is_empty());
+    assert_eq!(rows("/my/message-inbox-read", &a).0.iter().map(|row| row["user_id"].clone()).collect::<Vec<_>>(), [json!(c_id)]);
+    assert_eq!(texts(&rows(&format!("/my/message-thread-read?user_id={a_id}"), &b).0), ["three", "two", "one"]);
+    assert_eq!(delete(&a, b_id).1["message"]["deleted"], json!(0));
+    // a message sent after the delete starts the conversation again for the one who deleted
+    assert_eq!(send(&b, a_id, "four").0, 200);
+    assert_eq!(texts(&rows(&thread, &a).0), ["four"]);
+    let between = format!("SELECT count(*) FROM message WHERE (created_by_id = {a_id} AND received_by_id = {b_id}) OR (created_by_id = {b_id} AND received_by_id = {a_id})");
+    assert_eq!(sql(&between), ["4"]);
+    assert_eq!(delete(&b, a_id).1["message"]["deleted"], json!(4));
+    assert_eq!(sql(&between), ["1"]);
+    assert_eq!(refused(PORT, "DELETE", "/my/message-thread-delete", Some(&a), Value::Null), (400, "'user_id' is required".to_string()));
+
+    // a deactivated user gets no message, and sends none
+    sql(&format!("UPDATE users SET deactivated_at = now() WHERE id = {c_id}"));
+    assert_eq!(refused(PORT, "POST", "/my/message-send", Some(&a), json!({"user_id": c_id, "description": "x"})), (404, "user not found".to_string()));
+    assert_eq!(refused(PORT, "POST", "/my/message-send", Some(&c), json!({"user_id": a_id, "description": "x"})), (403, "account deactivated".to_string()));
+
+    sql(&format!("DELETE FROM message WHERE created_by_id IN ({a_id}, {b_id}, {c_id}) OR received_by_id IN ({a_id}, {b_id}, {c_id})"));
+    sql(&format!("BEGIN; ALTER TABLE users DISABLE TRIGGER electron_delete_disabled; DELETE FROM users WHERE id IN ({a_id}, {b_id}, {c_id}); ALTER TABLE users ENABLE TRIGGER electron_delete_disabled; COMMIT"));
 }

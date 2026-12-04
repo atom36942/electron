@@ -6,6 +6,7 @@ mod constant;
 mod input;
 mod load;
 mod log;
+mod message;
 mod middleware;
 mod migrate;
 mod object;

@@ -3,7 +3,7 @@
 use std::collections::BTreeMap;
 
 use crate::config::Config;
-use crate::constant::{CACHE_TTL_SEC_MAX, API_FILE, API_METHOD, ENV_FILE, LOG_COLUMN, LOG_TABLE, ENV_KEY_PREFIX, ROOT_USER_PASSWORD_LENGTH_MIN, ROOT_USER_ROLE, SCHEMA_FILE, SIGNUP_ROLE_NONE, TOKEN_SECRET_KEY_LENGTH_MIN};
+use crate::constant::{MESSAGE_COLUMN, MESSAGE_TABLE, CACHE_TTL_SEC_MAX, API_FILE, API_METHOD, ENV_FILE, LOG_COLUMN, LOG_TABLE, ENV_KEY_PREFIX, ROOT_USER_PASSWORD_LENGTH_MIN, ROOT_USER_ROLE, SCHEMA_FILE, SIGNUP_ROLE_NONE, TOKEN_SECRET_KEY_LENGTH_MIN};
 use crate::middleware::{Api, Entry, UserCheckMode};
 use crate::schema::{self, Schema};
 
@@ -45,6 +45,7 @@ pub fn read(route_keys: &[String]) -> Result<Loaded, Vec<String>> {
     let postgres_schema = schema_read(SCHEMA_FILE)?;
     let api = api_read(API_FILE, route_keys)?;
     log_check(&api, &postgres_schema)?;
+    message_check(&api, &postgres_schema)?;
     let access = crate::access::read(crate::constant::ACCESS_FILE, &postgres_schema)?;
     Ok(Loaded { config, source, postgres_schema, api, access, signup_role })
 }
@@ -168,6 +169,21 @@ fn log_check(api: &Api, schema: &Schema) -> Result<(), Vec<String>> {
         .iter()
         .filter(|(name, datatype)| !columns.is_some_and(|columns| columns.iter().any(|column| &column.name == name && &column.datatype == datatype)))
         .map(|(name, datatype)| format!("'{API_FILE}': a route has is_log true, so '{SCHEMA_FILE}' needs table '{LOG_TABLE}' with column '{name}' of datatype {datatype}"))
+        .collect();
+    if errors.is_empty() { Ok(()) } else { Err(errors) }
+}
+
+// A message route that is on needs the table the messages are kept in, with the columns the
+// routes use; a project without messages switches the routes off (`is_active`).
+fn message_check(api: &Api, schema: &Schema) -> Result<(), Vec<String>> {
+    if !api.iter().any(|(key, entry)| entry.is_active && key.split_once(' ').is_some_and(|(_, path)| path.starts_with("/my/message-"))) {
+        return Ok(());
+    }
+    let columns = schema.table.get(MESSAGE_TABLE).map(|table| &table.column);
+    let errors: Vec<String> = MESSAGE_COLUMN
+        .iter()
+        .filter(|(name, datatype)| !columns.is_some_and(|columns| columns.iter().any(|column| &column.name == name && &column.datatype == datatype)))
+        .map(|(name, datatype)| format!("'{API_FILE}': a message route is active, so '{SCHEMA_FILE}' needs table '{MESSAGE_TABLE}' with column '{name}' of datatype {datatype}"))
         .collect();
     if errors.is_empty() { Ok(()) } else { Err(errors) }
 }
