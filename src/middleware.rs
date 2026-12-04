@@ -202,11 +202,11 @@ fn encoded(mut parts: axum::http::response::Parts, compressed: axum::body::Bytes
 // A name for one request, unlike any other's: when this server started (to the second, with its
 // process) and the request's number since. It is on the answer (`REQUEST_ID_HEADER`) and in the
 // request's log line, so a call someone reports is found in the log.
-fn request_id() -> String {
+fn request_id() -> log::RequestId {
     static START: std::sync::OnceLock<u64> = std::sync::OnceLock::new();
     static NUMBER: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
-    let start = START.get_or_init(|| (SystemTime::now().duration_since(SystemTime::UNIX_EPOCH).map_or(0, |since| since.as_secs()) << 24) ^ u64::from(std::process::id()));
-    format!("{start:014x}-{:x}", NUMBER.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1)
+    let start = *START.get_or_init(|| (SystemTime::now().duration_since(SystemTime::UNIX_EPOCH).map_or(0, |since| since.as_secs()) << 24) ^ u64::from(std::process::id()));
+    log::RequestId { start, number: NUMBER.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1 }
 }
 
 pub async fn check(State(app): State<App>, ConnectInfo(address): ConnectInfo<SocketAddr>, request: Request, next: Next) -> Response {
@@ -234,7 +234,7 @@ pub async fn check(State(app): State<App>, ConnectInfo(address): ConnectInfo<Soc
         let words = axum::body::to_bytes(response.into_body(), REFUSAL_BYTES_MAX).await.ok().and_then(|bytes| String::from_utf8(bytes.to_vec()).ok()).filter(|words| !words.is_empty()).unwrap_or_else(|| "the request cannot be read".to_string());
         response = Failure::new(status, words).into_response();
     }
-    if let Ok(value) = header::HeaderValue::from_str(&request_id) {
+    if let Ok(value) = header::HeaderValue::from_str(&request_id.to_string()) {
         response.headers_mut().insert(REQUEST_ID_HEADER, value);
     }
 
@@ -247,7 +247,7 @@ pub async fn check(State(app): State<App>, ConnectInfo(address): ConnectInfo<Soc
             method: log::method_code(method.as_str()),
             status_code: i16::try_from(response.status().as_u16()).unwrap_or(i16::MAX),
             response_time_ms: i32::try_from(started.elapsed().as_millis()).unwrap_or(i32::MAX),
-            ip_address: address.to_string(),
+            ip_address: address,
             error: response.extensions().get::<FailureMessage>().map(|message| message.0.clone()),
             request_id,
         });

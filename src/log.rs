@@ -11,6 +11,21 @@ use tokio::sync::Notify;
 use crate::constant::{LOG_BUFFER_ROWS_MAX, LOG_ERROR_LENGTH_MAX, LOG_FLUSH_ROWS, LOG_FLUSH_SEC, LOG_METHOD, LOG_RETENTION_CHECK_SEC, LOG_RETENTION_DAY};
 use crate::App;
 
+// A request's name, as its two numbers: the text (on the answer, and in the log) is made when it is sent or written.
+#[derive(Clone, Copy)]
+pub struct RequestId {
+    pub start: u64,
+    pub number: u64,
+}
+
+impl std::fmt::Display for RequestId {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{:014x}-{:x}", self.start, self.number)
+    }
+}
+
+// One request. A line that holds no error takes no memory of its own beyond this, so the many
+// that wait under load cost little: the address and the name become text only as they are written.
 pub struct Line {
     pub created_at: SystemTime,
     pub created_by_id: Option<i64>,
@@ -18,9 +33,9 @@ pub struct Line {
     pub method: i16,
     pub status_code: i16,
     pub response_time_ms: i32,
-    pub ip_address: String,
+    pub ip_address: std::net::IpAddr,
     pub error: Option<String>,
-    pub request_id: String,
+    pub request_id: RequestId,
 }
 
 // The code of a method in `log_api.method` (`LOG_METHOD`); HEAD is the GET it is answered by.
@@ -86,20 +101,21 @@ impl Buffer {
 // memory, here and by the connection that sent it, so its size has a limit however many lines wait.
 pub async fn flush(pool: &Pool, buffer: &Buffer) {
     let mut lines = buffer.take();
-    while !lines.is_empty() {
-        let rest = lines.split_off(lines.len().min(LOG_FLUSH_ROWS));
-        match write(pool, &lines).await {
+    let mut written = 0;
+    while written < lines.len() {
+        let part = &lines[written..lines.len().min(written + LOG_FLUSH_ROWS)];
+        match write(pool, part).await {
             Ok(()) => {}
             // what Postgres refuses for what the lines hold would be refused at every try: they are let go, so the log goes on
-            Err((true, error)) => eprintln!("electron: log: {} lines cannot be written and are dropped: {error}", lines.len()),
+            Err((true, error)) => eprintln!("electron: log: {} lines cannot be written and are dropped: {error}", part.len()),
             Err((false, error)) => {
-                lines.extend(rest);
+                lines.drain(..written);
                 eprintln!("electron: log: {} lines wait for the next try: {error}", lines.len());
                 buffer.put_back(lines);
                 return;
             }
         }
-        lines = rest;
+        written += part.len();
     }
 }
 
@@ -120,9 +136,9 @@ async fn write(pool: &Pool, lines: &[Line]) -> Result<(), (bool, String)> {
     let method: Vec<i16> = lines.iter().map(|line| line.method).collect();
     let status_code: Vec<i16> = lines.iter().map(|line| line.status_code).collect();
     let response_time_ms: Vec<i32> = lines.iter().map(|line| line.response_time_ms).collect();
-    let ip_address: Vec<&str> = lines.iter().map(|line| line.ip_address.as_str()).collect();
+    let ip_address: Vec<String> = lines.iter().map(|line| line.ip_address.to_string()).collect();
     let error: Vec<Option<&str>> = lines.iter().map(|line| line.error.as_deref()).collect();
-    let request_id: Vec<&str> = lines.iter().map(|line| line.request_id.as_str()).collect();
+    let request_id: Vec<String> = lines.iter().map(|line| line.request_id.to_string()).collect();
     client
         .execute(&statement, &[&created_at, &created_by_id, &api_id, &method, &status_code, &response_time_ms, &ip_address, &error, &request_id])
         .await
@@ -174,7 +190,7 @@ mod tests {
     use super::*;
 
     fn line(api_id: i16, error: Option<&str>) -> Line {
-        Line { created_at: SystemTime::now(), created_by_id: None, api_id, method: 1, status_code: 200, response_time_ms: 1, ip_address: "127.0.0.1".to_string(), error: error.map(str::to_string), request_id: String::new() }
+        Line { created_at: SystemTime::now(), created_by_id: None, api_id, method: 1, status_code: 200, response_time_ms: 1, ip_address: std::net::IpAddr::from([127, 0, 0, 1]), error: error.map(str::to_string), request_id: RequestId { start: 1, number: 1 } }
     }
 
     #[test]
