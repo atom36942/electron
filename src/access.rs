@@ -348,7 +348,8 @@ pub fn read_tables(access: &Access, schema: &Schema, route: &str, users_only: Op
         // kept for as long as the server runs, like the routes themselves
         let name: &'static str = Box::leak(name.clone().into_boxed_str());
         let owner = rule.owner_column.clone().unwrap_or_default();
-        tables.insert(name, crate::read::Table { name: name.to_string(), column, key, only: users_only.filter(|_| name == TABLE_USERS), owner });
+        let not_null = table.column.iter().filter(|column| column.is_not_null || table.primary_key.contains(&column.name)).map(|column| column.name.clone()).collect();
+        tables.insert(name, crate::read::Table { name: name.to_string(), column, key, not_null, only: users_only.filter(|_| name == TABLE_USERS), owner });
     }
     tables
 }

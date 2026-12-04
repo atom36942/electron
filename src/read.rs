@@ -25,6 +25,8 @@ pub struct Table {
     pub name: String,
     pub column: Vec<(String, String)>,
     pub key: Option<String>,
+    // the columns that are never empty (`is_not_null`, or the key): a page after one of them needs no `IS NULL`
+    pub not_null: Vec<String>,
     // a condition every row read must meet, whatever the caller asks, written with `{t}` where the
     // table's name in the statement goes (`{t}."deactivated_at" IS NULL`); none: every row
     pub only: Option<&'static str>,
@@ -344,6 +346,16 @@ fn plan(table: &Table, tables: &Tables, request: &Request) -> Result<Plan, Strin
     if let Some(after) = request.after.as_deref() {
         let lost = "after does not belong to this list: start from the first page";
         let last: Vec<Option<String>> = URL_SAFE_NO_PAD.decode(after).ok().and_then(|bytes| serde_json::from_slice(&bytes).ok()).filter(|last: &Vec<Option<String>>| last.len() == keys.len()).ok_or(lost)?;
+        // where the page begins in the first column of the order, said alone so an index on that
+        // column starts there: the rest of the condition is an OR, which no index starts from, and
+        // without this a page costs as many rows as came before it
+        if let ((column, is_descending, datatype), Some(value), true) = (&keys[0], &last[0], keys.len() > 1) {
+            if *is_descending {
+                conditions.push(format!("t.\"{column}\" <= {}", build.value(value.clone(), datatype)));
+            } else if table.not_null.contains(column) {
+                conditions.push(format!("t.\"{column}\" >= {}", build.value(value.clone(), datatype)));
+            }
+        }
         let mut steps = Vec::new();
         for (position, (column, is_descending, datatype)) in keys.iter().enumerate() {
             let mut step = Vec::new();
@@ -354,6 +366,8 @@ fn plan(table: &Table, tables: &Tables, request: &Request) -> Result<Plan, Strin
                 });
             }
             step.push(match (&last[position], is_descending) {
+                // (a column that is never empty has no empty values to come last)
+                (Some(value), false) if table.not_null.contains(column) => format!("t.\"{column}\" > {}", build.value(value.clone(), datatype)),
                 (Some(value), false) => format!("(t.\"{column}\" > {} OR t.\"{column}\" IS NULL)", build.value(value.clone(), datatype)),
                 (Some(value), true) => format!("t.\"{column}\" < {}", build.value(value.clone(), datatype)),
                 (None, false) => "FALSE".to_string(),
@@ -627,7 +641,7 @@ mod tests {
 
     fn table() -> Table {
         let column = [("id", "bigint"), ("name", "text"), ("role", "smallint"), ("created_at", "timestamptz"), ("tags", "text[]"), ("data", "jsonb")];
-        Table { name: "item".to_string(), column: column.iter().map(|(name, datatype)| (name.to_string(), datatype.to_string())).collect(), key: Some("id".to_string()), only: None, owner: vec!["created_by_id".to_string()] }
+        Table { name: "item".to_string(), column: column.iter().map(|(name, datatype)| (name.to_string(), datatype.to_string())).collect(), key: Some("id".to_string()), not_null: vec!["id".to_string()], only: None, owner: vec!["created_by_id".to_string()] }
     }
 
     // the tables a relation may reach: `item` itself, and `note`, whose rows belong to an item
@@ -635,7 +649,7 @@ mod tests {
         let note = [("id", "bigint"), ("item_id", "bigint"), ("text", "text"), ("score", "integer"), ("data", "jsonb")];
         let mut tables = Tables::new();
         tables.insert("item", table());
-        tables.insert("note", Table { name: "note".to_string(), column: note.iter().map(|(name, datatype)| (name.to_string(), datatype.to_string())).collect(), key: Some("id".to_string()), only: None, owner: vec!["created_by_id".to_string()] });
+        tables.insert("note", Table { name: "note".to_string(), column: note.iter().map(|(name, datatype)| (name.to_string(), datatype.to_string())).collect(), key: Some("id".to_string()), not_null: vec!["id".to_string()], only: None, owner: vec!["created_by_id".to_string()] });
         tables
     }
 
@@ -741,16 +755,21 @@ mod tests {
     fn the_next_page_starts_after_the_last_row() {
         let after = |last: &[Option<&str>]| URL_SAFE_NO_PAD.encode(serde_json::to_vec(last).unwrap());
         let plan_of = |order: &str, last: &[Option<&str>]| plan(&table(), &tables(), &request(Some("id"), None, Some(order), None, Some(&after(last)))).unwrap();
-        // descending: the rows before the last one; the key breaks a tie
+        // descending: the rows before the last one; the key breaks a tie. Where the page begins in
+        // the first column is said alone, in front, so an index on it starts there
         let plan = plan_of("role desc", &[Some("2"), Some("9")]);
-        assert!(plan.sql.contains(r#"WHERE ((t."role" < ($1::text)::smallint) OR (t."role" = ($2::text)::smallint AND t."id" < ($3::text)::bigint)) ORDER BY t."role" DESC, t."id" DESC"#), "{}", plan.sql);
-        assert_eq!(plan.values[..3], ["2", "2", "9"]);
-        // ascending: an empty value comes last, so after a value come the greater ones and the empty ones
+        assert!(plan.sql.contains(r#"WHERE t."role" <= ($1::text)::smallint AND ((t."role" < ($2::text)::smallint) OR (t."role" = ($3::text)::smallint AND t."id" < ($4::text)::bigint)) ORDER BY t."role" DESC, t."id" DESC"#), "{}", plan.sql);
+        assert_eq!(plan.values[..4], ["2", "2", "2", "9"]);
+        // ascending: an empty value comes last, so after a value come the greater ones and the
+        // empty ones; the key is never empty, so nothing is said of that
         let plan = plan_of("name", &[Some("ravi"), Some("9")]);
-        assert!(plan.sql.contains(r#"WHERE (((t."name" > ($1::text)::text OR t."name" IS NULL)) OR (t."name" = ($2::text)::text AND (t."id" > ($3::text)::bigint OR t."id" IS NULL)))"#), "{}", plan.sql);
+        assert!(plan.sql.contains(r#"WHERE (((t."name" > ($1::text)::text OR t."name" IS NULL)) OR (t."name" = ($2::text)::text AND t."id" > ($3::text)::bigint))"#), "{}", plan.sql);
+        // the key alone, ascending: one comparison an index starts from
+        let plan = plan_of("id", &[Some("9")]);
+        assert!(plan.sql.contains(r#"WHERE ((t."id" > ($1::text)::bigint)) ORDER BY t."id" LIMIT"#), "{}", plan.sql);
         // after an empty value, ascending, only its ties are left
         let plan = plan_of("name", &[None, Some("9")]);
-        assert!(plan.sql.contains(r#"WHERE ((FALSE) OR (t."name" IS NULL AND (t."id" > ($1::text)::bigint OR t."id" IS NULL)))"#), "{}", plan.sql);
+        assert!(plan.sql.contains(r#"WHERE ((FALSE) OR (t."name" IS NULL AND t."id" > ($1::text)::bigint))"#), "{}", plan.sql);
         // a cursor of another list, or not a cursor at all
         assert_eq!(refused(request(None, None, Some("role"), None, Some(&after(&[Some("1")])))), "after does not belong to this list: start from the first page");
         assert_eq!(refused(request(None, None, None, None, Some("not a cursor"))), "after does not belong to this list: start from the first page");
