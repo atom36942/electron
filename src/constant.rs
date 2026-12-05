@@ -1,4 +1,106 @@
-// Electron's built-in values. Not settings: changing one means a new build.
+// Electron's built-in values, in two sections. 1, Tunable: the few a deployer may change with an
+// optional `constant_*` line of `.env`. 2, Fixed: everything else; changing one means a new build.
+
+// ================================================================================================
+// 1. Tunable
+// ================================================================================================
+// A value is here when a deployer has a reason of their own to change it (how long a log is kept,
+// how long a login lasts, how much one call may read) and every value of its range is safe. Each
+// is declared once, in `tunable!` below: its name, the name the code reads it by, its type, its
+// default, its minimum, its maximum and its unit. That one declaration is the default, what
+// startup checks a written value against (`load.rs`) and what the code reads (`tuned().<name>`).
+// Its key in `.env` is its name in lowercase behind ENV_CONSTANT_KEY_PREFIX
+// (`constant_log_retention_day=90`); not written, the default holds.
+
+pub struct Tunable {
+    pub name: &'static str,
+    pub default: u64,
+    pub min: u64,
+    pub max: u64,
+    pub unit: &'static str,
+}
+
+impl Tunable {
+    pub fn key(&self) -> String {
+        format!("{ENV_CONSTANT_KEY_PREFIX}{}", self.name.to_lowercase())
+    }
+}
+
+// From the one list: TUNABLE (what startup checks and the documentation lists) and `Tuned` (the
+// values the server runs with, each of the type its use needs).
+macro_rules! tunable {
+    ($($name:ident $field:ident: $kind:ty = $default:literal, $min:literal, $max:literal, $unit:literal;)*) => {
+        pub const TUNABLE: &[Tunable] = &[$(Tunable { name: stringify!($name), default: $default, min: $min, max: $max, unit: $unit }),*];
+
+        pub struct Tuned {
+            $(pub $field: $kind),*
+        }
+
+        impl Tuned {
+            const DEFAULT: Tuned = Tuned { $($field: $default),* };
+
+            // `values`: one for each entry of TUNABLE, in its order, each within its range
+            pub fn new(values: &[u64]) -> Tuned {
+                let mut values = values.iter();
+                Tuned { $($field: values.next().and_then(|value| <$kind>::try_from(*value).ok()).unwrap_or($default)),* }
+            }
+        }
+
+        #[cfg(test)]
+        const TUNABLE_FIELD: &[&str] = &[$(stringify!($field)),*];
+    };
+}
+
+tunable! {
+    // rows of `log_api` older than this are deleted, once at start and then every
+    // LOG_RETENTION_CHECK_SEC; it is also the most days a user's usage may cover
+    LOG_RETENTION_DAY log_retention_day: i32 = 30, 1, 3650, "days";
+    // short on purpose: a token route in `token` mode reads nothing, so a deactivated user, or a role
+    // or permission taken away, is stopped when this token ends; the refresh token keeps the login.
+    // The longest access token is the shortest refresh token, so the first never outlives the second
+    ACCESS_TOKEN_EXPIRE_SEC access_token_expire_sec: u64 = 3600, 300, 86_400, "seconds";
+    REFRESH_TOKEN_EXPIRE_SEC refresh_token_expire_sec: u64 = 2_592_000, 86_400, 31_536_000, "seconds";
+    // read: the rows one call answers when it names no `limit`, and the most it may ask for (a
+    // read of a table, a group, a conversation, an admin's query); startup refuses a default above the most
+    READ_LIMIT_DEFAULT read_limit_default: usize = 100, 1, 10_000, "rows";
+    READ_LIMIT_MAX read_limit_max: usize = 1000, 1, 10_000, "rows";
+    // export: the most rows one file holds, which is also what its `limit` may ask for
+    EXPORT_ROW_MAX export_row_max: usize = 1_000_000, 1, 10_000_000, "rows";
+    // a create that asks to be written later (`buffer.rs`): how often the rows that wait are
+    // written whatever their number, so also the most a killed server loses of them
+    OBJECT_BUFFER_FLUSH_SEC object_buffer_flush_sec: u64 = 5, 1, 60, "seconds";
+    // a project's static files, all together: they are kept in memory (STATIC_FILE_BYTES_MAX
+    // bounds one file)
+    STATIC_MB_MAX static_mb_max: usize = 64, 1, 512, "MB";
+    // the pool's connections. Its minimum is its default: POSTGRES_SHARED_* of them are the shared
+    // lanes, whose sizes were measured together, and the rest serve what needs a connection alone
+    // (a transaction, an export, a read not yet known to be quick). So a larger pool only adds
+    // connections of the second kind, and a smaller one would leave them too few
+    POSTGRES_POOL_SIZE_MAX postgres_pool_size_max: usize = 32, 32, 512, "connections";
+}
+
+// Set once, at startup, before anything reads a value (`tune`, from `main`); never changed after.
+// Where it was not set (the unit tests), every value is its default.
+static TUNED: std::sync::OnceLock<Tuned> = std::sync::OnceLock::new();
+
+pub fn tune(tuned: Tuned) {
+    let _ = TUNED.set(tuned);
+}
+
+pub fn tuned() -> &'static Tuned {
+    TUNED.get().unwrap_or(&Tuned::DEFAULT)
+}
+
+// ================================================================================================
+// 2. Fixed
+// ================================================================================================
+// Not set from outside, each for one of four reasons. It is a name code and files agree on (a
+// route, a table, a column, a file, a header, a key of a project's file): changed alone, the two
+// no longer meet. It is a format (the datatypes, the kinds of static file, the method codes of
+// the log). It guards (the password hash, the least length of a secret, the browser protections,
+// PgWeb's hosts, the timeouts that stop a statement): weakened by a line of `.env`, nothing would
+// say so. Or other constants are made from it when the program is built, or were measured
+// together with it (the shared lanes of the pool, the sizes that are a list's length).
 
 // the words Electron may be started with; each prints and ends: what a start would change in the
 // database, what every project inherits, and how a project is built
@@ -31,6 +133,8 @@ pub const RESPONSE_STATUS_FAILURE: u8 = 0;
 // env
 pub const ENV_FILE: &str = ".env";
 pub const ENV_KEY_PREFIX: &str = "config_";
+// the optional keys of `.env`: a tunable constant's name in lowercase behind this
+pub const ENV_CONSTANT_KEY_PREFIX: &str = "constant_";
 // The four files beside `.env`, in the folder Electron is started from.
 pub const SCHEMA_FILE: &str = "schema.json";
 pub const API_FILE: &str = "api.json";
@@ -45,13 +149,13 @@ pub const TOKEN_SECRET_KEY_LENGTH_MIN: usize = 32;
 pub const ROOT_USER_PASSWORD_LENGTH_MIN: usize = 8;
 
 // postgres
-pub const POSTGRES_POOL_SIZE_MAX: usize = 32;
 // how many prepared statements one connection keeps (`postgres::kept`)
 pub const POSTGRES_STATEMENT_KEPT_MAX: usize = 256;
 // how many of the pool's connections are shared by the statements that stand alone
 // (`postgres::Shared`): by the ones found by a key, by the ones that write a row, and by the reads
 // of a table; the rest of the pool is for what needs a connection alone. And how many statements
-// may be in flight on each
+// may be in flight on each. Fixed, while the pool's size is tunable: the three were measured
+// together, and the pool's least size leaves the rest its connections (a test holds it)
 pub const POSTGRES_SHARED_KEYED_MAX: usize = 8;
 pub const POSTGRES_SHARED_WRITE_MAX: usize = 8;
 pub const POSTGRES_SHARED_READ_MAX: usize = 8;
@@ -117,12 +221,13 @@ pub const ROUTE_PATH_TAKEN: [&str; 2] = ["/page/", "/static/"];
 pub const ROUTE_SQL_BYTES_MAX: usize = 64 * 1024;
 // a project's static files (`function/page.rs`): the folder they are in, the file that makes a
 // folder of it a page, and what a file may be by its name's ending. All are kept in memory, so
-// they are bounded: one file, all together, how many, and how deep the folders go
+// they are bounded: one file, all together (STATIC_MB_MAX, tunable), how many, and how deep the folders go
 pub const STATIC_FOLDER: &str = "static";
 pub const PAGE_INDEX: &str = "index.html";
 pub const STATIC_KIND: [(&str, &str); 18] = [("html", "text/html; charset=utf-8"), ("css", "text/css; charset=utf-8"), ("js", "text/javascript; charset=utf-8"), ("mjs", "text/javascript; charset=utf-8"), ("json", "application/json"), ("map", "application/json"), ("txt", "text/plain; charset=utf-8"), ("csv", "text/csv; charset=utf-8"), ("svg", "image/svg+xml"), ("png", "image/png"), ("jpg", "image/jpeg"), ("jpeg", "image/jpeg"), ("gif", "image/gif"), ("webp", "image/webp"), ("ico", "image/x-icon"), ("woff2", "font/woff2"), ("woff", "font/woff"), ("ttf", "font/ttf")];
 pub const STATIC_FILE_BYTES_MAX: usize = 5 * 1024 * 1024;
-pub const STATIC_BYTES_MAX: usize = 64 * 1024 * 1024;
+// the bytes of one MB: STATIC_MB_MAX is written in MB and compared in bytes
+pub const MB_BYTES: usize = 1024 * 1024;
 pub const STATIC_FILES_MAX: usize = 2000;
 pub const STATIC_DEPTH_MAX: usize = 8;
 
@@ -153,9 +258,9 @@ pub const OBJECT_LIST_KEY: &str = "obj_list";
 pub const OBJECT_LIST_MAX: usize = 100;
 // a create that asks to be written later (`buffer.rs`): what the caller sends for it; the most a
 // table's `buffer_rows` in access.json may be (that many of its rows waiting are written at
-// once), and how often the rows that wait are written whatever their number; how many one statement writes; the most that may wait in all (a create
-// past it is refused, never dropped); and how often the last write is tried as the server stops,
-// with what pause
+// once; how often they are written whatever their number is OBJECT_BUFFER_FLUSH_SEC, tunable); how
+// many one statement writes; the most that may wait in all (a create past it is refused, never
+// dropped); and how often the last write is tried as the server stops, with what pause
 pub const OBJECT_MODE_KEY: &str = "mode";
 pub const OBJECT_MODE_NOW: &str = "now";
 pub const OBJECT_MODE_BUFFER: &str = "buffer";
@@ -163,7 +268,6 @@ pub const OBJECT_MODE: [&str; 2] = [OBJECT_MODE_NOW, OBJECT_MODE_BUFFER];
 // what a create that is written later answers
 pub const OBJECT_BUFFERED: &str = "buffered";
 pub const OBJECT_BUFFER_ROWS_LIMIT: usize = 10_000;
-pub const OBJECT_BUFFER_FLUSH_SEC: u64 = 5;
 pub const OBJECT_BUFFER_STATEMENT_ROWS: usize = 1000;
 pub const OBJECT_BUFFER_ROWS_MAX: usize = 100_000;
 pub const OBJECT_BUFFER_STOP_TRIES: u32 = 3;
@@ -180,11 +284,7 @@ pub const USERS_SYSTEM_COLUMN: [&str; 2] = ["password_changed_at", "last_active_
 // permissions, deactivating and activating), so the server does not start when one is missing there.
 pub const USERS_UPDATE_BLOCKED_COLUMN: [&str; 7] = ["username", "password", "role", "permissions", "deactivated_at", "deactivated_by_id", "deactivated_reason"];
 
-// token
-// short on purpose: a token route in `token` mode reads nothing, so a deactivated user, or a role
-// or permission taken away, is stopped when this token ends; the refresh token keeps the login
-pub const ACCESS_TOKEN_EXPIRE_SEC: u64 = 3600;
-pub const REFRESH_TOKEN_EXPIRE_SEC: u64 = 30 * 24 * 3600;
+// token (how long each lives is tunable: ACCESS_TOKEN_EXPIRE_SEC, REFRESH_TOKEN_EXPIRE_SEC)
 // a refresh token made up to this long before a password change still works: the two clocks differ
 pub const TOKEN_CLOCK_TOLERANCE_SEC: u64 = 5;
 
@@ -197,8 +297,7 @@ pub const LOG_FLUSH_SEC: u64 = 5;
 // the most lines held while the database cannot be reached; beyond it the oldest are dropped
 pub const LOG_BUFFER_ROWS_MAX: usize = 50_000;
 pub const LOG_ERROR_LENGTH_MAX: usize = 500;
-// rows older than this are deleted, once at start and then every LOG_RETENTION_CHECK_SEC
-pub const LOG_RETENTION_DAY: i32 = 30;
+// rows older than LOG_RETENTION_DAY (tunable) are deleted, once at start and then this often
 pub const LOG_RETENTION_CHECK_SEC: u64 = 24 * 3600;
 // how many old rows one statement of the cleanup deletes
 pub const LOG_RETENTION_BATCH_ROWS: i64 = 10_000;
@@ -206,9 +305,7 @@ pub const LOG_TABLE: &str = "log_api";
 // the code of each method in `log_api.method`; HEAD is logged as the GET it is answered by
 pub const LOG_METHOD: [(&str, i16); 5] = [("GET", 1), ("POST", 2), ("PUT", 3), ("PATCH", 4), ("DELETE", 5)];
 
-// read: a route that reads rows of a table
-pub const READ_LIMIT_DEFAULT: usize = 100;
-pub const READ_LIMIT_MAX: usize = 1000;
+// read: a route that reads rows of a table (how many: READ_LIMIT_DEFAULT, READ_LIMIT_MAX, tunable)
 // the most conditions one filter may hold, and the most values one list in it
 pub const READ_FILTER_MAX: usize = 20;
 pub const READ_LIST_MAX: usize = 1000;
@@ -229,10 +326,9 @@ pub const IMPORT_TIMEOUT_SEC: u64 = 300;
 // how long it may run before it is stopped (every matching row is read, so it is bounded by time).
 pub const GROUP_COLUMN_MAX: usize = 3;
 pub const GROUP_TIMEOUT_SEC: u64 = 5;
-// export: a read sent as a CSV file. The most rows one file holds (also what `limit` may ask
-// for), how the rows are passed on (in chunks, a few waiting when the caller is slow), and how
-// long one export may run before it is stopped.
-pub const EXPORT_ROW_MAX: usize = 1_000_000;
+// export: a read sent as a CSV file (the most rows of one: EXPORT_ROW_MAX, tunable). How the rows
+// are passed on (in chunks, a few waiting when the caller is slow), and how long one export may
+// run before it is stopped.
 pub const EXPORT_CHUNK_BYTES: usize = 65536;
 pub const EXPORT_QUEUE_CHUNKS: usize = 16;
 pub const EXPORT_TIMEOUT_SEC: u64 = 300;
@@ -329,3 +425,52 @@ pub const PGWEB_INSERT_ROWS: usize = 500;
 pub const PGWEB_CHUNK_BYTES: usize = 65536;
 // a download waits when this many chunks are not yet taken by the browser, so a slow one never fills the memory
 pub const PGWEB_STREAM_QUEUE_CHUNKS: usize = 16;
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    // The code reads a tunable by its name in lowercase, and unset it is its default.
+    #[test]
+    fn every_tunable_is_read_by_its_name_and_starts_at_its_default() {
+        assert_eq!(TUNABLE.iter().map(|tunable| tunable.name.to_lowercase()).collect::<Vec<_>>(), TUNABLE_FIELD);
+        for tunable in TUNABLE {
+            assert!(tunable.min <= tunable.default && tunable.default <= tunable.max, "{}", tunable.name);
+        }
+        assert_eq!((tuned().log_retention_day, tuned().refresh_token_expire_sec, tuned().read_limit_max, tuned().static_mb_max), (30, 30 * 24 * 3600, 1000, 64));
+        // the values are taken in the order of the list
+        let defaults: Vec<u64> = TUNABLE.iter().map(|tunable| tunable.default).collect();
+        let tuned = Tuned::new(&[&[90], &defaults[1..]].concat());
+        assert_eq!((tuned.log_retention_day, tuned.access_token_expire_sec, tuned.postgres_pool_size_max), (90, 3600, 32));
+    }
+
+    // What the documents say of the tunables is the list: the agent guide's table whole, and the
+    // project guide's key, default and range; neither lists one more.
+    #[test]
+    fn the_documents_list_the_tunables_as_they_are() {
+        let agents = include_str!("../AGENTS.md");
+        let guide = include_str!("../GUIDE.md");
+        for tunable in TUNABLE {
+            let Tunable { name, default, min, max, unit } = *tunable;
+            let key = tunable.key();
+            assert!(agents.contains(&format!("| `{name}` | `{key}` | {default} | {min} to {max} | {unit} |")), "AGENTS.md: {name}");
+            assert!(guide.contains(&format!("| `{key}` | {default} | {min} to {max} | ")), "GUIDE.md: {key}");
+        }
+        assert_eq!((agents.matches("| `constant_").count(), guide.matches("| `constant_").count()), (TUNABLE.len(), TUNABLE.len()));
+    }
+
+    // The smallest pool still holds every shared lane, the exports that may run at once and the
+    // connections kept warm for what needs one alone.
+    #[test]
+    fn the_smallest_pool_leaves_connections_for_what_needs_one_alone() {
+        let pool = TUNABLE.iter().find(|tunable| tunable.name == "POSTGRES_POOL_SIZE_MAX").unwrap();
+        assert!(usize::try_from(pool.min).unwrap() >= POSTGRES_SHARED_KEYED_MAX + POSTGRES_SHARED_WRITE_MAX + POSTGRES_SHARED_READ_MAX + EXPORT_CONCURRENT_MAX + POSTGRES_POOL_WARM_ALONE);
+    }
+
+    // An access token never outlives its refresh token, whatever the two are set to.
+    #[test]
+    fn the_longest_access_token_is_no_longer_than_the_shortest_refresh_token() {
+        let of = |name: &str| TUNABLE.iter().find(|tunable| tunable.name == name).unwrap();
+        assert!(of("ACCESS_TOKEN_EXPIRE_SEC").max <= of("REFRESH_TOKEN_EXPIRE_SEC").min);
+    }
+}

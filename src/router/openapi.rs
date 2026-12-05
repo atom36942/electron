@@ -4,7 +4,7 @@
 use serde_json::{json, Map, Value};
 
 use crate::constant::{API_TITLE, OPENAPI_VERSION};
-use crate::router::input::{Input, Kind};
+use crate::router::input::{Input, Kind, Unsent};
 use crate::router::middleware::Api;
 
 pub const PAGE_NAME: &str = "api";
@@ -33,7 +33,7 @@ fn kind(kind: Kind) -> Value {
 // A field's schema with what the route uses when it is not sent, so the page can show it.
 fn schema(field: &crate::router::input::Field) -> Value {
     let mut schema = kind(field.kind);
-    if let Some(default) = field.default {
+    if let Some(default) = field.default.map(Unsent::text) {
         schema["default"] = if field.kind == Kind::Int { default.parse::<i64>().map_or(json!(default), |number| json!(number)) } else { json!(default) };
     }
     if !field.options.is_empty() {
@@ -148,8 +148,8 @@ mod tests {
         assert_eq!(document["paths"]["/a"]["get"]["security"], json!([]));
         assert_eq!(operation["x-rate-limit"], json!({"limit": 5, "window_sec": 60}));
         assert_eq!(operation["parameters"], json!([{"name": "name", "in": "path", "required": true, "schema": {"type": "string"}}]));
-        assert_eq!(schema(&Field { name: "limit", kind: Kind::Int, is_required: false, default: Some("100"), options: &[] }), json!({"type": "integer", "default": 100}));
-        assert_eq!(schema(&Field { name: "order", kind: Kind::Text, is_required: false, default: Some("id desc"), options: &[] }), json!({"type": "string", "default": "id desc"}));
+        assert_eq!(schema(&Field { name: "limit", kind: Kind::Int, is_required: false, default: Some(Unsent::Fixed("100")), options: &[] }), json!({"type": "integer", "default": 100}));
+        assert_eq!(schema(&Field { name: "order", kind: Kind::Text, is_required: false, default: Some(Unsent::Fixed("id desc")), options: &[] }), json!({"type": "string", "default": "id desc"}));
         let schema = &operation["requestBody"]["content"]["application/json"]["schema"];
         assert_eq!(schema["required"], json!(["action"]));
         assert_eq!(schema["properties"]["note"]["type"], "string");

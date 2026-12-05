@@ -11,7 +11,7 @@ use axum::http::StatusCode;
 use serde_json::Value;
 use tokio_postgres::types::ToSql;
 
-use crate::constant::{READ_LIMIT_DEFAULT, READ_LIMIT_MAX};
+use crate::constant::tuned;
 use crate::router::response::Failure;
 use crate::AppState;
 
@@ -83,11 +83,11 @@ impl Query {
     }
 
     fn limit(&self) -> Result<i64, Failure> {
-        let max = i64::try_from(READ_LIMIT_MAX).unwrap_or(i64::MAX);
+        let max = i64::try_from(tuned().read_limit_max).unwrap_or(i64::MAX);
         match self.number("limit")? {
-            None => Ok(i64::try_from(READ_LIMIT_DEFAULT).unwrap_or(max)),
+            None => Ok(i64::try_from(tuned().read_limit_default).unwrap_or(max)),
             Some(limit) if (1..=max).contains(&limit) => Ok(limit),
-            Some(_) => Err(refuse(format!("limit is a number from 1 to {READ_LIMIT_MAX}"))),
+            Some(_) => Err(refuse(format!("limit is a number from 1 to {}", tuned().read_limit_max))),
         }
     }
 }

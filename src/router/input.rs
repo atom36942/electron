@@ -28,11 +28,28 @@ pub struct Field {
     pub name: &'static str,
     pub kind: Kind,
     pub is_required: bool,
-    // what the route uses when the field is not sent, written as it would be sent: shown by the API list
-    pub default: Option<&'static str>,
+    // what the route uses when the field is not sent: shown by the API list
+    pub default: Option<Unsent>,
     // the only values it takes, where they are a fixed few: the API list shows them as a choice.
     // Empty: any value of its kind. (The route itself refuses another value.)
     pub options: &'static [&'static str],
+}
+
+// What a route uses for a field that is not sent, written as it would be sent: a fixed text, or a
+// tunable constant's value, known once the settings are read (the API list is made after them).
+#[derive(Clone, Copy)]
+pub enum Unsent {
+    Fixed(&'static str),
+    Tuned(fn() -> String),
+}
+
+impl Unsent {
+    pub fn text(self) -> String {
+        match self {
+            Unsent::Fixed(text) => text.to_string(),
+            Unsent::Tuned(value) => value(),
+        }
+    }
 }
 
 #[derive(Clone, Copy, PartialEq)]

@@ -7,7 +7,7 @@ A folder of files and no code. Electron (the program `electron`) is installed ap
 
 | File | What it holds | Empty |
 |---|---|---|
-| `.env` | The eight settings | never |
+| `.env` | The eight settings, and the constants it tunes | never |
 | `schema.json` | The project's tables and what it adds to Electron's tables: everything here becomes SQL | `{"extension": [], "table": {}, "extend": {}, "sql": {}}` |
 | `meta.json` | Everything else: the words for the codes its columns hold (`label`) and any key of its own; `GET /info` sends it whole | `{"label": {}}` |
 | `api.json` | A route of Electron's it changes; a route of its own | `{}` |
@@ -28,7 +28,7 @@ A folder of files and no code. Electron (the program `electron`) is installed ap
 - Never start a project against a real database to try something: use a throwaway local one.
 
 ## Settings (`.env`)
-One `key=value` per line, no quotes, all eight mandatory. With no `.env` file the same keys are read from the process environment (how a host passes them).
+One `key=value` per line, no quotes. The eight `config_*` keys are all mandatory; the `constant_*` keys below are optional. With no `.env` file the same keys are read from the process environment (how a host passes them). A key written twice, and a key that is neither, stops the start.
 
 | Key | Value |
 |---|---|
@@ -42,6 +42,22 @@ One `key=value` per line, no quotes, all eight mandatory. With no `.env` file th
 | `config_root_page` | What `/` shows: `none`, `api`, `pgweb`, `monitor`, or a page of the project |
 
 The port is 3000, or the environment variable `PORT`.
+
+A constant of Electron that a deployer may tune is an optional line. Not written, its default holds. Written, it is a whole number within its range, else the start stops and names it. Write one only when the project needs another value.
+
+| Key | Default | Range | What |
+|---|---|---|---|
+| `constant_log_retention_day` | 30 | 1 to 3650 | Days a row of `log_api` is kept |
+| `constant_access_token_expire_sec` | 3600 | 300 to 86400 | Seconds an access token lasts |
+| `constant_refresh_token_expire_sec` | 2592000 | 86400 to 31536000 | Seconds a refresh token lasts |
+| `constant_read_limit_default` | 100 | 1 to 10000 | Rows a read answers when it names no `limit`; never above the next |
+| `constant_read_limit_max` | 1000 | 1 to 10000 | The most rows a read's `limit` may ask for |
+| `constant_export_row_max` | 1000000 | 1 to 10000000 | The most rows of one exported file |
+| `constant_object_buffer_flush_sec` | 5 | 1 to 60 | Seconds between two writes of the rows created with `mode=buffer` |
+| `constant_static_mb_max` | 64 | 1 to 512 | MB the files of `static/` may hold together |
+| `constant_postgres_pool_size_max` | 32 | 32 to 512 | Connections of the pool; more only serve transactions, exports and slow reads |
+
+Every other value of Electron is fixed. The start prints a line for each constant that is not its default.
 
 ## Tables (`schema.json`)
 At every start the database is made to match the file: what is missing is added, and no table or column is ever removed.

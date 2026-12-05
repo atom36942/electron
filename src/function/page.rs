@@ -8,7 +8,7 @@
 use std::collections::HashMap;
 use std::path::Path;
 
-use crate::constant::{STATIC_BYTES_MAX, STATIC_DEPTH_MAX, STATIC_FILE_BYTES_MAX, STATIC_FILES_MAX, STATIC_FOLDER, PAGE_INDEX, STATIC_KIND};
+use crate::constant::{tuned, MB_BYTES, STATIC_DEPTH_MAX, STATIC_FILE_BYTES_MAX, STATIC_FILES_MAX, STATIC_FOLDER, PAGE_INDEX, STATIC_KIND};
 use crate::router::response::Kept;
 
 pub struct Pages {
@@ -76,8 +76,9 @@ pub fn read(folder: &Path, electron: Vec<(&'static str, Kept)>) -> Result<Pages,
         errors.push(format!("'{STATIC_FOLDER}' holds {} files: {STATIC_FILES_MAX} at most", found.len()));
     }
     let bytes: usize = found.iter().map(|(_, body)| body.len()).sum();
-    if bytes > STATIC_BYTES_MAX {
-        errors.push(format!("'{STATIC_FOLDER}' holds {bytes} bytes: {STATIC_BYTES_MAX} at most (they are kept in memory)"));
+    let bytes_max = tuned().static_mb_max * MB_BYTES;
+    if bytes > bytes_max {
+        errors.push(format!("'{STATIC_FOLDER}' holds {bytes} bytes: {bytes_max} at most (they are kept in memory)"));
     }
     let mut own = Vec::new();
     for (path, body) in found {

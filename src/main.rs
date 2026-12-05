@@ -67,10 +67,12 @@ async fn main() {
         Some(other) => stop(&[format!("'{other}' is not a command: start with no word to serve, with '{}' to see what a start would change in the database, with '{}' to see what every project inherits, or with '{}' to read how a project is built", constant::COMMAND_SCHEMA_PLAN, constant::COMMAND_CORE, constant::COMMAND_GUIDE)]),
     };
     // 1. the settings
-    let load::Loaded { config, source, postgres_schema, meta, api, access, route, signup_role } = match load::read(&router::keys()) {
+    let load::Loaded { config, tuned, tuned_changed, source, postgres_schema, meta, api, access, route, signup_role } = match load::read(&router::keys()) {
         Ok(loaded) => loaded,
         Err(errors) => stop(&errors),
     };
+    // the tunable constants, before anything reads one (the static files below are the first)
+    constant::tune(tuned);
     router::users_columns_set(&postgres_schema, &access);
     // the static files: Electron's three pages, packed inside, and the project's folder `static`
     const HTML: &str = "text/html; charset=utf-8";
@@ -94,11 +96,13 @@ async fn main() {
     println!("electron: config_signup_role={}", config.config_signup_role);
     println!("electron: config_is_behind_proxy={}", config.config_is_behind_proxy);
     println!("electron: config_cors_origin={}", config.config_cors_origin);
+    // a constant is said only when it is not its default
+    tuned_changed.iter().for_each(|changed| println!("electron: {changed}"));
     // checked when the settings were read
     let cors = middleware::Cors::read(&config.config_cors_origin).unwrap_or(middleware::Cors::None);
 
     // 2. postgres
-    let pool = match postgres::pool_create(&config.config_postgres_url, config.config_is_read_only, constant::POSTGRES_POOL_SIZE_MAX, true) {
+    let pool = match postgres::pool_create(&config.config_postgres_url, config.config_is_read_only, constant::tuned().postgres_pool_size_max, true) {
         Ok(pool) => pool,
         Err(error) => stop(&[format!("'config_postgres_url' is {error}")]),
     };

@@ -15,7 +15,7 @@ use axum::http::StatusCode;
 use axum::response::Response;
 use deadpool_postgres::Object;
 
-use crate::constant::{EXPORT_ROW_MAX, QUERY_FILE_NAME, QUERY_TIMEOUT_SEC, READ_LIMIT_MAX};
+use crate::constant::{tuned, QUERY_FILE_NAME, QUERY_TIMEOUT_SEC};
 use crate::router::response::Failure;
 use crate::AppState;
 
@@ -75,7 +75,7 @@ fn rows_of(sql: &str, limit: usize) -> String {
 pub async fn read(app: &AppState, sql: &str) -> Result<Vec<u8>, Failure> {
     let mut client = client(app).await?;
     let sql = checked(&client, sql).await?;
-    let statement = format!("SELECT coalesce(json_agg(row_to_json(q)), '[]')::text FROM ({}) q", rows_of(sql, READ_LIMIT_MAX));
+    let statement = format!("SELECT coalesce(json_agg(row_to_json(q)), '[]')::text FROM ({}) q", rows_of(sql, tuned().read_limit_max));
     // dropped without a commit, the transaction is rolled back
     let transaction = client.build_transaction().read_only(true).start().await.map_err(failed)?;
     transaction.batch_execute(&format!("SET LOCAL statement_timeout = {}", QUERY_TIMEOUT_SEC * 1000)).await.map_err(failed)?;
@@ -92,7 +92,7 @@ pub async fn read(app: &AppState, sql: &str) -> Result<Vec<u8>, Failure> {
 pub async fn export(app: &AppState, sql: &str) -> Result<Response, Failure> {
     let copy_sql = {
         let client = client(app).await?;
-        format!("COPY ({}) TO STDOUT WITH (FORMAT csv, HEADER true)", rows_of(checked(&client, sql).await?, EXPORT_ROW_MAX))
+        format!("COPY ({}) TO STDOUT WITH (FORMAT csv, HEADER true)", rows_of(checked(&client, sql).await?, tuned().export_row_max))
     };
     crate::function::export::csv(&app.pool, copy_sql, QUERY_FILE_NAME, true).await
 }

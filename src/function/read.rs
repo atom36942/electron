@@ -16,7 +16,7 @@ use serde_json::Value;
 use tokio_postgres::types::{ToSql, Type};
 
 use crate::function::encode::{Style, Writer};
-use crate::constant::{EXPORT_ROW_MAX, GROUP_COLUMN_MAX, GROUP_TIMEOUT_SEC, READ_FILTER_MAX, READ_LIMIT_DEFAULT, READ_LIMIT_MAX, READ_LIST_MAX, READ_RELATION_MAX, READ_RELATION_ROWS_DEFAULT, READ_RELATION_ROWS_MAX};
+use crate::constant::{tuned, GROUP_COLUMN_MAX, GROUP_TIMEOUT_SEC, READ_FILTER_MAX, READ_LIST_MAX, READ_RELATION_MAX, READ_RELATION_ROWS_DEFAULT, READ_RELATION_ROWS_MAX};
 use crate::router::response::Failure;
 
 // A table as a route lets it be read: its name, the columns that may be read with their
@@ -267,6 +267,8 @@ fn scalar(value: &Value, column: &str) -> Result<String, String> {
 
 // `column=*`: every column that may be read, the same as not sending `column`.
 pub const COLUMN_ALL: &str = "*";
+// the key of a group's row that says how many rows it stands for
+const GROUP_COUNT: &str = "count";
 // The order of a read that names none, as the API page shows it: the newest first. It is the
 // table's key, which is `id` in every table Electron ships.
 pub const ORDER_DEFAULT: &str = "id desc";
@@ -386,7 +388,7 @@ fn plan(table: &Table, tables: &Tables, request: &Request) -> Result<Plan, Strin
     }
 
     // 5. the limit: one row more is read, to know whether another page follows
-    let (limit_default, limit_max) = if request.is_export { (EXPORT_ROW_MAX, EXPORT_ROW_MAX) } else { (READ_LIMIT_DEFAULT, READ_LIMIT_MAX) };
+    let (limit_default, limit_max) = if request.is_export { (tuned().export_row_max, tuned().export_row_max) } else { (tuned().read_limit_default, tuned().read_limit_max) };
     let limit = match request.limit.as_deref() {
         None => limit_default,
         Some(text) => text.parse::<usize>().ok().filter(|limit| (1..=limit_max).contains(limit)).ok_or_else(|| format!("limit is a number from 1 to {limit_max}"))?,
@@ -504,6 +506,10 @@ fn group_plan(table: &Table, request: &GroupRequest) -> Result<Plan, String> {
         if groups[..position].contains(column) {
             return Err(format!("group: '{column}' is named twice"));
         }
+        // every row of the answer says how many rows it stands for, under this name
+        if *column == GROUP_COUNT {
+            return Err(format!("group: the row already has '{GROUP_COUNT}', how many rows the group holds, so a column of that name cannot be grouped by"));
+        }
         if datatype.ends_with("[]") {
             spread.push_str(&format!(" CROSS JOIN LATERAL unnest(t.\"{column}\") AS \"v{position}\"(v)"));
             by.push(format!("\"v{position}\".v"));
@@ -513,8 +519,8 @@ fn group_plan(table: &Table, request: &GroupRequest) -> Result<Plan, String> {
     }
     let mut selected: Vec<String> = groups.iter().zip(&by).map(|(column, value)| if value.starts_with("t.") { value.clone() } else { format!("{value} AS \"{column}\"") }).collect();
     let mut names: Vec<String> = groups.iter().map(|column| column.to_string()).collect();
-    selected.push("count(*) AS \"count\"".to_string());
-    names.push("count".to_string());
+    selected.push(format!("count(*) AS \"{GROUP_COUNT}\""));
+    names.push(GROUP_COUNT.to_string());
     for (take, of) in [("sum", &request.sum), ("avg", &request.avg), ("min", &request.min), ("max", &request.max)] {
         let Some(column) = of.as_deref().map(str::trim) else { continue };
         let datatype = build.datatype(column)?;
@@ -522,8 +528,9 @@ fn group_plan(table: &Table, request: &GroupRequest) -> Result<Plan, String> {
             return Err(format!("'{take}' cannot be taken of '{column}', a {datatype} column"));
         }
         let name = format!("{column}_{take}");
+        // a column grouped by, the count, or what was taken before it
         if names.contains(&name) {
-            return Err(format!("the row already has '{name}'"));
+            return Err(format!("'{take}' of '{column}' would be '{name}', and the row already has '{name}'"));
         }
         selected.push(format!("{take}(t.\"{column}\") AS \"{name}\""));
         names.push(name);
@@ -542,8 +549,8 @@ fn group_plan(table: &Table, request: &GroupRequest) -> Result<Plan, String> {
         conditions.extend(build.filter(filter)?);
     }
     let limit = match request.limit.as_deref() {
-        None => READ_LIMIT_DEFAULT,
-        Some(text) => text.parse::<usize>().ok().filter(|limit| (1..=READ_LIMIT_MAX).contains(limit)).ok_or_else(|| format!("limit is a number from 1 to {READ_LIMIT_MAX}"))?,
+        None => tuned().read_limit_default,
+        Some(text) => text.parse::<usize>().ok().filter(|limit| (1..=tuned().read_limit_max).contains(limit)).ok_or_else(|| format!("limit is a number from 1 to {}", tuned().read_limit_max))?,
     };
     // one group more is read, to know whether some were left out
     let place = build.value((limit + 1).to_string(), "bigint");
@@ -698,8 +705,8 @@ mod tests {
             r#"COPY (SELECT t."id", t."name" FROM "item" t WHERE t."created_by_id" = (E'7'::text)::bigint AND t."name" = (E'O''Neil \\ x'::text)::text AND t."role" = ANY(ARRAY(SELECT jsonb_array_elements_text((E'["2","3"]'::text)::jsonb))::smallint[]) ORDER BY t."id" DESC LIMIT (E'500'::text)::bigint) TO STDOUT WITH (FORMAT csv, HEADER true)"#
         );
         // every row found, up to what a file may hold; no page and no relation
-        assert!(export("[]", Request::default()).unwrap().contains(&format!("LIMIT (E'{EXPORT_ROW_MAX}'::text)::bigint")));
-        assert_eq!(export("[]", Request { limit: Some((EXPORT_ROW_MAX + 1).to_string()), ..Request::default() }).unwrap_err(), format!("limit is a number from 1 to {EXPORT_ROW_MAX}"));
+        assert!(export("[]", Request::default()).unwrap().contains(&format!("LIMIT (E'{}'::text)::bigint", tuned().export_row_max)));
+        assert_eq!(export("[]", Request { limit: Some((tuned().export_row_max + 1).to_string()), ..Request::default() }).unwrap_err(), format!("limit is a number from 1 to {}", tuned().export_row_max));
         assert_eq!(export("[]", Request { after: Some("x".to_string()), ..Request::default() }).unwrap_err(), "'after' is not accepted: an export sends every row found, as plain columns");
         assert_eq!(export("[]", Request { relation: Some("[]".to_string()), ..Request::default() }).unwrap_err(), "'relation' is not accepted: an export sends every row found, as plain columns");
         // a value 1 and a value 10 each go to their own place
@@ -729,6 +736,13 @@ mod tests {
         assert_eq!(refused(GroupRequest { group: text("role"), min: text("data"), ..GroupRequest::default() }), "'min' cannot be taken of 'data', a jsonb column");
         assert_eq!(refused(GroupRequest { group: text("role"), limit: text("0"), ..GroupRequest::default() }), "limit is a number from 1 to 1000");
         assert_eq!(refused(GroupRequest { group: text("role"), owner: Some(("user_id".to_string(), 7)), ..GroupRequest::default() }), "table 'item' has no owner column 'user_id'");
+        // a row never has a key twice: not a column named as the count is, nor what is taken named as a column grouped by
+        let clash = [("id", "bigint"), ("count", "integer"), ("rating", "integer"), ("rating_sum", "integer")];
+        let clashing = Table { column: clash.iter().map(|(name, datatype)| (name.to_string(), datatype.to_string())).collect(), ..table() };
+        let refused = |request: GroupRequest| group_plan(&clashing, &request).unwrap_err();
+        assert_eq!(refused(GroupRequest { group: text("rating,count"), ..GroupRequest::default() }), "group: the row already has 'count', how many rows the group holds, so a column of that name cannot be grouped by");
+        assert_eq!(refused(GroupRequest { group: text("rating_sum"), sum: text("rating"), ..GroupRequest::default() }), "'sum' of 'rating' would be 'rating_sum', and the row already has 'rating_sum'");
+        assert!(group_plan(&clashing, &GroupRequest { group: text("rating"), sum: text("count"), max: text("rating_sum"), ..GroupRequest::default() }).is_ok());
         assert_eq!(GroupRequest::read(vec![("order".to_string(), "x".to_string())]).err().unwrap(), "'order' is not accepted");
         assert_eq!(GroupRequest::read(vec![("group".to_string(), "a".to_string()), ("group".to_string(), "b".to_string())]).err().unwrap(), "'group' is sent twice");
     }
@@ -737,7 +751,7 @@ mod tests {
     fn a_plain_read_takes_every_column_newest_first() {
         let plan = plan(&table(), &tables(), &Request::default()).unwrap();
         assert_eq!(plan.sql, r#"SELECT t."id", t."name", t."role", t."created_at", t."tags", t."data", t."id"::text FROM "item" t ORDER BY t."id" DESC LIMIT ($1::text)::bigint"#);
-        assert_eq!((plan.values, plan.limit, plan.keys), (vec![(READ_LIMIT_DEFAULT + 1).to_string()], READ_LIMIT_DEFAULT, 1));
+        assert_eq!((plan.values, plan.limit, plan.keys), (vec![(tuned().read_limit_default + 1).to_string()], tuned().read_limit_default, 1));
     }
 
     #[test]
@@ -815,7 +829,7 @@ mod tests {
         assert_eq!(refused(request(None, None, Some("tags"), None, None)), "order: 'tags' is a list or JSON column");
         assert_eq!(refused(request(None, None, Some("role sideways"), None, None)), "order 'role sideways' is a column, then asc or desc");
         assert_eq!(refused(request(None, None, Some("role, role desc"), None, None)), "order: 'role' is named twice");
-        assert_eq!(refused(request(None, None, None, Some("0"), None)), format!("limit is a number from 1 to {READ_LIMIT_MAX}"));
+        assert_eq!(refused(request(None, None, None, Some("0"), None)), format!("limit is a number from 1 to {}", tuned().read_limit_max));
         assert_eq!(Request::read(vec![("page".to_string(), "2".to_string())]).err(), Some("'page' is not accepted".to_string()));
         assert_eq!(Request::read(vec![("limit".to_string(), "2".to_string()), ("limit".to_string(), "3".to_string())]).err(), Some("'limit' is sent twice".to_string()));
     }

@@ -1,10 +1,11 @@
-// Loads the settings declared in `config.rs`, and the project's four files beside them: `schema.json`, `meta.json`,
-// `api.json` and `access.json`, each laid on Electron's own (`core`) before it is read and checked.
+// Loads the settings declared in `config.rs` and the tunable constants a deployer set (`constant.rs`,
+// TUNABLE), and the project's four files beside them: `schema.json`, `meta.json`, `api.json` and
+// `access.json`, each laid on Electron's own (`core`) before it is read and checked.
 
 use std::collections::BTreeMap;
 
 use crate::config::Config;
-use crate::constant::{ACCESS_FILE, CACHE_TTL_SEC_MAX, API_FILE, API_METHOD, ENV_FILE, ENV_KEY_PREFIX, META_FILE, ROOT_USER_PASSWORD_LENGTH_MIN, ROOT_USER_ROLE, SCHEMA_FILE, SIGNUP_ROLE_NONE, TOKEN_SECRET_KEY_LENGTH_MIN};
+use crate::constant::{Tunable, Tuned, ACCESS_FILE, CACHE_TTL_SEC_MAX, API_FILE, API_METHOD, ENV_CONSTANT_KEY_PREFIX, ENV_FILE, ENV_KEY_PREFIX, META_FILE, ROOT_USER_PASSWORD_LENGTH_MIN, ROOT_USER_ROLE, ROUTE_FOLDER, SCHEMA_FILE, SIGNUP_ROLE_NONE, TOKEN_SECRET_KEY_LENGTH_MIN, TUNABLE};
 use crate::router::middleware::{Api, Entry, UserCheckMode};
 use crate::postgres::schema::{self, Schema};
 
@@ -28,6 +29,10 @@ pub enum Source {
 // What startup gets: the settings, and the four files beside them.
 pub struct Loaded {
     pub config: Config,
+    // every tunable constant: as set, or its default
+    pub tuned: Tuned,
+    // the ones set to another value than their default, each as a line for the start to print
+    pub tuned_changed: Vec<String>,
     pub source: Source,
     pub postgres_schema: Schema,
     pub api: Api,
@@ -47,12 +52,16 @@ pub fn read(route_keys: &[String]) -> Result<Loaded, Vec<String>> {
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => (environment_pairs(), Source::Environment),
         Err(error) => return Err(vec![format!("{ENV_FILE} cannot be read: {error}")]),
     };
-    let (config, signup_role) = check(pairs)?;
+    let Checked { config, signup_role, tuned, tuned_changed } = check(pairs)?;
     let postgres_schema = schema_read(SCHEMA_FILE)?;
     let meta = crate::core::meta(&file_text(META_FILE)?, &postgres_schema).map_err(|errors| named(META_FILE, errors))?;
     let (api, route) = api_read(API_FILE, route_keys)?;
+    let unused = crate::function::route::unused(std::path::Path::new(ROUTE_FOLDER), &route);
+    if !unused.is_empty() {
+        return Err(unused);
+    }
     let access = access_read(ACCESS_FILE, &postgres_schema)?;
-    Ok(Loaded { config, source, postgres_schema, meta, api, access, route, signup_role })
+    Ok(Loaded { config, tuned, tuned_changed, source, postgres_schema, meta, api, access, route, signup_role })
 }
 
 // Blank lines and lines starting with `#` are skipped. The value is everything after the first
@@ -84,18 +93,31 @@ fn file_pairs(text: &str) -> Result<Vec<(String, String)>, Vec<String>> {
 fn environment_pairs() -> Vec<(String, String)> {
     std::env::vars_os()
         .filter_map(|(key, value)| Some((key.into_string().ok()?, value.into_string().ok()?)))
-        .filter(|(key, _)| key.starts_with(ENV_KEY_PREFIX))
+        .filter(|(key, _)| key.starts_with(ENV_KEY_PREFIX) || key.starts_with(ENV_CONSTANT_KEY_PREFIX))
         .collect()
 }
 
-// The keys themselves.
-fn check(pairs: Vec<(String, String)>) -> Result<(Config, Vec<i16>), Vec<String>> {
+// What the keys hold, once every one is checked.
+struct Checked {
+    config: Config,
+    signup_role: Vec<i16>,
+    tuned: Tuned,
+    tuned_changed: Vec<String>,
+}
+
+// The keys themselves: the eight settings, all mandatory, and the tunable constants, all optional.
+fn check(pairs: Vec<(String, String)>) -> Result<Checked, Vec<String>> {
     let mut errors = Vec::new();
+    let tunable: Vec<String> = TUNABLE.iter().map(Tunable::key).collect();
     for (position, (key, _)) in pairs.iter().enumerate() {
-        if !KEYS.contains(&key.as_str()) {
-            errors.push(format!("unknown key '{key}': only {} are accepted", KEYS.join(", ")));
-        } else if pairs[..position].iter().any(|(earlier, _)| earlier == key) {
-            errors.push(format!("key '{key}' is set twice"));
+        if tunable.contains(key) || KEYS.contains(&key.as_str()) {
+            if pairs[..position].iter().any(|(earlier, _)| earlier == key) {
+                errors.push(format!("key '{key}' is set twice"));
+            }
+        } else if key.starts_with(ENV_CONSTANT_KEY_PREFIX) {
+            errors.push(format!("unknown key '{key}': the constants that may be set are {}", tunable.join(", ")));
+        } else {
+            errors.push(format!("unknown key '{key}': only {} are accepted, and the optional {ENV_CONSTANT_KEY_PREFIX} keys", KEYS.join(", ")));
         }
     }
     let value = |name: &str| pairs.iter().find(|(key, _)| key == name).map(|(_, value)| value.clone()).unwrap_or_default();
@@ -152,10 +174,30 @@ fn check(pairs: Vec<(String, String)>) -> Result<(Config, Vec<i16>), Vec<String>
     }
     // what `/` answers: "ok", or a page; which pages there are is known once the project's are read (`main`)
     let root_page = value(KEY_ROOT_PAGE);
+    // a tunable not written keeps its default; one written is a whole number within its range
+    let (mut values, mut tuned_changed) = (Vec::new(), Vec::new());
+    for (constant, key) in TUNABLE.iter().zip(&tunable) {
+        let Tunable { default, min, max, unit, .. } = *constant;
+        let value = match pairs.iter().find(|(written, _)| written == key) {
+            None => default,
+            Some((_, text)) => text.parse::<u64>().ok().filter(|value| (min..=max).contains(value)).unwrap_or_else(|| {
+                errors.push(format!("'{key}' must be a whole number from {min} to {max} ({unit}), got '{text}'"));
+                default
+            }),
+        };
+        if value != default {
+            tuned_changed.push(format!("{key}={value} ({unit}; default {default})"));
+        }
+        values.push(value);
+    }
+    let tuned = Tuned::new(&values);
+    if tuned.read_limit_default > tuned.read_limit_max {
+        errors.push(format!("'{ENV_CONSTANT_KEY_PREFIX}read_limit_default' ({}) must not be more than '{ENV_CONSTANT_KEY_PREFIX}read_limit_max' ({})", tuned.read_limit_default, tuned.read_limit_max));
+    }
     if !errors.is_empty() {
         return Err(errors);
     }
-    Ok((Config {
+    Ok(Checked { config: Config {
         config_postgres_url: postgres_url,
         config_token_secret_key: token_secret_key,
         config_root_user_password: root_user_password,
@@ -164,7 +206,7 @@ fn check(pairs: Vec<(String, String)>) -> Result<(Config, Vec<i16>), Vec<String>
         config_is_behind_proxy: is_behind_proxy,
         config_cors_origin: cors_origin,
         config_root_page: root_page,
-    }, signup_role))
+    }, signup_role, tuned, tuned_changed })
 }
 
 // A JSON key that may be null must still be written: without this, a missing key would read as null.
@@ -302,11 +344,11 @@ mod tests {
     const GOOD: &str = "# electron\nconfig_postgres_url=postgres://localhost/electron_agent?sslmode=disable\n\nconfig_token_secret_key=0123456789abcdef0123456789abcdef\nconfig_root_user_password=password-1\nconfig_is_read_only=false\nconfig_signup_role=2,3\nconfig_is_behind_proxy=false\nconfig_cors_origin=none\nconfig_root_page=none\n";
 
     fn keys(text: &str) -> Result<Config, Vec<String>> {
-        check(file_pairs(text)?).map(|(config, _)| config)
+        check(file_pairs(text)?).map(|checked| checked.config)
     }
 
     fn signup_role(value: &str) -> Result<Vec<i16>, Vec<String>> {
-        check(file_pairs(&GOOD.replace("config_signup_role=2,3", &format!("config_signup_role={value}")))?).map(|(_, signup_role)| signup_role)
+        check(file_pairs(&GOOD.replace("config_signup_role=2,3", &format!("config_signup_role={value}")))?).map(|checked| checked.signup_role)
     }
 
     fn errors(text: &str) -> Vec<String> {
@@ -383,6 +425,37 @@ mod tests {
         let found = errors(&format!("{GOOD}config_port=9000\n"));
         assert_eq!(found.len(), 1);
         assert!(found[0].starts_with("unknown key 'config_port'"));
+    }
+
+    fn tuned(lines: &str) -> Result<(Tuned, Vec<String>), Vec<String>> {
+        check(file_pairs(&format!("{GOOD}{lines}"))?).map(|checked| (checked.tuned, checked.tuned_changed))
+    }
+
+    // A tunable constant not written is its default; one written is taken, and said at the start.
+    #[test]
+    fn a_constant_written_is_taken_and_the_others_keep_their_default() {
+        let (unset, changed) = tuned("").expect("the settings are accepted");
+        assert_eq!((unset.log_retention_day, unset.read_limit_default, unset.static_mb_max, changed.len()), (30, 100, 64, 0));
+        let (set, changed) = tuned("constant_log_retention_day=90\nconstant_read_limit_max=1000\nconstant_static_mb_max=512\n").expect("the settings are accepted");
+        assert_eq!((set.log_retention_day, set.read_limit_default, set.read_limit_max, set.static_mb_max, set.access_token_expire_sec), (90, 100, 1000, 512, 3600));
+        // one written with its default is not a change
+        assert_eq!(changed, ["constant_log_retention_day=90 (days; default 30)", "constant_static_mb_max=512 (MB; default 64)"]);
+    }
+
+    #[test]
+    fn a_constant_out_of_its_range_or_unknown_stops() {
+        let refused = |lines: &str| tuned(lines).err().expect("the settings are refused");
+        assert_eq!(refused("constant_log_retention_day=0\n"), ["'constant_log_retention_day' must be a whole number from 1 to 3650 (days), got '0'"]);
+        assert_eq!(refused("constant_access_token_expire_sec=86401\n"), ["'constant_access_token_expire_sec' must be a whole number from 300 to 86400 (seconds), got '86401'"]);
+        assert_eq!(refused("constant_export_row_max=many\n"), ["'constant_export_row_max' must be a whole number from 1 to 10000000 (rows), got 'many'"]);
+        assert_eq!(refused("constant_object_buffer_flush_sec=1.5\n"), ["'constant_object_buffer_flush_sec' must be a whole number from 1 to 60 (seconds), got '1.5'"]);
+        assert_eq!(refused("constant_postgres_pool_size_max=16\n"), ["'constant_postgres_pool_size_max' must be a whole number from 32 to 512 (connections), got '16'"]);
+        assert_eq!(refused("constant_static_mb_max=\n"), ["'constant_static_mb_max' must be a whole number from 1 to 512 (MB), got ''"]);
+        assert_eq!(refused("constant_request_timeout_sec=10\n"), ["unknown key 'constant_request_timeout_sec': the constants that may be set are constant_log_retention_day, constant_access_token_expire_sec, constant_refresh_token_expire_sec, constant_read_limit_default, constant_read_limit_max, constant_export_row_max, constant_object_buffer_flush_sec, constant_static_mb_max, constant_postgres_pool_size_max"]);
+        assert_eq!(refused("constant_read_limit_max=50\nconstant_read_limit_max=60\n"), ["key 'constant_read_limit_max' is set twice", "'constant_read_limit_default' (100) must not be more than 'constant_read_limit_max' (50)"]);
+        assert_eq!(refused("constant_read_limit_default=500\nconstant_read_limit_max=200\n"), ["'constant_read_limit_default' (500) must not be more than 'constant_read_limit_max' (200)"]);
+        // with the settings' own problems, all at once
+        assert_eq!(errors(&format!("{}constant_read_limit_max=0\n", GOOD.replace("config_is_read_only=false", "config_is_read_only=yes"))), ["'config_is_read_only' must be true or false, got 'yes'", "'constant_read_limit_max' must be a whole number from 1 to 10000 (rows), got '0'"]);
     }
 
     #[test]

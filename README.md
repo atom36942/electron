@@ -20,7 +20,7 @@ cargo install --git https://github.com/atom36942/electron --tag v2.5.0
 
 | File | What you write in it |
 |---|---|
-| `.env` | The eight settings below |
+| `.env` | The eight settings below, and any constant you tune |
 | `schema.json` | Your tables and what you add to Electron's tables |
 | `meta.json` | `{"label": {}}` to start. The words for your codes, and any key of your own; `/info` sends it whole |
 | `api.json` | `{}` to start. A route of Electron's you want to change, or a route of your own |
@@ -41,6 +41,8 @@ cargo install --git https://github.com/atom36942/electron --tag v2.5.0
 | `config_is_behind_proxy` | `false` when the server is reached directly; `true` behind a proxy such as Azure or nginx |
 | `config_cors_origin` | Which web pages on another address may call from a browser: `none`, `*` (any), or their origins (`https://app.example.com,http://localhost:5173`) |
 | `config_root_page` | What the address `/` shows: `none`, a built-in page (`api`, `pgweb`, `monitor`), or one of your own pages |
+
+A few built-in values can be tuned with an optional line, checked at the start against a range: how long the log is kept (`constant_log_retention_day=90`), how long the tokens last, how many rows a read and an export may answer, how often buffered rows are written, the size of `static/`, and the size of the connection pool. Not written, each keeps its default. [GUIDE.md](GUIDE.md) lists the keys with their defaults and ranges.
 
 4. In the project's folder, see what a start would change in the database, then start:
 

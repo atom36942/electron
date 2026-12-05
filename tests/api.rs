@@ -184,6 +184,8 @@ struct Deployment {
     is_read_only: bool,
     cors_origin: String,
     root_page: String,
+    // more lines of the settings: the optional `constant_*` keys
+    more: Vec<(&'static str, &'static str)>,
 }
 
 impl Deployment {
@@ -192,7 +194,7 @@ impl Deployment {
         // Empty on every run: a file left by an earlier run would change the result.
         let _ = std::fs::remove_dir_all(&folder);
         std::fs::create_dir_all(&folder).unwrap();
-        let deployment = Deployment { folder, is_read_only: false, cors_origin: "none".to_string(), root_page: "none".to_string() };
+        let deployment = Deployment { folder, is_read_only: false, cors_origin: "none".to_string(), root_page: "none".to_string(), more: Vec::new() };
         deployment.api(&api_unlogged());
         deployment.access(ACCESS_EMPTY);
         deployment.meta(META_EMPTY);
@@ -229,7 +231,8 @@ impl Deployment {
             .env("config_signup_role", "2")
             .env("config_is_behind_proxy", "false")
             .env("config_cors_origin", &self.cors_origin)
-            .env("config_root_page", &self.root_page);
+            .env("config_root_page", &self.root_page)
+            .envs(self.more.iter().copied());
         command
     }
 
@@ -303,6 +306,20 @@ fn schema_file_problems_stop_startup() {
     let (code, message) = deployment.stops(&postgres_url());
     assert_eq!(code, Some(1));
     assert!(message.contains("'schema.json' cannot be read"), "got: {message}");
+
+    // a table written twice would keep only the last: it is refused, and so in every file
+    let twice = table(vec![column("name", "text", true, None)]).to_string();
+    deployment.schema(&format!(r#"{{"extension": [], "table": {{"electron_test_none": {twice}, "electron_test_none": {twice}}}, "extend": {{}}, "sql": {{}}}}"#));
+    let message = deployment.stops(&postgres_url()).1;
+    assert!(message.contains("electron: 'schema.json': not a valid schema: key 'electron_test_none' is written twice"), "got: {message}");
+    deployment.schema(&schema_plain("electron_test_none"));
+    deployment.access(r#"{"GET /my/profile": {}, "GET /my/profile": {}}"#);
+    let message = deployment.stops(&postgres_url()).1;
+    assert!(message.contains("electron: 'access.json': not a valid access file: key 'GET /my/profile' is written twice"), "got: {message}");
+    deployment.meta(r#"{"label": {}, "label": {}}"#);
+    let message = deployment.stops(&postgres_url()).1;
+    assert!(message.contains("electron: 'meta.json': not a valid meta file: key 'label' is written twice"), "got: {message}");
+    deployment.meta(META_EMPTY);
 
     // a missing key names its table and column
     deployment.schema(&schema_plain("electron_test_none").replace(r#","old_name":null"#, ""));
@@ -570,6 +587,14 @@ fn api_file_problems_stop_startup() {
     for problem in ["'POST /login': cache is only for a GET route", "'GET /health': cache ttl_sec must be 1 to 86400", "'GET /health': cache is_per_user is true, so is_token must be true (without a token there is no user)", "'GET /my/profile': a /my route answers the caller's own data, so cache is_per_user must be true"] {
         assert!(message.contains(&format!("'api.json': {problem}")), "got: {message}");
     }
+
+    // a route written twice would keep only the last: it is refused, and so is a key written twice in one entry
+    deployment.api(r#"{"GET /health": {"is_active": false}, "GET /health": {"is_active": true}}"#);
+    let message = deployment.stops(&postgres_url()).1;
+    assert!(message.contains("electron: 'api.json': not a valid api file: key 'GET /health' is written twice at line 1 column 51"), "got: {message}");
+    deployment.api(r#"{"GET /health": {"is_active": false, "is_active": true}}"#);
+    let message = deployment.stops(&postgres_url()).1;
+    assert!(message.contains("electron: 'api.json': not a valid api file: key 'is_active' is written twice"), "got: {message}");
 
     // No file.
     std::fs::remove_file(deployment.folder.join("api.json")).unwrap();
@@ -2315,6 +2340,102 @@ fn a_row_goes_with_its_parent() {
     sql(&format!("DROP TABLE {NOTE}, {POST}"));
 }
 
+// A foreign key that has the name Electron gives a parent's tie, made by something else (it has
+// no comment of Electron's): the start stops before anything is applied, and names it.
+#[test]
+fn a_foreign_key_electron_did_not_make_stops_startup() {
+    const POST: &str = "electron_test_foreign_post";
+    const NOTE: &str = "electron_test_foreign_note";
+    let tie = format!("{NOTE}_post_id_parent");
+    sql(&format!("DROP TABLE IF EXISTS {NOTE}, {POST}"));
+    sql(&format!("CREATE TABLE {POST} (id bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY, title text NOT NULL)"));
+    sql(&format!("CREATE TABLE {NOTE} (id bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY, post_id bigint NOT NULL, CONSTRAINT {tie} FOREIGN KEY (post_id) REFERENCES {POST} (id))"));
+    let key = json!({"name": "id", "datatype": "bigint", "is_not_null": true, "default": null, "identity": "always", "old_name": null});
+    let mut post = table(vec![key.clone(), column("title", "text", true, None)]);
+    post["primary_key"] = json!(["id"]);
+    // the schema also adds a column and an index, which a start that stops must not apply
+    let mut note = table(vec![key, column("post_id", "bigint", true, None), column("text", "text", false, None)]);
+    note["primary_key"] = json!(["id"]);
+    note["index"] = json!([{"method": "btree", "on": "post_id, id"}]);
+    note["parent"] = json!([{"column": "post_id", "table": POST}]);
+    let deployment = Deployment::new("foreign");
+    deployment.schema(&schema(json!({POST: post, NOTE: note})).to_string());
+    let (code, message) = deployment.stops(&postgres_url());
+    assert_eq!(code, Some(1));
+    assert!(message.contains(&format!("electron: table '{NOTE}' foreign key '{tie}' was not made by Electron, and it has the name Electron gives the parent of column 'post_id': rename it or drop it")), "got: {message}");
+    assert_eq!(sql(&format!("SELECT count(*) FROM information_schema.columns WHERE table_name = '{NOTE}' AND column_name = 'text'")), ["0"]);
+    assert_eq!(sql(&format!("SELECT count(*) FROM pg_indexes WHERE tablename = '{NOTE}' AND indexname LIKE '%btree'")), ["0"]);
+    // renamed, it is another service's and left alone: Electron adds its own beside it
+    sql(&format!("ALTER TABLE {NOTE} RENAME CONSTRAINT {tie} TO {NOTE}_other"));
+    let run = deployment.command(&postgres_url()).arg("schema-plan").output().expect("the server binary starts");
+    let out = String::from_utf8_lossy(&run.stdout).to_string();
+    assert!(run.status.code() == Some(0) && out.contains(&format!("ADD CONSTRAINT \"{tie}\" FOREIGN KEY")), "{out}");
+    sql(&format!("DROP TABLE {NOTE}, {POST}"));
+}
+
+// A constant a deployer may tune: an optional `constant_*` line of the settings. Not written, the
+// default holds and nothing is said; written, the server runs with it and says so at the start.
+#[test]
+fn a_constant_set_in_the_settings_is_what_the_server_runs_with() {
+    const PORT: u16 = 8085;
+    let mut deployment = Deployment::new("constant");
+    deployment.schema(include_str!("../schema.json"));
+    let said = |deployment: &Deployment| {
+        let run = deployment.command(&postgres_url()).arg("schema-plan").output().expect("the server binary starts");
+        assert_eq!(run.status.code(), Some(0), "{}", String::from_utf8_lossy(&run.stderr));
+        String::from_utf8_lossy(&run.stdout).lines().filter(|line| line.contains("constant_")).map(str::to_string).collect::<Vec<_>>()
+    };
+    assert_eq!(said(&deployment), Vec::<String>::new());
+    // one written with its default is not said either
+    deployment.more = vec![("constant_read_limit_default", "2"), ("constant_read_limit_max", "3"), ("constant_log_retention_day", "30")];
+    assert_eq!(said(&deployment), ["electron: constant_read_limit_default=2 (rows; default 100)", "electron: constant_read_limit_max=3 (rows; default 1000)"]);
+
+    let _server = deployment.serve(PORT);
+    let admin = root_token(PORT);
+    let mark = format!("electron_test_constant_{}", std::process::id());
+    for _ in 0..4 {
+        sql(&format!("INSERT INTO test (title, code, slug, status, type, rating) VALUES ('{mark}', gen_random_uuid()::text, gen_random_uuid()::text, 1, 1, 1)"));
+    }
+    let marked = format!(r#"[["title","=","{mark}"]]"#);
+    let read = |limit: Option<&str>| {
+        let pairs: Vec<(&str, &str)> = [("filter", marked.as_str())].into_iter().chain(limit.map(|limit| ("limit", limit))).collect();
+        call(PORT, "GET", &with_query("/admin/object-read/test", &pairs), Some(&admin), Value::Null)
+    };
+    // a read that names no limit answers the default set, and says a page follows
+    let (code, page) = read(None);
+    assert!(code == 200 && page["message"]["rows"].as_array().is_some_and(|rows| rows.len() == 2) && page["message"]["after"].is_string(), "{page}");
+    // the most set may be asked for, and one more is refused with that number
+    assert_eq!(read(Some("3")).1["message"]["rows"].as_array().map(Vec::len), Some(3));
+    assert_eq!(read(Some("4")), (400, json!({"status": 0, "message": "limit is a number from 1 to 3"})));
+    // a group and a conversation take the same two, and the API list shows the default set
+    assert_eq!(refused(PORT, "GET", "/admin/object-group/test?group=status&limit=4", Some(&admin), Value::Null), (400, "limit is a number from 1 to 3".to_string()));
+    let (_, list) = call(PORT, "GET", "/openapi.json", None, Value::Null);
+    let shown = list["paths"]["/admin/object-read/{table}"]["get"]["parameters"].as_array().unwrap().iter().find(|parameter| parameter["name"] == "limit").unwrap()["schema"]["default"].clone();
+    assert_eq!(shown, 2);
+    sql(&format!("DELETE FROM test WHERE title = '{mark}'"));
+}
+
+// A constant written wrongly stops the start: a value out of its range or not a whole number, a
+// name that is not tunable, and a default of a read above its most; all are said at once.
+#[test]
+fn a_constant_written_wrongly_stops_startup() {
+    let mut deployment = Deployment::new("constant_wrong");
+    deployment.schema(&schema_plain("electron_test_constant_wrong"));
+    deployment.more = vec![("constant_read_limit_max", "0"), ("constant_log_retention_day", "forever"), ("constant_request_timeout_sec", "10")];
+    let (code, message) = deployment.stops(&postgres_url());
+    assert_eq!(code, Some(1));
+    for problem in [
+        "electron: 'constant_read_limit_max' must be a whole number from 1 to 10000 (rows), got '0'\n",
+        "electron: 'constant_log_retention_day' must be a whole number from 1 to 3650 (days), got 'forever'\n",
+        "electron: unknown key 'constant_request_timeout_sec': the constants that may be set are constant_log_retention_day, constant_access_token_expire_sec, constant_refresh_token_expire_sec, constant_read_limit_default, constant_read_limit_max, constant_export_row_max, constant_object_buffer_flush_sec, constant_static_mb_max, constant_postgres_pool_size_max\n",
+    ] {
+        assert!(message.contains(problem), "got: {message}");
+    }
+    deployment.more = vec![("constant_read_limit_default", "50"), ("constant_read_limit_max", "20")];
+    assert_eq!(deployment.stops(&postgres_url()), (Some(1), "electron: 'constant_read_limit_default' (50) must not be more than 'constant_read_limit_max' (20)\n".to_string()));
+    assert_eq!(sql("SELECT to_regclass('electron_test_constant_wrong')::text IS NULL"), ["t"]);
+}
+
 // A read's JSON is written by Electron from the bytes Postgres sends, not by Postgres. For every
 // datatype a column may have, with the values hardest to write, it is the JSON Postgres itself
 // writes for the row (`row_to_json`, in UTC): the same values, and for a number the same digits.
@@ -2445,6 +2566,12 @@ fn a_project_adds_its_own_routes() {
     assert!(message.contains("'GET /my/object-read/test': Electron's route 'GET /my/object-read/{table}' answers this path"), "got: {message}");
     deployment.api(&api.to_string());
     write("test_count.sql", "SELECT count(*) AS total, :caller AS caller, :role AS role FROM test WHERE code = :code AND (:type IS NULL OR type = :type)");
+    // a statement no route names is a leftover: it stops the start, named; a file that is no statement is not looked at
+    write("old.sql", "SELECT 1");
+    write("notes.txt", "not a statement");
+    let message = deployment.stops(&postgres_url()).1;
+    assert!(message.contains("electron: 'sql/old.sql' is used by no route: remove it, or name it in a route's 'sql' in api.json") && !message.contains("notes.txt"), "got: {message}");
+    std::fs::remove_file(deployment.folder.join("sql").join("old.sql")).unwrap();
 
     let _server = deployment.serve(PORT);
     let username = format!("electron_test_route_{}", std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos());

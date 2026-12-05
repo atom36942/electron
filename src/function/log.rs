@@ -8,7 +8,7 @@ use std::time::{Duration, SystemTime};
 use deadpool_postgres::Pool;
 use tokio::sync::Notify;
 
-use crate::constant::{LOG_RETENTION_BATCH_ROWS, LOG_BUFFER_ROWS_MAX, LOG_ERROR_LENGTH_MAX, LOG_FLUSH_ROWS, LOG_FLUSH_SEC, LOG_METHOD, LOG_RETENTION_CHECK_SEC, LOG_RETENTION_DAY};
+use crate::constant::{tuned, LOG_RETENTION_BATCH_ROWS, LOG_BUFFER_ROWS_MAX, LOG_ERROR_LENGTH_MAX, LOG_FLUSH_ROWS, LOG_FLUSH_SEC, LOG_METHOD, LOG_RETENTION_CHECK_SEC};
 use crate::App;
 
 // A request's name, as its two numbers: the text (on the answer, and in the log) is made when it is sent or written.
@@ -176,7 +176,7 @@ pub fn retention_start(app: App) {
                 let statement = crate::postgres::kept(&client, "DELETE FROM log_api WHERE id IN (SELECT id FROM log_api WHERE created_at < now() - make_interval(days => $1) ORDER BY created_at LIMIT $2)", &[]).await.map_err(|error| error.to_string())?;
                 let mut deleted = 0;
                 loop {
-                    let batch = client.execute(&statement, &[&LOG_RETENTION_DAY, &LOG_RETENTION_BATCH_ROWS]).await.map_err(|error| error.to_string())?;
+                    let batch = client.execute(&statement, &[&tuned().log_retention_day, &LOG_RETENTION_BATCH_ROWS]).await.map_err(|error| error.to_string())?;
                     deleted += batch;
                     if batch < u64::try_from(LOG_RETENTION_BATCH_ROWS).unwrap_or(u64::MAX) {
                         break;
@@ -186,7 +186,7 @@ pub fn retention_start(app: App) {
             };
             match deleted.await {
                 Ok(0) => {}
-                Ok(rows) => println!("electron: log: {rows} rows older than {LOG_RETENTION_DAY} days deleted"),
+                Ok(rows) => println!("electron: log: {rows} rows older than {} days deleted", tuned().log_retention_day),
                 Err(error) => eprintln!("electron: log: old rows could not be deleted: {error}"),
             }
         }

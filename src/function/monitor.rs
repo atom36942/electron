@@ -13,7 +13,7 @@ use std::collections::VecDeque;
 use std::sync::Mutex;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use crate::constant::{LOG_METHOD, LOG_RETENTION_DAY, MEMORY_HISTORY_MAX, MEMORY_SAMPLE_SEC, MONITOR_GROUP, MONITOR_LOG_HOUR, MONITOR_LONG_QUERY_SEC, MONITOR_ROWS, MONITOR_TIMELINE_DAY, MONITOR_TIMEOUT_SEC, MONITOR_VIEW, USAGE_DAY_DEFAULT};
+use crate::constant::{tuned, LOG_METHOD, MEMORY_HISTORY_MAX, MEMORY_SAMPLE_SEC, MONITOR_GROUP, MONITOR_LOG_HOUR, MONITOR_LONG_QUERY_SEC, MONITOR_ROWS, MONITOR_TIMELINE_DAY, MONITOR_TIMEOUT_SEC, MONITOR_VIEW, USAGE_DAY_DEFAULT};
 use crate::App;
 use crate::function::message::Query;
 use crate::router::response::Failure;
@@ -73,9 +73,14 @@ fn routes(app: &AppState) -> (Vec<i16>, Vec<&str>) {
 // A route's name for the id of a log line (`l.api_id`); an id no route has any more stays a number.
 const ROUTE_JOIN: &str = "LEFT JOIN unnest($2::smallint[], $3::text[]) AS a(id, key) ON a.id = l.api_id";
 
+// The days a user's usage covers when none is named: never more than the log keeps.
+pub fn usage_day_default() -> i32 {
+    USAGE_DAY_DEFAULT.min(tuned().log_retention_day)
+}
+
 // `GET /my/api-usage`: the caller's calls of the last `day` days, by route, the most called first.
 pub async fn usage(app: &AppState, caller: i64, pairs: Vec<(String, String)>) -> Result<Vec<u8>, Failure> {
-    let day = number(&Query::read(pairs, &["day"])?, "day", USAGE_DAY_DEFAULT, LOG_RETENTION_DAY)?;
+    let day = number(&Query::read(pairs, &["day"])?, "day", usage_day_default(), tuned().log_retention_day)?;
     let (ids, keys) = routes(app);
     let sql = format!(
         "SELECT json_build_object('day', $1::integer, 'count', coalesce(sum(x.count), 0)::bigint, 'failed_count', coalesce(sum(x.failed_count), 0)::bigint, 'api', coalesce(json_agg(x ORDER BY x.count DESC, x.api), '[]'))::text \

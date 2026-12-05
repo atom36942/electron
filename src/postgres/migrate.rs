@@ -348,8 +348,17 @@ async fn plan(client: &Client, schema: &Schema, state: &State) -> Result<Plan, t
             }
         }
         for ((name, mark, column), parent) in wanted.iter().zip(&table.parent) {
-            if state.parents.get(&(table_name.clone(), name.clone())).is_some_and(|comment| comment.as_deref() == Some(mark)) {
-                continue;
+            match state.parents.get(&(table_name.clone(), name.clone())).map(Option::as_deref) {
+                Some(Some(comment)) if comment == mark => continue,
+                // Electron's own tie to another table: removed above, and made again here
+                Some(Some(comment)) if comment.starts_with(PARENT_MARK) => {}
+                // a foreign key of this name that something else made: it is not Electron's to
+                // replace, and Postgres would refuse a second one of its name
+                Some(_) => {
+                    plan.errors.push(format!("table '{table_name}' foreign key '{name}' was not made by Electron, and it has the name Electron gives the parent of column '{column}': rename it or drop it"));
+                    continue;
+                }
+                None => {}
             }
             let key = &schema.table[&parent.table].primary_key[0];
             plan.statements.push(format!("ALTER TABLE \"{table_name}\" ADD CONSTRAINT \"{name}\" FOREIGN KEY (\"{column}\") REFERENCES \"{}\" (\"{key}\") ON DELETE CASCADE", parent.table));

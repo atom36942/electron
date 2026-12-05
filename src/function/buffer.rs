@@ -24,7 +24,7 @@ use axum::http::StatusCode;
 use deadpool_postgres::Pool;
 use tokio::sync::Notify;
 
-use crate::constant::{OBJECT_BUFFER_FLUSH_SEC, OBJECT_BUFFER_ROWS_MAX, OBJECT_BUFFER_STATEMENT_ROWS, OBJECT_BUFFER_STOP_PAUSE_MS, OBJECT_BUFFER_STOP_TRIES};
+use crate::constant::{tuned, OBJECT_BUFFER_ROWS_MAX, OBJECT_BUFFER_STATEMENT_ROWS, OBJECT_BUFFER_STOP_PAUSE_MS, OBJECT_BUFFER_STOP_TRIES};
 use crate::router::response::Failure;
 use crate::App;
 
@@ -169,7 +169,7 @@ async fn write(pool: &Pool, sql: &str, rows: &[String]) -> Result<(), (bool, Str
 // The worker: writes the rows every OBJECT_BUFFER_FLUSH_SEC, or sooner when a table's `buffer_rows` wait.
 pub fn flush_start(app: App) {
     tokio::spawn(async move {
-        let mut timer = tokio::time::interval(Duration::from_secs(OBJECT_BUFFER_FLUSH_SEC));
+        let mut timer = tokio::time::interval(Duration::from_secs(tuned().object_buffer_flush_sec));
         loop {
             tokio::select! {
                 _ = timer.tick() => {}

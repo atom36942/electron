@@ -30,8 +30,74 @@ fn own(text: &str) -> Map<String, Value> {
     }
 }
 
+// A file's JSON, read as `serde_json::Value` is but for one thing: a key written twice in one
+// object, at any depth, is refused. serde_json keeps the last and says nothing, so a table, a
+// route or a column list written twice would lose the first without a word.
+struct Once(Value);
+
+impl<'de> serde::Deserialize<'de> for Once {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Once, D::Error> {
+        struct Reader;
+
+        impl<'de> serde::de::Visitor<'de> for Reader {
+            type Value = Value;
+
+            fn expecting(&self, formatter: &mut std::fmt::Formatter) -> std::fmt::Result {
+                formatter.write_str("a JSON value")
+            }
+
+            fn visit_bool<E>(self, value: bool) -> Result<Value, E> {
+                Ok(Value::Bool(value))
+            }
+
+            fn visit_i64<E>(self, value: i64) -> Result<Value, E> {
+                Ok(Value::from(value))
+            }
+
+            fn visit_u64<E>(self, value: u64) -> Result<Value, E> {
+                Ok(Value::from(value))
+            }
+
+            fn visit_f64<E>(self, value: f64) -> Result<Value, E> {
+                Ok(Value::from(value))
+            }
+
+            fn visit_str<E>(self, value: &str) -> Result<Value, E> {
+                Ok(Value::from(value))
+            }
+
+            fn visit_unit<E>(self) -> Result<Value, E> {
+                Ok(Value::Null)
+            }
+
+            fn visit_seq<A: serde::de::SeqAccess<'de>>(self, mut list: A) -> Result<Value, A::Error> {
+                let mut items = Vec::new();
+                while let Some(Once(item)) = list.next_element()? {
+                    items.push(item);
+                }
+                Ok(Value::Array(items))
+            }
+
+            fn visit_map<A: serde::de::MapAccess<'de>>(self, mut object: A) -> Result<Value, A::Error> {
+                let mut map = Map::new();
+                while let Some(key) = object.next_key::<String>()? {
+                    if map.contains_key(&key) {
+                        return Err(serde::de::Error::custom(format!("key '{key}' is written twice")));
+                    }
+                    let Once(value) = object.next_value()?;
+                    map.insert(key, value);
+                }
+                Ok(Value::Object(map))
+            }
+        }
+
+        deserializer.deserialize_any(Reader).map(Once)
+    }
+}
+
+// One of a project's four files: an object, no key of it written twice.
 fn written(text: &str, kind: &str) -> Result<Map<String, Value>, Vec<String>> {
-    match serde_json::from_str::<Value>(text) {
+    match serde_json::from_str::<Once>(text).map(|Once(value)| value) {
         Ok(Value::Object(map)) => Ok(map),
         Ok(_) => Err(vec![format!("not a valid {kind}: expected an object")]),
         Err(error) => Err(vec![format!("not a valid {kind}: {error}")]),
@@ -311,6 +377,27 @@ mod tests {
         assert!(whole["GET /my/object-read/{table}"].get("task").is_some());
         // one not written keeps Electron's
         assert_eq!(whole["GET /my/profile"], own(ACCESS)["GET /my/profile"]);
+    }
+
+    // A key written twice is refused in each of the four files, at any depth: a table, a column
+    // list, a route, a route's key, a label. What is read otherwise is what serde_json reads.
+    #[test]
+    fn a_key_written_twice_is_refused() {
+        let task = r#"{"column": [], "primary_key": [], "unique": [], "index": [], "check": [], "parent": [], "is_update_disabled": false, "is_delete_disabled": false}"#;
+        assert_eq!(schema(&format!(r#"{{"extension": [], "table": {{"task": {task}, "task": {task}}}, "extend": {{}}, "sql": {{}}}}"#)).unwrap_err(), ["not a valid schema: key 'task' is written twice at line 1 column 189"]);
+        assert_eq!(schema(r#"{"extension": [], "table": {}, "extend": {"users": {"column": [], "unique": [], "index": [], "check": [], "column": []}}, "sql": {}}"#).unwrap_err(), ["not a valid schema: key 'column' is written twice at line 1 column 114"]);
+        assert_eq!(api("{\n  \"GET /health\": {\"is_active\": false},\n  \"GET /health\": {\"is_active\": true}\n}").unwrap_err(), ["not a valid api file: key 'GET /health' is written twice at line 3 column 15"]);
+        assert_eq!(api(r#"{"GET /health": {"is_active": false, "is_active": true}}"#).unwrap_err(), ["not a valid api file: key 'is_active' is written twice at line 1 column 48"]);
+        assert_eq!(access(r#"{"GET /my/profile": {}, "GET /my/profile": {}}"#).unwrap_err(), ["not a valid access file: key 'GET /my/profile' is written twice at line 1 column 41"]);
+        let plain = crate::postgres::schema::read(&schema(PLAIN).unwrap()).unwrap();
+        assert_eq!(meta(r#"{"label": {}, "country": {"in": "India", "in": "Indonesia"}}"#, &plain).unwrap_err(), ["not a valid meta file: key 'in' is written twice at line 1 column 45"]);
+        // the same key in two objects is two keys; and every kind of value comes through as it is written
+        let text = r#"{"a": {"id": 1}, "b": {"id": -2}, "c": [1.5, "x", true, null, {"id": 18446744073709551615}]}"#;
+        assert_eq!(Value::Object(written(text, "file").unwrap()), serde_json::from_str::<Value>(text).unwrap());
+        // Electron's own four files hold none
+        for own in [SCHEMA, API, ACCESS, META] {
+            assert!(written(own, "file").is_ok());
+        }
     }
 
     // the guide's own examples are a project Electron takes: a key it gets wrong would be copied

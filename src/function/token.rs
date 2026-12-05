@@ -7,7 +7,7 @@ use hmac::{Hmac, KeyInit, Mac};
 use serde::{Deserialize, Serialize};
 use sha2::Sha256;
 
-use crate::constant::{ACCESS_TOKEN_EXPIRE_SEC, REFRESH_TOKEN_EXPIRE_SEC};
+use crate::constant::tuned;
 
 // {"alg":"HS256","typ":"JWT"}
 const HEAD: &str = "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9";
@@ -47,7 +47,7 @@ pub fn now_sec() -> u64 {
 
 pub fn pair(secret: &str, id: i64, role: i16, permissions: &[i32], now: u64) -> Pair {
     let make = |kind, exp| encode(secret, &Claims { id, kind, role, permissions: permissions.to_vec(), iat: now, exp });
-    let (access_token_expires_at, refresh_token_expires_at) = (now + ACCESS_TOKEN_EXPIRE_SEC, now + REFRESH_TOKEN_EXPIRE_SEC);
+    let (access_token_expires_at, refresh_token_expires_at) = (now + tuned().access_token_expire_sec, now + tuned().refresh_token_expire_sec);
     Pair { access_token: make(Kind::Access, access_token_expires_at), refresh_token: make(Kind::Refresh, refresh_token_expires_at), access_token_expires_at, refresh_token_expires_at }
 }
 
@@ -91,7 +91,7 @@ mod tests {
     #[test]
     fn a_token_is_read_only_when_signed_here_of_its_kind_and_in_time() {
         let pair = pair(SECRET, 7, 2, &[3, 4], 1000);
-        assert_eq!((pair.access_token_expires_at, pair.refresh_token_expires_at), (1000 + ACCESS_TOKEN_EXPIRE_SEC, 1000 + REFRESH_TOKEN_EXPIRE_SEC));
+        assert_eq!((pair.access_token_expires_at, pair.refresh_token_expires_at), (1000 + tuned().access_token_expire_sec, 1000 + tuned().refresh_token_expire_sec));
         let claims = decode(SECRET, &pair.access_token, Kind::Access, 1001).unwrap();
         assert_eq!((claims.id, claims.role, claims.permissions.as_slice(), claims.iat), (7, 2, [3, 4].as_slice(), 1000));
         assert_eq!(decode(SECRET, &pair.refresh_token, Kind::Refresh, 1001).unwrap().id, 7);

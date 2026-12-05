@@ -16,8 +16,8 @@ use axum::http::{HeaderMap, Method, StatusCode};
 use axum::routing::{on, MethodFilter};
 use axum::Router;
 
-use crate::constant::{OBJECT_MODE_BUFFER, OBJECT_MODE_KEY, OBJECT_MODE_NOW, REQUEST_BODY_BYTES_MAX};
-use crate::router::input::{Body, Field, Input, Kind, NONE};
+use crate::constant::{tuned, OBJECT_MODE_BUFFER, OBJECT_MODE_KEY, OBJECT_MODE_NOW, REQUEST_BODY_BYTES_MAX};
+use crate::router::input::{Body, Field, Input, Kind, Unsent, NONE};
 use crate::router::middleware::{bearer, User};
 use crate::router::openapi::Route;
 use crate::router::response::{method_not_allowed, ok, ok_raw, route_not_found, Answer, Failure};
@@ -152,29 +152,28 @@ const MY_OBJECT_READ: Input = Input { file: None, path: &[text("table", true)], 
 const OWNER: &str = "owner";
 // The query fields of a read. Each shows what is used when it is not sent, where that is one
 // value: every column, the newest first, a page of 100 (a file of 1000000).
-const COLUMN: Field = Field { name: "column", kind: Kind::Text, is_required: false, default: Some(crate::function::read::COLUMN_ALL), options: &[] };
+const COLUMN: Field = Field { name: "column", kind: Kind::Text, is_required: false, default: Some(Unsent::Fixed(crate::function::read::COLUMN_ALL)), options: &[] };
 const FILTER: Field = text("filter", false);
-const ORDER: Field = Field { name: "order", kind: Kind::Text, is_required: false, default: Some(crate::function::read::ORDER_DEFAULT), options: &[] };
-const LIMIT: Field = Field { name: "limit", kind: Kind::Int, is_required: false, default: Some("100"), options: &[] };
-const EXPORT_LIMIT: Field = Field { name: "limit", kind: Kind::Int, is_required: false, default: Some("1000000"), options: &[] };
+const ORDER: Field = Field { name: "order", kind: Kind::Text, is_required: false, default: Some(Unsent::Fixed(crate::function::read::ORDER_DEFAULT)), options: &[] };
+const LIMIT: Field = Field { name: "limit", kind: Kind::Int, is_required: false, default: Some(Unsent::Tuned(|| tuned().read_limit_default.to_string())), options: &[] };
+const EXPORT_LIMIT: Field = Field { name: "limit", kind: Kind::Int, is_required: false, default: Some(Unsent::Tuned(|| tuned().export_row_max.to_string())), options: &[] };
 const AFTER: Field = text("after", false);
 const RELATION: Field = text("relation", false);
 const OWNER_FIELD: Field = text(OWNER, false);
 
 // The other user of a conversation, in a body and in a query string.
 const OTHER_USER: Field = Field { name: "user_id", kind: Kind::Int, is_required: true, default: None, options: &[] };
-// A page of messages: how many, and the id of the last message of the page before.
-const MESSAGE_LIMIT: Field = Field { name: "limit", kind: Kind::Int, is_required: false, default: Some("100"), options: &[] };
+// A page of messages: how many (a read's `limit`), and the id of the last message of the page before.
 const MESSAGE_AFTER: Field = Field { name: "after", kind: Kind::Int, is_required: false, default: None, options: &[] };
 const MESSAGE_SEND: Input = body(&[OTHER_USER, text("description", true)]);
-const MESSAGE_INBOX: Input = Input { file: None, path: &[], query: &[MESSAGE_LIMIT, MESSAGE_AFTER], body: None, is_bearer: false };
-const MESSAGE_THREAD: Input = Input { file: None, path: &[], query: &[OTHER_USER, MESSAGE_LIMIT, MESSAGE_AFTER], body: None, is_bearer: false };
+const MESSAGE_INBOX: Input = Input { file: None, path: &[], query: &[LIMIT, MESSAGE_AFTER], body: None, is_bearer: false };
+const MESSAGE_THREAD: Input = Input { file: None, path: &[], query: &[OTHER_USER, LIMIT, MESSAGE_AFTER], body: None, is_bearer: false };
 const MESSAGE_MARK_READ: Input = body(&[OTHER_USER]);
 const MESSAGE_THREAD_DELETE: Input = Input { file: None, path: &[], query: &[OTHER_USER], body: None, is_bearer: false };
 // The caller's calls of the last `day` days; one view of the monitor, and for its users view the
 // step it counts over time by.
-const API_USAGE: Input = Input { file: None, path: &[], query: &[Field { name: "day", kind: Kind::Int, is_required: false, default: Some("7"), options: &[] }], body: None, is_bearer: false };
-const MONITOR: Input = Input { file: None, path: &[], query: &[Field { name: "view", kind: Kind::Text, is_required: true, default: None, options: &crate::constant::MONITOR_VIEW }, Field { name: "group", kind: Kind::Text, is_required: false, default: Some(crate::constant::MONITOR_GROUP_NAME[0]), options: &crate::constant::MONITOR_GROUP_NAME }], body: None, is_bearer: false };
+const API_USAGE: Input = Input { file: None, path: &[], query: &[Field { name: "day", kind: Kind::Int, is_required: false, default: Some(Unsent::Tuned(|| crate::function::monitor::usage_day_default().to_string())), options: &[] }], body: None, is_bearer: false };
+const MONITOR: Input = Input { file: None, path: &[], query: &[Field { name: "view", kind: Kind::Text, is_required: true, default: None, options: &crate::constant::MONITOR_VIEW }, Field { name: "group", kind: Kind::Text, is_required: false, default: Some(Unsent::Fixed(crate::constant::MONITOR_GROUP_NAME[0])), options: &crate::constant::MONITOR_GROUP_NAME }], body: None, is_bearer: false };
 // One SQL statement that answers rows.
 const QUERY: Input = body(&[text("query", true)]);
 // A table's rows counted by the values of columns: `group` names them; `sum`, `avg`, `min` and
@@ -191,7 +190,7 @@ const MY_OBJECT_EXPORT: Input = Input { file: None, path: &[text("table", true)]
 // One new row of a table: the table in the path, its columns in the body. Which columns depends
 // on the table, so the body is checked against the table's own fields (`object::Creatable`).
 // `mode=buffer`: written later with other rows, where the table's entry in access.json has `buffer_rows`.
-const OBJECT_CREATE: Input = Input { file: None, path: &[text("table", true)], query: &[Field { name: OBJECT_MODE_KEY, kind: Kind::Text, is_required: false, default: Some(OBJECT_MODE_NOW), options: &crate::constant::OBJECT_MODE }], body: Some(Body { field: &[], is_open: true }), is_bearer: false };
+const OBJECT_CREATE: Input = Input { file: None, path: &[text("table", true)], query: &[Field { name: OBJECT_MODE_KEY, kind: Kind::Text, is_required: false, default: Some(Unsent::Fixed(OBJECT_MODE_NOW)), options: &crate::constant::OBJECT_MODE }], body: Some(Body { field: &[], is_open: true }), is_bearer: false };
 // A row that is there: the table's key (`id`) in the body with the columns to change. On /my,
 // `owner` in the query string as for a read.
 const OBJECT_UPDATE: Input = Input { file: None, path: &[text("table", true)], query: &[], body: Some(Body { field: &[], is_open: true }), is_bearer: false };
@@ -777,17 +776,17 @@ mod tests {
     // The defaults the API list shows for a read are the ones the read engine uses.
     #[test]
     fn the_read_defaults_shown_are_the_ones_used() {
-        let default = |name: &str| READ.query.iter().find(|field| field.name == name).and_then(|field| field.default);
-        assert_eq!(default("limit"), Some(crate::constant::READ_LIMIT_DEFAULT.to_string().as_str()));
-        assert_eq!((default("column"), default("order")), (Some("*"), Some("id desc")));
+        let default = |name: &str| READ.query.iter().find(|field| field.name == name).and_then(|field| field.default).map(Unsent::text);
+        assert_eq!(default("limit"), Some(tuned().read_limit_default.to_string()));
+        assert_eq!((default("column").as_deref(), default("order").as_deref()), (Some("*"), Some("id desc")));
         // every read and export shows the same three: the columns, the order, the limit
         for route in list().iter().filter(|route| route.key.ends_with("/user-read") || route.key.contains("/object-read/") || route.key.contains("/object-export/")) {
             for name in ["column", "order", "limit"] {
                 assert!(route.input.query.iter().any(|field| field.name == name && field.default.is_some()), "'{}': '{name}' shows no default", route.key);
             }
         }
-        let export = |name: &str| OBJECT_EXPORT.query.iter().find(|field| field.name == name).and_then(|field| field.default);
-        assert_eq!(export("limit"), Some(crate::constant::EXPORT_ROW_MAX.to_string().as_str()));
+        let export = |name: &str| OBJECT_EXPORT.query.iter().find(|field| field.name == name).and_then(|field| field.default).map(Unsent::text);
+        assert_eq!(export("limit"), Some(tuned().export_row_max.to_string()));
     }
 
     // What a route's path names between { } is what the route says it takes there.

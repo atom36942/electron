@@ -149,6 +149,21 @@ fn numbered(sql: &str, input: &[(String, String)]) -> Result<(String, Vec<String
     Ok((out.trim().trim_end_matches(|letter: char| letter == ';' || letter.is_whitespace()).to_string(), name))
 }
 
+// The statements of the folder that no route names: each stops the start, named. A file left
+// behind by a route that was removed or renamed would be read as a part of the project, and is
+// none. Only the `.sql` files of the folder itself; a name that starts with a dot is the system's.
+pub fn unused(folder: &std::path::Path, written: &[Written]) -> Vec<String> {
+    let entries = match std::fs::read_dir(folder) {
+        Ok(entries) => entries,
+        // a project without routes of its own has no folder
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Vec::new(),
+        Err(error) => return vec![format!("'{ROUTE_FOLDER}' cannot be read: {error}")],
+    };
+    let mut names: Vec<String> = entries.filter_map(Result::ok).filter(|entry| entry.path().is_file()).filter_map(|entry| entry.file_name().into_string().ok()).filter(|name| !name.starts_with('.')).collect();
+    names.sort();
+    names.iter().filter_map(|name| name.strip_suffix(".sql")).filter(|name| !written.iter().any(|route| route.sql == *name)).map(|name| format!("'{ROUTE_FOLDER}/{name}.sql' is used by no route: remove it, or name it in a route's 'sql' in api.json")).collect()
+}
+
 // Each route's file is read and its statement prepared, so a wrong one stops the start.
 pub async fn prepare(pool: &Pool, written: Vec<Written>) -> Result<Vec<Route>, Vec<String>> {
     if written.is_empty() {
@@ -295,6 +310,23 @@ mod tests {
 
     fn input() -> Vec<(String, String)> {
         vec![("status".to_string(), "smallint".to_string()), ("title".to_string(), "text".to_string())]
+    }
+
+    // A statement of the folder that no route names stops the start; what is not a statement of
+    // the folder itself is not looked at.
+    #[test]
+    fn a_statement_no_route_names_is_reported() {
+        let folder = std::env::temp_dir().join(format!("electron_route_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&folder);
+        assert!(unused(&folder, &[]).is_empty());
+        std::fs::create_dir_all(folder.join("kept.sql")).unwrap();
+        for name in ["task_summary.sql", "old.sql", "also_old.sql", ".hidden.sql", "notes.txt", "kept.sql/inner.sql"] {
+            std::fs::write(folder.join(name), "SELECT 1").unwrap();
+        }
+        let entry: Entry = serde_json::from_str(r#"{"id": 1000, "is_active": true, "is_token": false, "role": null, "is_permission": false, "user_check_mode": null, "rate_limit": null, "is_log": false, "cache": null}"#).unwrap();
+        let route = Written { key: "GET /task/summary".to_string(), entry, sql: "task_summary".to_string(), input: Vec::new(), is_one_row: false };
+        assert_eq!(unused(&folder, &[route]), ["'sql/also_old.sql' is used by no route: remove it, or name it in a route's 'sql' in api.json", "'sql/old.sql' is used by no route: remove it, or name it in a route's 'sql' in api.json"]);
+        std::fs::remove_dir_all(&folder).unwrap();
     }
 
     #[test]
