@@ -51,7 +51,8 @@ pub fn schema(project: &str) -> Result<String, Vec<String>> {
     };
     let mut control = electron_file.remove("control").unwrap_or_default();
     match (control.get_mut("extension"), file.remove("extension")) {
-        (Some(Value::Array(held)), Some(Value::Array(added))) => held.extend(added),
+        // one Electron already names is not named twice
+        (Some(Value::Array(held)), Some(Value::Array(added))) => added.into_iter().for_each(|name| if !held.contains(&name) { held.push(name) }),
         _ => errors.push("'extension' must be a list of extension names".to_string()),
     }
     let electron: Vec<String> = table.keys().cloned().collect();
@@ -222,7 +223,7 @@ mod tests {
     fn a_project_inherits_electrons_tables_and_adds_its_own() {
         // nothing written: the tables are Electron's, and the whole is a schema Electron accepts
         let whole: Value = serde_json::from_str(&schema(PLAIN).unwrap()).unwrap();
-        assert_eq!(whole["table"].as_object().unwrap().keys().collect::<Vec<_>>(), ["users", "log_api", "message"]);
+        assert_eq!(whole["table"].as_object().unwrap().keys().collect::<Vec<_>>(), ["users", "log_api", "message", "test"]);
         assert!(crate::postgres::schema::read(&schema(PLAIN).unwrap()).is_ok());
         // a table of its own is added; a column added to `users` comes after Electron's
         let task = r#"{"task": {"column": [{"name": "id", "datatype": "bigint", "is_not_null": true, "default": null, "identity": "always", "old_name": null}], "primary_key": ["id"], "unique": [], "index": [], "check": [], "is_update_disabled": false, "is_delete_disabled": false}}"#;
@@ -240,7 +241,7 @@ mod tests {
     fn what_is_electrons_cannot_be_written_again() {
         let refused = |text: &str| schema(text).unwrap_err().join("; ");
         assert!(refused(&with("table", r#"{"users": {}}"#)).contains("table 'users' is Electron's own"));
-        assert!(refused(&with("extend", r#"{"task": {"column": [], "unique": [], "index": [], "check": []}}"#)).contains("extend 'task': only Electron's own tables are extended (users, log_api, message)"));
+        assert!(refused(&with("extend", r#"{"task": {"column": [], "unique": [], "index": [], "check": []}}"#)).contains("extend 'task': only Electron's own tables are extended (users, log_api, message, test)"));
         assert!(refused(&with("extend", r#"{"users": {"column": [{"name": "password"}], "unique": [], "index": [], "check": []}}"#)).contains(r#"extend 'users': column "password" is Electron's own"#));
         assert!(refused(&with("extend", r#"{"users": {"column": [], "primary_key": []}}"#)).contains("extend 'users': unknown key 'primary_key'"));
         assert!(refused(&with("extend", r#"{"users": {"column": []}}"#)).contains("extend 'users': missing list 'index'"));
@@ -254,8 +255,8 @@ mod tests {
     #[test]
     fn the_words_for_codes_are_electrons_and_the_projects_together() {
         let schema = crate::postgres::schema::read(&schema(PLAIN).unwrap()).unwrap();
-        assert_eq!(label(PLAIN, &schema).unwrap(), serde_json::json!({"users": {"role": {"1": "Admin"}}}));
-        assert_eq!(label(&with("label", r#"{"users": {"role": {"2": "General"}}}"#), &schema).unwrap(), serde_json::json!({"users": {"role": {"1": "Admin", "2": "General"}}}));
+        assert_eq!(label(PLAIN, &schema).unwrap()["users"], serde_json::json!({"role": {"1": "Admin"}}));
+        assert_eq!(label(&with("label", r#"{"users": {"role": {"2": "General"}}}"#), &schema).unwrap()["users"], serde_json::json!({"role": {"1": "Admin", "2": "General"}}));
         let refused = |text: &str| label(&with("label", text), &schema).unwrap_err().join("; ");
         assert!(refused(r#"{"users": {"role": {"1": "Boss"}}}"#).contains(r#"label 'users.role': code 1 is Electron's own ("Admin")"#));
         assert!(refused(r#"{"users": {"city": {"1": "a"}, "username": {"1": "a"}, "role": {"x": "a", "3": ""}}}"#).contains("label 'users.city': the table has no such column; label 'users.username': a column with labels holds whole numbers (smallint, integer, bigint), not text; label 'users.role': 'x' must be a whole number with its word as text; label 'users.role': '3' must be a whole number"));

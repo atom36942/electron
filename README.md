@@ -6,7 +6,7 @@ It gives you users with login, routes you can lock by token, role and permission
 
 ## Start a project
 
-A project is a folder of its own. It holds your settings, your tables, your routes and your pages, and no code. Electron's own tables (`users`, `log_api`, `message`), routes and access rules are inside the program and every project inherits them.
+A project is a folder of its own. It holds your settings, your tables, your routes and your pages, and no code. Electron's own tables (`users`, `log_api`, `message`, and `test` to try things on), routes and access rules are inside the program and every project inherits them.
 
 You need Rust (to install the program once) and a Postgres database.
 
@@ -16,7 +16,7 @@ You need Rust (to install the program once) and a Postgres database.
 cargo install --git https://github.com/atom36942/electron --tag v2.0.0
 ```
 
-2. Make a folder for the project with these files (this repo's own `schema.json`, `api.json` and `access.json` are a small project to copy from):
+2. Make a folder for the project with these files (this repo's own `schema.json`, `api.json` and `access.json` are an empty project to copy from):
 
 | File | What you write in it |
 |---|---|

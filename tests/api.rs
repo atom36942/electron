@@ -193,12 +193,10 @@ impl Deployment {
         deployment
     }
 
-    // With the schema goes the access file that fits it: the repo's when the schema has `users`,
-    // the four entries empty when it has not.
+    // With the schema goes an access file that writes nothing: every route keeps Electron's entry.
     fn schema(&self, text: &str) {
         std::fs::write(self.folder.join("schema.json"), text).unwrap();
-        let is_repo = serde_json::from_str::<Value>(text).is_ok_and(|schema| schema["table"].get("test").is_some());
-        self.access(if is_repo { include_str!("../access.json") } else { ACCESS_EMPTY });
+        self.access(ACCESS_EMPTY);
     }
 
     fn access(&self, text: &str) {

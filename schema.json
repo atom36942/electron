@@ -1,55 +1,7 @@
 {
-  "extension": ["pg_trgm"],
-  "table": {
-    "test": {
-      "column": [
-        {"name": "id", "datatype": "bigint", "is_not_null": true, "default": null, "identity": "always", "old_name": null},
-        {"name": "created_at", "datatype": "timestamptz", "is_not_null": true, "default": "now()", "identity": null, "old_name": null},
-        {"name": "created_by_id", "datatype": "bigint", "is_not_null": false, "default": null, "identity": null, "old_name": null},
-        {"name": "updated_at", "datatype": "timestamptz", "is_not_null": false, "default": null, "identity": null, "old_name": null},
-        {"name": "updated_by_id", "datatype": "bigint", "is_not_null": false, "default": null, "identity": null, "old_name": null},
-        {"name": "deactivated_at", "datatype": "timestamptz", "is_not_null": false, "default": null, "identity": null, "old_name": null},
-        {"name": "deactivated_by_id", "datatype": "bigint", "is_not_null": false, "default": null, "identity": null, "old_name": null},
-        {"name": "type", "datatype": "smallint", "is_not_null": false, "default": null, "identity": null, "old_name": null},
-        {"name": "title", "datatype": "text", "is_not_null": true, "default": null, "identity": null, "old_name": null},
-        {"name": "description", "datatype": "text", "is_not_null": false, "default": null, "identity": null, "old_name": null},
-        {"name": "slug", "datatype": "text", "is_not_null": false, "default": null, "identity": null, "old_name": null},
-        {"name": "code", "datatype": "text", "is_not_null": false, "default": null, "identity": null, "old_name": null},
-        {"name": "email", "datatype": "text", "is_not_null": false, "default": null, "identity": null, "old_name": null},
-        {"name": "tags", "datatype": "text[]", "is_not_null": false, "default": null, "identity": null, "old_name": null},
-        {"name": "tags_int", "datatype": "integer[]", "is_not_null": false, "default": null, "identity": null, "old_name": null},
-        {"name": "tags_bigint", "datatype": "bigint[]", "is_not_null": false, "default": null, "identity": null, "old_name": null},
-        {"name": "rating", "datatype": "numeric", "is_not_null": false, "default": null, "identity": null, "old_name": null},
-        {"name": "status", "datatype": "smallint", "is_not_null": false, "default": "1", "identity": null, "old_name": null},
-        {"name": "address", "datatype": "text", "is_not_null": false, "default": null, "identity": null, "old_name": null},
-        {"name": "metadata", "datatype": "jsonb", "is_not_null": false, "default": null, "identity": null, "old_name": null}
-      ],
-      "primary_key": ["id"],
-      "unique": [["code", "type"], ["code", "slug"]],
-      "index": [
-        {"method": "btree", "on": "created_at"},
-        {"method": "btree", "on": "created_by_id, id"},
-        {"method": "btree", "on": "type"},
-        {"method": "btree", "on": "status, type"},
-        {"method": "btree", "on": "slug"},
-        {"method": "btree", "on": "email"},
-        {"method": "gin", "on": "title gin_trgm_ops"},
-        {"method": "gin", "on": "tags"},
-        {"method": "gin", "on": "tags_int"},
-        {"method": "gin", "on": "tags_bigint"},
-        {"method": "gin", "on": "metadata"}
-      ],
-      "check": [
-        {"name": "test_email_format", "sql": "email ~ '^[a-zA-Z0-9+_.-]+@[a-zA-Z0-9.-]+$'"},
-        {"name": "test_rating_range", "sql": "rating between 0 and 10"}
-      ],
-      "is_update_disabled": false,
-      "is_delete_disabled": false
-    }
-  },
+  "extension": [],
+  "table": {},
   "extend": {},
-  "label": {
-    "test": {"status": {"1": "Active", "2": "Closed"}}
-  },
+  "label": {},
   "sql": {}
 }
