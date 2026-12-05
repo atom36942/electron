@@ -145,10 +145,22 @@ fn schema_plain(table_name: &str) -> String {
     schema(json!({table_name: table(vec![column("name", "text", true, None)])})).to_string()
 }
 
+// Electron's own api.json as a project may write it: every route with the keys a project may
+// change. What a route of Electron's does (its four keys of work, all null) is not a project's to write.
+fn api_shipped() -> Value {
+    let mut api: Value = serde_json::from_str(include_str!("../src/core/api.json")).unwrap();
+    for entry in api.as_object_mut().unwrap().values_mut() {
+        for work in ["sql", "code", "input", "is_one_row"] {
+            entry.as_object_mut().unwrap().remove(work);
+        }
+    }
+    api
+}
+
 // The repo's api.json with the log switched off on every route: a deployment whose schema has no
 // log_api table can then start.
 fn api_unlogged() -> String {
-    let mut api: Value = serde_json::from_str(include_str!("../src/core/api.json")).unwrap();
+    let mut api = api_shipped();
     for (key, entry) in api.as_object_mut().unwrap() {
         entry["is_log"] = json!(false);
         // and the message routes off, which need the table `message`; the test of them switches them on
@@ -181,10 +193,12 @@ fn access_whole() -> Value {
 // A deployment in its own empty folder: no .env there, so the settings come from the environment.
 struct Deployment {
     folder: PathBuf,
+    // the program started in it: `electron`, or a project's own
+    program: PathBuf,
     is_read_only: bool,
     cors_origin: String,
     root_page: String,
-    // more lines of the settings: the optional `constant_*` keys
+    // more lines of the settings: the optional `constant_*` keys, and a project's own `app_*`
     more: Vec<(&'static str, &'static str)>,
 }
 
@@ -194,7 +208,7 @@ impl Deployment {
         // Empty on every run: a file left by an earlier run would change the result.
         let _ = std::fs::remove_dir_all(&folder);
         std::fs::create_dir_all(&folder).unwrap();
-        let deployment = Deployment { folder, is_read_only: false, cors_origin: "none".to_string(), root_page: "none".to_string(), more: Vec::new() };
+        let deployment = Deployment { folder, program: PathBuf::from(env!("CARGO_BIN_EXE_electron")), is_read_only: false, cors_origin: "none".to_string(), root_page: "none".to_string(), more: Vec::new() };
         deployment.api(&api_unlogged());
         deployment.access(ACCESS_EMPTY);
         deployment.meta(META_EMPTY);
@@ -220,7 +234,7 @@ impl Deployment {
     }
 
     fn command(&self, postgres_url: &str) -> Command {
-        let mut command = Command::new(env!("CARGO_BIN_EXE_electron"));
+        let mut command = Command::new(&self.program);
         command
             .current_dir(&self.folder)
             .env_clear()
@@ -567,7 +581,24 @@ fn api_file_problems_stop_startup() {
     deployment.api(&Value::Object(api).to_string());
     let (code, message) = deployment.stops(&postgres_url());
     assert_eq!(code, Some(1));
-    assert!(message.contains("'api.json': 'GET /nothing': is not a route of Electron's, so it is the project's own and needs 'sql' (sql, input, is_one_row)") && !message.contains("'GET /health'"), "got: {message}");
+    assert!(message.contains("'api.json': 'GET /nothing': is not a route of Electron's, so it is the project's own, with every key of an entry written: missing field `sql`") && !message.contains("'GET /health'"), "got: {message}");
+    // its work is one statement or one route in code; the program `electron` has no code, so an
+    // entry that names some stops it, and says who starts such a project
+    let own = |work: Value| {
+        let mut api: Value = serde_json::from_str(&api_unlogged()).unwrap();
+        api["GET /nothing"] = json!({"id": 1000, "is_active": true, "is_token": false, "role": null, "is_permission": false, "user_check_mode": null, "rate_limit": null, "is_log": false, "cache": null});
+        api["GET /nothing"].as_object_mut().unwrap().extend(work.as_object().unwrap().clone());
+        deployment.api(&api.to_string());
+        deployment.stops(&postgres_url())
+    };
+    let (code, message) = own(json!({"sql": null, "code": null, "input": {}, "is_one_row": null}));
+    assert!(code == Some(1) && message.contains("'api.json': 'GET /nothing': is not a route of Electron's, so it is the project's own and needs its work: sql (a file of the folder 'sql') or code (a route of the project's program)"), "got: {message}");
+    let (code, message) = own(json!({"sql": null, "code": "nothing_read", "input": {}, "is_one_row": null}));
+    assert!(code == Some(1) && message.contains("'api.json': 'GET /nothing': code 'nothing_read' is not a route of this program: a project with routes in code is started by its own program, which names each with .route(\"nothing_read\", ...) (see GUIDE.md, A route in code)"), "got: {message}");
+    // the work of a route of Electron's is Electron's: none of its four keys is a project's to write
+    deployment.api(&api_with("GET /health", r#"{"is_active": true, "sql": null, "input": {}}"#));
+    let message = deployment.stops(&postgres_url()).1;
+    assert!(message.contains("'api.json': 'GET /health': 'sql' is not written on a route of Electron's: its work is Electron's own") && message.contains("'GET /health': 'input' is not written"), "got: {message}");
 
     // A route of Electron's is written with only the keys it changes; its id cannot be one of them.
     // An unknown key is named with its route.
@@ -893,7 +924,7 @@ fn postgres_mode_reads_the_user_on_every_request() {
     const PORT: u16 = 8060;
     let deployment = Deployment::new("postgres_mode");
     deployment.schema(include_str!("../schema.json"));
-    let mut api: Value = serde_json::from_str(include_str!("../src/core/api.json")).unwrap();
+    let mut api = api_shipped();
     let id = api["GET /my/profile"]["id"].clone();
     api["GET /my/profile"]["user_check_mode"] = json!("postgres");
     api["GET /my/profile"]["role"] = json!([2]);
@@ -2064,7 +2095,7 @@ fn the_log_is_read_by_its_user_and_by_the_monitor() {
     let deployment = Deployment::new("monitor");
     deployment.schema(include_str!("../schema.json"));
     deployment.access(include_str!("../access.json"));
-    deployment.api(include_str!("../src/core/api.json"));
+    deployment.api(&api_shipped().to_string());
     let _server = deployment.serve(PORT);
     let mark = format!("electron_test_monitor_{}", std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos());
     let signup = |name: &str| {
@@ -2226,7 +2257,7 @@ fn every_answer_is_protected_named_and_a_large_one_compressed() {
     deployment.schema(include_str!("../schema.json"));
     deployment.access(include_str!("../access.json"));
     // Electron's own entries, logged as shipped, with the public read switched on
-    let mut api: Value = serde_json::from_str(include_str!("../src/core/api.json")).unwrap();
+    let mut api = api_shipped();
     api["GET /public/object-read/{table}"]["is_active"] = json!(true);
     deployment.api(&api.to_string());
     let _server = deployment.serve(PORT);
@@ -2427,7 +2458,7 @@ fn a_constant_written_wrongly_stops_startup() {
     for problem in [
         "electron: 'constant_read_limit_max' must be a whole number from 1 to 10000 (rows), got '0'\n",
         "electron: 'constant_log_retention_day' must be a whole number from 1 to 3650 (days), got 'forever'\n",
-        "electron: unknown key 'constant_request_timeout_sec': the constants that may be set are constant_log_retention_day, constant_access_token_expire_sec, constant_refresh_token_expire_sec, constant_read_limit_default, constant_read_limit_max, constant_export_row_max, constant_object_buffer_flush_sec, constant_static_mb_max, constant_postgres_pool_size_max\n",
+        "electron: unknown key 'constant_request_timeout_sec': the constants that may be set are constant_log_retention_day, constant_access_token_expire_sec, constant_refresh_token_expire_sec, constant_read_limit_default, constant_read_limit_max, constant_export_row_max, constant_object_buffer_flush_sec, constant_static_mb_max, constant_postgres_pool_size_max, constant_route_file_mb_max\n",
     ] {
         assert!(message.contains(problem), "got: {message}");
     }
@@ -2520,31 +2551,42 @@ fn the_root_address_serves_the_page_named_in_the_settings() {
     assert_eq!(list["x-page"], json!(["api", "pgweb", "monitor"]));
 }
 
-// A project's own routes: an entry of its api.json that is not a route of Electron's, whose
+// A project's own routes in SQL: an entry of its api.json that is not a route of Electron's, whose
 // statement is a file of the folder `sql`. It is checked by its entry like every route, takes the
-// values its `input` names, knows the caller, and answers the statement's rows.
+// values its `input` names (from its path, its query string or its body, and a file as its
+// body), knows the caller, and answers the statement's rows.
 #[test]
 fn a_project_adds_its_own_routes() {
     const PORT: u16 = 8083;
-    let deployment = Deployment::new("routes");
+    let mut deployment = Deployment::new("routes");
     deployment.schema(include_str!("../schema.json"));
+    // the largest file a route takes is the deployer's to set
+    deployment.more = vec![("constant_route_file_mb_max", "1")];
     let mark = format!("route_{}", std::process::id());
     let entry = |id: u32, is_token: bool, more: Value| {
-        let mut entry = json!({"id": id, "is_active": true, "is_token": is_token, "role": null, "is_permission": false, "user_check_mode": if is_token { json!("token") } else { Value::Null }, "rate_limit": null, "is_log": false, "cache": null});
+        let mut entry = json!({"id": id, "is_active": true, "is_token": is_token, "role": null, "is_permission": false, "user_check_mode": if is_token { json!("token") } else { Value::Null }, "rate_limit": null, "is_log": false, "cache": null, "code": null});
         entry.as_object_mut().unwrap().extend(more.as_object().unwrap().clone());
         entry
     };
+    let taken = |datatype: &str, is_required: bool| json!({"datatype": datatype, "is_required": is_required});
     let mut api: Value = serde_json::from_str(&api_unlogged()).unwrap();
-    api["GET /test/count"] = entry(1000, true, json!({"sql": "test_count", "input": {"code": "text", "type": "smallint"}, "is_one_row": true}));
-    api["POST /test/add"] = entry(1001, true, json!({"sql": "test_add", "input": {"title": "text", "code": "text"}, "is_one_row": true}));
-    api["GET /test/list"] = entry(1002, false, json!({"sql": "test_list", "input": {"code": "text"}, "is_one_row": false}));
+    api["GET /test/count"] = entry(1000, true, json!({"sql": "test_count", "input": {"code": taken("text", false), "type": taken("smallint", false)}, "is_one_row": true}));
+    api["POST /test/add"] = entry(1001, true, json!({"sql": "test_add", "input": {"title": taken("text", true), "code": taken("text", true), "tags": taken("text[]", false), "tags_int": taken("integer[]", false), "metadata": taken("jsonb", false)}, "is_one_row": true}));
+    api["GET /test/list"] = entry(1002, false, json!({"sql": "test_list", "input": {"code": taken("text", false)}, "is_one_row": false}));
+    // a value of the path, a list in a query string, and a file as the body
+    api["PUT /test/{id}/title"] = entry(1004, true, json!({"sql": "test_title", "input": {"id": taken("bigint", true), "title": taken("text", true)}, "is_one_row": true}));
+    api["GET /test/tagged/{code}"] = entry(1005, false, json!({"sql": "test_tagged", "input": {"code": taken("text", true), "tags": taken("text[]", true)}, "is_one_row": false}));
+    api["POST /test/{code}/file"] = entry(1006, true, json!({"sql": "test_file", "input": {"code": taken("text", true), "title": taken("text", false), "file": taken("file", true)}, "is_one_row": true}));
     deployment.api(&api.to_string());
     let write = |name: &str, text: &str| {
         std::fs::create_dir_all(deployment.folder.join("sql")).unwrap();
         std::fs::write(deployment.folder.join("sql").join(name), text).unwrap();
     };
-    write("test_add.sql", "INSERT INTO test (title, code, created_by_id) VALUES (:title, :code, :caller) RETURNING id, title, created_by_id;");
+    write("test_add.sql", "INSERT INTO test (title, code, created_by_id, tags, tags_int, metadata) VALUES (:title, :code, :caller, :tags, :tags_int, :metadata) RETURNING id, title, created_by_id, tags, tags_int, metadata;");
     write("test_list.sql", "SELECT title -- the titles of a code\nFROM test WHERE code = :code ORDER BY id");
+    write("test_title.sql", "UPDATE test SET title = :title WHERE id = :id AND created_by_id = :caller RETURNING id, title");
+    write("test_tagged.sql", "SELECT title FROM test WHERE code = :code AND tags && :tags ORDER BY id");
+    write("test_file.sql", "INSERT INTO test (title, code, description, created_by_id) VALUES (coalesce(:title, 'file'), :code, convert_from(:file, 'UTF8'), :caller) RETURNING title, description, octet_length(:file) AS bytes");
 
     // a statement that is not there, and one Postgres does not take, stop the start, named
     let message = deployment.stops(&postgres_url()).1;
@@ -2559,11 +2601,16 @@ fn a_project_adds_its_own_routes() {
     let message = deployment.stops(&postgres_url()).1;
     assert!(message.contains("'GET /test/list': 'sql/test_list.sql' uses :caller or :role, which only a token gives: is_token must be true"), "got: {message}");
     write("test_list.sql", "SELECT title -- the titles of a code\nFROM test WHERE code = :code ORDER BY id");
-    let mut taken = api.clone();
-    taken["GET /my/object-read/test"] = entry(1003, true, json!({"sql": "test_list", "input": {"code": "text"}, "is_one_row": false}));
-    deployment.api(&taken.to_string());
+    let mut taken_path = api.clone();
+    taken_path["GET /my/object-read/test"] = entry(1003, true, json!({"sql": "test_list", "input": {"code": taken("text", false)}, "is_one_row": false}));
+    // one path written two ways (its value named differently) is refused too, and an input written the old way
+    taken_path["GET /test/{key}/title"] = entry(1007, false, json!({"sql": "test_list", "input": {"key": taken("text", true), "code": "text"}, "is_one_row": false}));
+    taken_path["DELETE /test/{key}/title"] = entry(1008, false, json!({"sql": "test_list", "input": {"key": taken("text", true), "code": taken("text", false)}, "is_one_row": false}));
+    deployment.api(&taken_path.to_string());
     let message = deployment.stops(&postgres_url()).1;
     assert!(message.contains("'GET /my/object-read/test': Electron's route 'GET /my/object-read/{table}' answers this path"), "got: {message}");
+    assert!(message.contains("'GET /test/{key}/title': input 'code' must be a name in lowercase letters, digits and _ (not caller or role, which Electron gives) with {\"datatype\": one of the datatypes of schema.json or \"file\", \"is_required\": true or false}"), "got: {message}");
+    assert!(message.contains("'PUT /test/{id}/title': its path is the path of 'DELETE /test/{key}/title' with its values named differently"), "got: {message}");
     deployment.api(&api.to_string());
     write("test_count.sql", "SELECT count(*) AS total, :caller AS caller, :role AS role FROM test WHERE code = :code AND (:type IS NULL OR type = :type)");
     // a statement no route names is a leftover: it stops the start, named; a file that is no statement is not looked at
@@ -2582,7 +2629,11 @@ fn a_project_adds_its_own_routes() {
     // a write answers its row; the caller is who the token says
     let (code, added) = call(PORT, "POST", "/test/add", Some(&token), json!({"title": "one", "code": mark}));
     assert!(code == 200 && added["message"]["title"] == "one" && added["message"]["created_by_id"] == id, "{added}");
-    call(PORT, "POST", "/test/add", Some(&token), json!({"title": "two", "code": mark}));
+    // a list and JSON sent in a body reach the statement as what they are
+    let (code, added) = call(PORT, "POST", "/test/add", Some(&token), json!({"title": "two", "code": mark, "tags": ["a", "b c", "say \"hi\", {x}"], "tags_int": [3, 4], "metadata": {"deep": ["x", 1]}}));
+    assert_eq!((code, &added["message"]["tags"], &added["message"]["tags_int"], &added["message"]["metadata"]), (200, &json!(["a", "b c", "say \"hi\", {x}"]), &json!([3, 4]), &json!({"deep": ["x", 1]})), "{added}");
+    let two = added["message"]["id"].as_i64().expect("the new row's id");
+    assert_eq!(refused(PORT, "POST", "/test/add", Some(&token), json!({"title": "three", "code": mark, "tags": "a"})), (400, "'tags' must be a JSON list of values ([\"a\", \"b\"])".to_string()));
     // a read takes its values from the query string; one not sent is null
     let (code, counted) = call(PORT, "GET", &format!("/test/count?code={mark}"), Some(&token), Value::Null);
     assert_eq!((code, counted["message"].clone()), (200, json!({"total": 2, "caller": id, "role": 2})));
@@ -2590,17 +2641,47 @@ fn a_project_adds_its_own_routes() {
     assert_eq!(call(PORT, "GET", &format!("/test/list?code={mark}"), None, Value::Null).1["message"], json!([{"title": "one"}, {"title": "two"}]));
     assert_eq!(call(PORT, "GET", "/test/list?code=nothing-has-this", None, Value::Null).1["message"], json!([]));
 
+    // a value of the path is taken from it, and the others from where the method says
+    assert_eq!(call(PORT, "PUT", &format!("/test/{two}/title"), Some(&token), json!({"title": "second"})), (200, json!({"status": 1, "message": {"id": two, "title": "second"}})));
+    assert_eq!(refused(PORT, "PUT", "/test/abc/title", Some(&token), json!({"title": "second"})).0, 400);
+    assert_eq!(refused(PORT, "PUT", &format!("/test/{two}/title"), Some(&token), json!({"title": "x", "id": 5})), (400, "unknown key 'id': only title are accepted".to_string()));
+    // a list in a query string is a JSON list too
+    assert_eq!(call(PORT, "GET", &with_query(&format!("/test/tagged/{mark}"), &[("tags", r#"["b c","none"]"#)]), None, Value::Null).1["message"], json!([{"title": "second"}]));
+    assert_eq!(refused(PORT, "GET", &with_query(&format!("/test/tagged/{mark}"), &[("tags", "{a}")]), None, Value::Null), (400, "'tags' must be a JSON list of values ([\"a\", \"b\"])".to_string()));
+    // a required value that is not sent is refused, every one named
+    assert_eq!(refused(PORT, "POST", "/test/add", Some(&token), json!({"code": null})), (400, "'title' is required; 'code' is required".to_string()));
+    assert_eq!(refused(PORT, "GET", &format!("/test/tagged/{mark}"), None, Value::Null), (400, "'tags' is required".to_string()));
+
+    // a file is the body as sent, whatever it says it is; the other values are in the query string
+    let bearer = format!("Bearer {token}");
+    let upload = |path: &str, body: &str| {
+        let (code, text) = send(PORT, "POST", path, &[("Content-Type", "text/plain"), ("Authorization", &bearer)], body);
+        (code, serde_json::from_str::<Value>(&text).expect("a JSON answer")["message"].clone())
+    };
+    assert_eq!(upload(&format!("/test/{mark}/file?title=notes"), "line one\nline two"), (200, json!({"title": "notes", "description": "line one\nline two", "bytes": 17})));
+    assert_eq!(upload(&format!("/test/{mark}/file"), "{\"title\": \"not read as JSON\"}").1["title"], "file");
+    assert_eq!(upload(&format!("/test/{mark}/file"), ""), (400, json!("'file' is required")));
+    assert_eq!(upload(&format!("/test/{mark}/file?other=1"), "x"), (400, json!("unknown key 'other': only title are accepted")));
+    // one larger than the constant allows is refused, and any other route keeps the usual limit
+    assert_eq!(upload(&format!("/test/{mark}/file"), &"x".repeat(1024 * 1024 + 1)), (413, json!("the body is larger than 1048576 bytes")));
+    assert_eq!(upload(&format!("/test/{mark}/file"), &"x".repeat(1024 * 1024)).0, 200);
+
     // it is checked by its entry like every route, and what it is sent is checked by its input
     assert_eq!(call(PORT, "GET", &format!("/test/count?code={mark}"), None, Value::Null).0, 401);
     assert_eq!(refused(PORT, "GET", "/test/count?other=1", Some(&token), Value::Null), (400, "unknown key 'other': only code, type are accepted".to_string()));
     let (code, message) = refused(PORT, "GET", "/test/count?type=abc", Some(&token), Value::Null);
     assert!(code == 400 && message.contains("smallint"), "{message}");
-    assert_eq!(refused(PORT, "POST", "/test/add", Some(&token), json!({"code": mark})).0, 400);
-    // and it is listed with what it takes
+    // and it is listed with what it takes: each value where it is sent, with whether it must be
     let (_, list) = call(PORT, "GET", "/openapi.json", None, Value::Null);
     assert_eq!(list["paths"]["/test/count"]["get"]["x-id"], 1000);
-    assert_eq!(list["paths"]["/test/count"]["get"]["parameters"][1]["name"], "type");
-    assert_eq!(list["paths"]["/test/add"]["post"]["requestBody"]["content"]["application/json"]["schema"]["properties"]["title"]["type"], "string");
+    assert_eq!(list["paths"]["/test/count"]["get"]["parameters"][1], json!({"name": "type", "in": "query", "required": false, "schema": {"type": "integer"}}));
+    let body = &list["paths"]["/test/add"]["post"]["requestBody"]["content"]["application/json"]["schema"];
+    assert_eq!((&body["properties"]["title"]["type"], &body["properties"]["tags"]["type"], &body["required"]), (&json!("string"), &json!("array"), &json!(["title", "code"])));
+    let titled = &list["paths"]["/test/{id}/title"]["put"];
+    assert_eq!((&titled["parameters"], &titled["requestBody"]["content"]["application/json"]["schema"]["required"]), (&json!([{"name": "id", "in": "path", "required": true, "schema": {"type": "integer"}}]), &json!(["title"])));
+    let filed = &list["paths"]["/test/{code}/file"]["post"];
+    assert_eq!(filed["requestBody"], json!({"required": true, "content": {"application/octet-stream": {"schema": {"type": "string", "format": "binary"}}}}));
+    assert_eq!(filed["parameters"], json!([{"name": "code", "in": "path", "required": true, "schema": {"type": "string"}}, {"name": "title", "in": "query", "required": false, "schema": {"type": "string"}}]));
     sql(&format!("DELETE FROM test WHERE code = '{mark}'"));
 }
 
@@ -2732,5 +2813,165 @@ fn rows_are_written_later_where_the_access_file_buffers_the_table() {
     assert_eq!((before <= 5, written()), (true, 5));
 
     sql(&format!("DELETE FROM test WHERE title = '{mark}'"));
+    sql(&format!("BEGIN; ALTER TABLE users DISABLE TRIGGER electron_delete_disabled; DELETE FROM users WHERE id = {user_id}; ALTER TABLE users ENABLE TRIGGER electron_delete_disabled; COMMIT"));
+}
+
+// The example project (`example/`): a project with code, built here as its builder would build it
+// and started as a deployment. It is the one user of the library's public surface in this repo,
+// so a change that breaks a project's program fails here. Its routes in code are reached only
+// through their entries: the middleware checks each request before the project's code runs.
+#[test]
+fn the_example_project_runs_its_routes_in_code_and_its_job() {
+    const PORT: u16 = 8086;
+    const SOURCE: &str = "test-suite-source";
+    // it resolves what Electron resolves: its lock file is Electron's with itself added, so its
+    // build takes the dependencies already compiled and nothing is fetched or compiled twice
+    let own_lock = include_str!("../example/Cargo.lock").split("\n[[package]]\n").filter(|package| !package.starts_with("name = \"example\"\n")).collect::<Vec<_>>().join("\n[[package]]\n");
+    assert!(own_lock == include_str!("../Cargo.lock"), "example/Cargo.lock differs from Cargo.lock in more than the example itself: copy Cargo.lock over it and build the example once");
+    // built into the target folder of this test run, in its profile
+    let target = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).parent().expect("the target folder").to_path_buf();
+    let profile = if cfg!(debug_assertions) { "debug" } else { "release" };
+    let mut build = Command::new(std::env::var("CARGO").unwrap_or_else(|_| "cargo".to_string()));
+    build.args(["build", "--locked", "--manifest-path", "example/Cargo.toml", "--target-dir"]).arg(&target);
+    // what cargo tells this test of its own package is not the example's to hear: a dependency
+    // whose build asks for one of them would be built again here, and again by the next test run
+    for (name, _) in std::env::vars_os() {
+        let text = name.to_string_lossy();
+        if ["CARGO_PKG_", "CARGO_MANIFEST_", "CARGO_BIN_"].iter().any(|own| text.starts_with(own)) || ["CARGO_CRATE_NAME", "CARGO_PRIMARY_PACKAGE", "CARGO_TARGET_TMPDIR", "OUT_DIR"].contains(&&*text) {
+            build.env_remove(&name);
+        }
+    }
+    if profile == "release" {
+        build.arg("--release");
+    }
+    let built = build.output().expect("cargo starts");
+    let said = String::from_utf8_lossy(&built.stderr);
+    assert!(built.status.success() && !said.contains("warning"), "the example does not build cleanly:\n{said}");
+
+    let mut deployment = Deployment::new("example");
+    deployment.program = target.join(profile).join("example");
+    for file in ["schema.json", "api.json", "access.json", "meta.json", "sql/note_title.sql"] {
+        std::fs::create_dir_all(deployment.folder.join("sql")).unwrap();
+        std::fs::copy(PathBuf::from("example").join(file), deployment.folder.join(file)).unwrap();
+    }
+
+    // the setting it declared must be written, and no other of the kind is taken; neither is ever shown
+    let message = deployment.stops(&postgres_url()).1;
+    assert_eq!(message, "electron: missing key 'app_note_source'\n");
+    deployment.more = vec![("app_note_source", SOURCE), ("app_other", "1")];
+    let message = deployment.stops(&postgres_url()).1;
+    assert_eq!(message, "electron: unknown key 'app_other': a setting of the project's own is accepted only when its program declares it (.setting(\"app_other\")), and it declares app_note_source\n");
+    deployment.more = vec![("app_note_source", SOURCE)];
+    let Output { stdout, stderr, .. } = deployment.command("postgres://localhost:1/nothing").output().unwrap();
+    let said = format!("{}{}", String::from_utf8_lossy(&stdout), String::from_utf8_lossy(&stderr));
+    assert!(said.contains("electron: app settings read (1): app_note_source\n") && !said.contains(SOURCE), "{said}");
+    // the closed loop, from both sides: a route the program registered that no entry names stops
+    // the start, and so does an entry whose code this program does not have (the program
+    // `electron` has none, and takes no setting of a project's own)
+    let whole = std::fs::read_to_string("example/api.json").unwrap();
+    let mut api: Value = serde_json::from_str(&whole).unwrap();
+    api.as_object_mut().unwrap().remove("GET /note/download");
+    api["POST /note"]["code"] = json!("note_make");
+    deployment.api(&api.to_string());
+    let message = deployment.stops(&postgres_url()).1;
+    assert!(message.contains("'api.json': 'POST /note': code 'note_make' is not a route of this program") && message.contains("'api.json': code route 'note_create' is registered by the program (.route) and no entry of api.json names it") && message.contains("code route 'note_download' is registered by the program"), "got: {message}");
+    deployment.api(&whole);
+    let own = std::mem::replace(&mut deployment.program, PathBuf::from(env!("CARGO_BIN_EXE_electron")));
+    let message = deployment.stops(&postgres_url()).1;
+    assert!(message.contains("electron: unknown key 'app_note_source': a setting of the project's own is accepted only when its program declares it (.setting(\"app_note_source\")), and it declares none"), "got: {message}");
+    deployment.more = Vec::new();
+    let message = deployment.stops(&postgres_url()).1;
+    assert!(message.contains("'api.json': 'POST /note': code 'note_create' is not a route of this program: a project with routes in code is started by its own program"), "got: {message}");
+    deployment.program = own;
+    deployment.more = vec![("app_note_source", SOURCE)];
+
+    // the job runs when the server listens: the row it writes is there
+    let job_ran = |sec: u64| {
+        let start = Instant::now();
+        while start.elapsed() < Duration::from_secs(sec) {
+            if sql("SELECT value FROM example_stat WHERE name = 'note_count'").len() == 1 {
+                return true;
+            }
+            std::thread::sleep(Duration::from_millis(100));
+        }
+        false
+    };
+    let server = deployment.serve(PORT);
+    assert!(job_ran(5));
+    drop(server);
+    // of several servers one runs a job at a time: while another holds the job's lock, a run is skipped
+    sql("DELETE FROM example_stat");
+    let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+    let other = runtime.block_on(async {
+        let (client, connection) = tokio_postgres::connect(&postgres_url(), tokio_postgres::NoTls).await.expect("the test database answers");
+        tokio::spawn(connection);
+        assert!(client.query_one("SELECT pg_try_advisory_lock(7316102, hashtext('note_count'))", &[]).await.unwrap().get::<_, bool>(0));
+        client
+    });
+    let server = deployment.serve(PORT);
+    assert!(!job_ran(1));
+    drop(server);
+    drop(other);
+    drop(runtime);
+    let _server = deployment.serve(PORT);
+    assert!(job_ran(5));
+
+    let mark = format!("electron_test_example_{}", std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos());
+    let (code, pair) = call(PORT, "POST", "/signup", None, json!({"username": mark, "password": "password-1", "role": 2}));
+    assert_eq!(code, 200, "{pair}");
+    let token = pair["message"]["access_token"].as_str().unwrap().to_string();
+    let user_id = call(PORT, "GET", "/my/profile", Some(&token), Value::Null).1["message"]["id"].as_i64().unwrap();
+    let root = root_token(PORT);
+
+    // the middleware stands in front of the project's code: no token, a role its entry does not
+    // name, and (below) a call past its rate limit never reach it
+    assert_eq!(refused(PORT, "POST", "/note", None, json!({"title": mark})), (401, "token missing".to_string()));
+    assert_eq!(refused(PORT, "POST", "/note", Some("not-a-token"), json!({"title": mark})).0, 401);
+    assert_eq!(refused(PORT, "POST", "/note", Some(&root), json!({"title": mark})), (403, "role not allowed".to_string()));
+    assert_eq!(sql(&format!("SELECT count(*) FROM example_note WHERE title = '{mark}'")), ["0"]);
+    // a route in code: its inputs are checked before it runs, it reads the setting and writes a row
+    let (code, made) = call(PORT, "POST", "/note", Some(&token), json!({"title": mark}));
+    assert_eq!((code, &made["message"]["title"], &made["message"]["source"]), (200, &json!(mark), &json!(SOURCE)), "{made}");
+    let note_id = made["message"]["id"].as_i64().expect("the new note's id");
+    assert_eq!(sql(&format!("SELECT created_by_id || ' ' || source FROM example_note WHERE id = {note_id}")), [format!("{user_id} {SOURCE}")]);
+    assert_eq!(refused(PORT, "POST", "/note", Some(&token), json!({})), (400, "'title' is required".to_string()));
+    assert_eq!(refused(PORT, "POST", "/note", Some(&token), json!({"title": 5})), (400, "'title' must be text (text)".to_string()));
+    assert_eq!(refused(PORT, "POST", "/note", Some(&token), json!({"title": mark, "other": 1})), (400, "unknown key 'other': only title are accepted".to_string()));
+    // what Postgres refuses of its statement is answered in Postgres's words
+    let (code, message) = refused(PORT, "POST", "/note", Some(&token), json!({"title": "x".repeat(201)}));
+    assert!(code == 400 && message.contains("example_note_title_length"), "{message}");
+    // five calls a minute, by its entry: the sixth is refused before the code runs
+    assert_eq!(refused(PORT, "POST", "/note", Some(&token), json!({"title": mark})).0, 429);
+    assert_eq!(sql(&format!("SELECT count(*) FROM example_note WHERE title = '{mark}'")), ["1"]);
+
+    // a route in SQL, with a value of its path and a required one of its body
+    assert_eq!(call(PORT, "PUT", &format!("/note/{note_id}/title"), Some(&token), json!({"title": "renamed"})), (200, json!({"status": 1, "message": {"id": note_id, "title": "renamed", "source": SOURCE}})));
+    assert_eq!(refused(PORT, "PUT", &format!("/note/{note_id}/title"), Some(&token), json!({})), (400, "'title' is required".to_string()));
+    assert_eq!(refused(PORT, "PUT", &format!("/note/{note_id}/title"), None, json!({"title": "renamed"})).0, 401);
+    // which rows a caller may change is the route's own work: another user's note is not found
+    assert_eq!(refused(PORT, "PUT", &format!("/note/{note_id}/title"), Some(&root), json!({"title": "taken"})), (404, "not found".to_string()));
+
+    // a file as the body of a route in code, with a value beside it in the query string
+    let bearer = format!("Bearer {token}");
+    let upload = |path: &str, token: &[(&str, &str)], body: &str| {
+        let (code, text) = send(PORT, "POST", path, token, body);
+        (code, serde_json::from_str::<Value>(&text).expect("a JSON answer")["message"].clone())
+    };
+    assert_eq!(upload("/note/import?prefix=in-", &[("Authorization", &bearer)], "one\n\n two \n"), (200, json!({"created": 2})));
+    assert_eq!(upload("/note/import", &[("Authorization", &bearer)], ""), (400, json!("'file' is required")));
+    assert_eq!(upload("/note/import", &[], "one\n").0, 401);
+    // and an answer that is a file: the caller's own notes, to download
+    let head = head_of(PORT, "/note/download", &[("Authorization", &bearer)]).to_lowercase();
+    assert!(head.starts_with("http/1.1 200") && head.contains("content-type: text/plain; charset=utf-8") && head.contains("content-disposition: attachment; filename=\"note.txt\""), "{head}");
+    assert_eq!(send(PORT, "GET", "/note/download", &[("Authorization", &bearer)], ""), (200, "renamed\nin-one\nin-two\n".to_string()));
+
+    // each is listed like every route, with its entry and what it takes
+    let (_, list) = call(PORT, "GET", "/openapi.json", None, Value::Null);
+    let import = &list["paths"]["/note/import"]["post"];
+    assert_eq!((&import["x-id"], &import["x-roles-allowed"], &import["parameters"][0]["name"], import["requestBody"]["content"]["application/octet-stream"].is_object()), (&json!(1002), &json!({"roles": [2]}), &json!("prefix"), true));
+    assert_eq!(list["paths"]["/note/{id}/title"]["put"]["parameters"][0], json!({"name": "id", "in": "path", "required": true, "schema": {"type": "integer"}}));
+
+    drop(_server);
+    sql("DROP TABLE example_note, example_stat");
     sql(&format!("BEGIN; ALTER TABLE users DISABLE TRIGGER electron_delete_disabled; DELETE FROM users WHERE id = {user_id}; ALTER TABLE users ENABLE TRIGGER electron_delete_disabled; COMMIT"));
 }

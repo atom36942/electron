@@ -135,7 +135,7 @@ mod tests {
             is_bearer: false,
         };
         let routes = [Route { key: "GET /a".to_string(), input: NONE }, Route { key: "POST /a/{name}".to_string(), input: TAKES }];
-        let api: Api = serde_json::from_str(r#"{"GET /a": {"id": 1, "is_active": true, "is_token": false, "role": null, "is_permission": false, "user_check_mode": null, "rate_limit": null, "is_log": false, "cache": null}, "POST /a/{name}": {"id": 2, "is_active": false, "is_token": true, "role": [1, 2], "is_permission": true, "user_check_mode": "postgres", "rate_limit": {"limit": 5, "window_sec": 60}, "is_log": false, "cache": null}}"#).unwrap();
+        let api: Api = serde_json::from_str(r#"{"GET /a": {"id": 1, "is_active": true, "is_token": false, "role": null, "is_permission": false, "user_check_mode": null, "rate_limit": null, "is_log": false, "cache": null, "sql": null, "code": null, "input": null, "is_one_row": null}, "POST /a/{name}": {"id": 2, "is_active": false, "is_token": true, "role": [1, 2], "is_permission": true, "user_check_mode": "postgres", "rate_limit": {"limit": 5, "window_sec": 60}, "is_log": false, "cache": null, "sql": null, "code": null, "input": null, "is_one_row": null}}"#).unwrap();
         let document: Value = serde_json::from_slice(&document(&routes, &api, &Tables::new(), &[])).unwrap();
         assert_eq!(document["info"]["title"], API_TITLE);
         assert_eq!(document["paths"]["/a"]["get"]["x-id"], 1);

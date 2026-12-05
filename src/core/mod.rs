@@ -7,7 +7,7 @@
 
 use serde_json::{Map, Value};
 
-use crate::constant::{META_BYTES_MAX, META_KEY_LABEL};
+use crate::constant::{META_BYTES_MAX, META_KEY_LABEL, ROUTE_KEY};
 
 pub const SCHEMA: &str = include_str!("schema.json");
 pub const API: &str = include_str!("api.json");
@@ -242,7 +242,8 @@ fn label(project: Value, schema: &crate::postgres::schema::Schema) -> Result<Val
 }
 
 // `api.json`. A project writes a route of Electron's only to change it, with only the keys it
-// changes (`{"is_active": false}`); the route's id is Electron's and stays. Any other key is a
+// changes (`{"is_active": false}`); the route's id is Electron's and stays, and so does its work
+// (ROUTE_KEY, null on each of them: what the route does is Electron's code). Any other key is a
 // route of the project's own, written whole.
 pub fn api(project: &str) -> Result<String, Vec<String>> {
     let file = written(project, "api file")?;
@@ -256,7 +257,9 @@ pub fn api(project: &str) -> Result<String, Vec<String>> {
                     continue;
                 };
                 for (name, value) in changed {
-                    if name == ID_KEY && entry.get(ID_KEY) != Some(&value) {
+                    if ROUTE_KEY.contains(&name.as_str()) {
+                        errors.push(format!("'{key}': '{name}' is not written on a route of Electron's: its work is Electron's own"));
+                    } else if name == ID_KEY && entry.get(ID_KEY) != Some(&value) {
                         errors.push(format!("'{key}': id {} is Electron's own and cannot be changed", entry.get(ID_KEY).cloned().unwrap_or_default()));
                     } else {
                         entry.insert(name, value);
@@ -405,13 +408,18 @@ mod tests {
     #[test]
     fn the_guide_examples_are_a_project_electron_takes() {
         let blocks: Vec<&str> = GUIDE.split("```json\n").skip(1).map(|block| block.split("```").next().unwrap()).collect();
-        let [tables, words, reach, changed, own] = blocks[..] else { panic!("the guide has {} json examples, not 5", blocks.len()) };
+        let [tables, words, reach, changed, in_sql, in_code] = blocks[..] else { panic!("the guide has {} json examples, not 6", blocks.len()) };
         let schema = crate::postgres::schema::read(&schema(tables).unwrap()).unwrap();
         assert_eq!(meta(words, &schema).unwrap()["label"]["task"]["status"]["2"], "Done");
         crate::function::access::parse(&access(reach).unwrap(), &schema).unwrap();
-        let whole: Value = serde_json::from_str(&api(changed).unwrap()).unwrap();
-        assert_eq!(whole["POST /signup"]["rate_limit"]["limit"], 5);
-        let whole: Value = serde_json::from_str(&api(own).unwrap()).unwrap();
-        assert_eq!(whole["GET /task/summary"]["id"], 1000);
+        // each file of routes goes through the whole check of a project's api.json: Electron's
+        // routes changed, a route in SQL with a value of its path, a route in code that is registered
+        let keys = crate::router::keys();
+        let Ok((api, _)) = crate::load::api_read(changed, &keys, &[]) else { panic!("the guide's changed routes are refused") };
+        assert_eq!(api["POST /signup"].rate_limit.map(|rate_limit| rate_limit.limit), Some(5));
+        let Ok((api, route)) = crate::load::api_read(in_sql, &keys, &[]) else { panic!("the guide's routes in SQL are refused") };
+        assert_eq!((api["GET /task/summary"].id, api["PUT /task/{id}/close"].sql.as_deref(), route.len()), (1000, Some("task_close"), 2));
+        let Ok((api, _)) = crate::load::api_read(in_code, &keys, &["report_import".to_string()]) else { panic!("the guide's route in code is refused") };
+        assert!(api["POST /report/import"].code.as_deref() == Some("report_import") && api["POST /report/import"].takes_file());
     }
 }

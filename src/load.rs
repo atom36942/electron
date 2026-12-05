@@ -5,7 +5,7 @@
 use std::collections::BTreeMap;
 
 use crate::config::Config;
-use crate::constant::{Tunable, Tuned, ACCESS_FILE, CACHE_TTL_SEC_MAX, API_FILE, API_METHOD, ENV_CONSTANT_KEY_PREFIX, ENV_FILE, ENV_KEY_PREFIX, META_FILE, ROOT_USER_PASSWORD_LENGTH_MIN, ROOT_USER_ROLE, ROUTE_FOLDER, SCHEMA_FILE, SIGNUP_ROLE_NONE, TOKEN_SECRET_KEY_LENGTH_MIN, TUNABLE};
+use crate::constant::{Tunable, Tuned, ACCESS_FILE, CACHE_TTL_SEC_MAX, API_FILE, API_METHOD, ENV_APP_KEY_PREFIX, ENV_CONSTANT_KEY_PREFIX, ENV_FILE, ENV_KEY_PREFIX, META_FILE, ROOT_USER_PASSWORD_LENGTH_MIN, ROOT_USER_ROLE, ROUTE_FOLDER, SCHEMA_FILE, SIGNUP_ROLE_NONE, TOKEN_SECRET_KEY_LENGTH_MIN, TUNABLE};
 use crate::router::middleware::{Api, Entry, UserCheckMode};
 use crate::postgres::schema::{self, Schema};
 
@@ -26,9 +26,18 @@ pub enum Source {
     Environment,
 }
 
+// What the program declared (`project.rs`): the settings of its own, and the names of its routes
+// in code. The files-only program declares none.
+pub struct Declared<'a> {
+    pub setting: &'a [String],
+    pub code: &'a [String],
+}
+
 // What startup gets: the settings, and the four files beside them.
 pub struct Loaded {
     pub config: Config,
+    // the project's own settings (`app_...`), each declared by its program and written
+    pub setting: std::collections::HashMap<String, String>,
     // every tunable constant: as set, or its default
     pub tuned: Tuned,
     // the ones set to another value than their default, each as a line for the start to print
@@ -46,22 +55,22 @@ pub struct Loaded {
 }
 
 // `route_keys`: the key of every route the server has ("GET /health"), to compare with `api.json`.
-pub fn read(route_keys: &[String]) -> Result<Loaded, Vec<String>> {
+pub fn read(route_keys: &[String], declared: &Declared) -> Result<Loaded, Vec<String>> {
     let (pairs, source) = match std::fs::read_to_string(ENV_FILE) {
         Ok(text) => (file_pairs(&text)?, Source::File),
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => (environment_pairs(), Source::Environment),
         Err(error) => return Err(vec![format!("{ENV_FILE} cannot be read: {error}")]),
     };
-    let Checked { config, signup_role, tuned, tuned_changed } = check(pairs)?;
+    let Checked { config, setting, signup_role, tuned, tuned_changed } = check(pairs, declared.setting)?;
     let postgres_schema = schema_read(SCHEMA_FILE)?;
     let meta = crate::core::meta(&file_text(META_FILE)?, &postgres_schema).map_err(|errors| named(META_FILE, errors))?;
-    let (api, route) = api_read(API_FILE, route_keys)?;
+    let (api, route) = api_read(&file_text(API_FILE)?, route_keys, declared.code).map_err(|errors| named(API_FILE, errors))?;
     let unused = crate::function::route::unused(std::path::Path::new(ROUTE_FOLDER), &route);
     if !unused.is_empty() {
         return Err(unused);
     }
     let access = access_read(ACCESS_FILE, &postgres_schema)?;
-    Ok(Loaded { config, tuned, tuned_changed, source, postgres_schema, meta, api, access, route, signup_role })
+    Ok(Loaded { config, setting, tuned, tuned_changed, source, postgres_schema, meta, api, access, route, signup_role })
 }
 
 // Blank lines and lines starting with `#` are skipped. The value is everything after the first
@@ -93,35 +102,40 @@ fn file_pairs(text: &str) -> Result<Vec<(String, String)>, Vec<String>> {
 fn environment_pairs() -> Vec<(String, String)> {
     std::env::vars_os()
         .filter_map(|(key, value)| Some((key.into_string().ok()?, value.into_string().ok()?)))
-        .filter(|(key, _)| key.starts_with(ENV_KEY_PREFIX) || key.starts_with(ENV_CONSTANT_KEY_PREFIX))
+        .filter(|(key, _)| key.starts_with(ENV_KEY_PREFIX) || key.starts_with(ENV_CONSTANT_KEY_PREFIX) || key.starts_with(ENV_APP_KEY_PREFIX))
         .collect()
 }
 
 // What the keys hold, once every one is checked.
 struct Checked {
     config: Config,
+    setting: std::collections::HashMap<String, String>,
     signup_role: Vec<i16>,
     tuned: Tuned,
     tuned_changed: Vec<String>,
 }
 
-// The keys themselves: the eight settings, all mandatory, and the tunable constants, all optional.
-fn check(pairs: Vec<(String, String)>) -> Result<Checked, Vec<String>> {
+// The keys themselves: the eight settings, all mandatory, the tunable constants, all optional,
+// and the project's own settings (`declared`), each mandatory and no other accepted.
+fn check(pairs: Vec<(String, String)>, declared: &[String]) -> Result<Checked, Vec<String>> {
     let mut errors = Vec::new();
     let tunable: Vec<String> = TUNABLE.iter().map(Tunable::key).collect();
     for (position, (key, _)) in pairs.iter().enumerate() {
-        if tunable.contains(key) || KEYS.contains(&key.as_str()) {
+        if tunable.contains(key) || KEYS.contains(&key.as_str()) || declared.contains(key) {
             if pairs[..position].iter().any(|(earlier, _)| earlier == key) {
                 errors.push(format!("key '{key}' is set twice"));
             }
         } else if key.starts_with(ENV_CONSTANT_KEY_PREFIX) {
             errors.push(format!("unknown key '{key}': the constants that may be set are {}", tunable.join(", ")));
+        } else if key.starts_with(ENV_APP_KEY_PREFIX) {
+            let known = if declared.is_empty() { "it declares none: a project with settings of its own is started by its own program (see GUIDE.md, Settings of the project's own)".to_string() } else { format!("it declares {}", declared.join(", ")) };
+            errors.push(format!("unknown key '{key}': a setting of the project's own is accepted only when its program declares it (.setting(\"{key}\")), and {known}"));
         } else {
             errors.push(format!("unknown key '{key}': only {} are accepted, and the optional {ENV_CONSTANT_KEY_PREFIX} keys", KEYS.join(", ")));
         }
     }
     let value = |name: &str| pairs.iter().find(|(key, _)| key == name).map(|(_, value)| value.clone()).unwrap_or_default();
-    for key in KEYS {
+    for key in KEYS.iter().copied().chain(declared.iter().map(String::as_str)) {
         if value(key).is_empty() {
             errors.push(format!("missing key '{key}'"));
         }
@@ -206,7 +220,7 @@ fn check(pairs: Vec<(String, String)>) -> Result<Checked, Vec<String>> {
         config_is_behind_proxy: is_behind_proxy,
         config_cors_origin: cors_origin,
         config_root_page: root_page,
-    }, signup_role, tuned, tuned_changed })
+    }, setting: declared.iter().map(|key| (key.clone(), value(key))).collect(), signup_role, tuned, tuned_changed })
 }
 
 // A JSON key that may be null must still be written: without this, a missing key would read as null.
@@ -234,48 +248,50 @@ fn named(path: &str, errors: Vec<String>) -> Vec<String> {
     errors.into_iter().map(|error| format!("'{path}': {error}")).collect()
 }
 
-// Whether a route of Electron's with a part to fill in (`{table}`) answers the key's fixed path.
+// Whether one address could be answered by both: a route of Electron's and a key of the project's,
+// each with fixed parts and parts to fill in (`{table}`, `{id}`).
 fn answers(route: &str, key: &str) -> bool {
     let (Some((method, pattern)), Some((key_method, path))) = (route.split_once(' '), key.split_once(' ')) else { return false };
     let (pattern, path): (Vec<&str>, Vec<&str>) = (pattern.split('/').collect(), path.split('/').collect());
-    method == key_method && pattern.len() == path.len() && pattern.iter().zip(&path).all(|(part, given)| part.starts_with('{') || part == given)
+    method == key_method && pattern.len() == path.len() && pattern.iter().zip(&path).all(|(part, given)| part.starts_with('{') || given.starts_with('{') || part == given)
 }
 
-// A key that is a route of Electron's is its entry; any other is a route of the project's own.
-fn api_read(path: &str, route_keys: &[String]) -> Result<(Api, Vec<crate::function::route::Written>), Vec<String>> {
-    let text = file_text(path)?;
-    let whole = crate::core::api(&text).map_err(|errors| named(path, errors))?;
-    let entries: BTreeMap<String, serde_json::Value> = serde_json::from_str(&whole).map_err(|error| vec![format!("'{path}' is not a valid api file: {error}")])?;
+// `api.json`, laid on Electron's own. A key that is a route of Electron's is its entry; any
+// other is a route of the project's own, whose work is a statement or a route in code (`code`:
+// the names the program registered).
+pub fn api_read(project: &str, route_keys: &[String], code: &[String]) -> Result<(Api, Vec<crate::function::route::Written>), Vec<String>> {
+    let whole = crate::core::api(project)?;
+    let entries: BTreeMap<String, serde_json::Value> = serde_json::from_str(&whole).map_err(|error| vec![format!("not a valid api file: {error}")])?;
     let mut api = Api::new();
     let mut route = Vec::new();
     let mut errors = Vec::new();
     let mut keys = route_keys.to_vec();
     // Each entry is read alone, so a wrong one is named by its route.
     for (key, value) in entries {
-        if !route_keys.contains(&key) {
-            // a fixed path that one of Electron's routes already answers (`/my/object-read/task`
-            // is `/my/object-read/{table}`) would take that route's place for it, past `access.json`
-            if let Some(taken) = route_keys.iter().find(|route| answers(route, &key)) {
-                errors.push(format!("'{key}': Electron's route '{taken}' answers this path: a route of the project's own needs a path of its own"));
-                continue;
-            }
-            match crate::function::route::written(&key, value) {
+        let is_own = !route_keys.contains(&key);
+        // an address that one of Electron's routes already answers (`/my/object-read/task`
+        // is `/my/object-read/{table}`) would take that route's place for it, past `access.json`
+        if let Some(taken) = route_keys.iter().filter(|_| is_own).find(|route| answers(route, &key)) {
+            errors.push(format!("'{key}': Electron's route '{taken}' answers this path: a route of the project's own needs a path of its own"));
+            continue;
+        }
+        match serde_json::from_value::<Entry>(value) {
+            Ok(entry) if is_own => match crate::function::route::written(&key, entry) {
                 Ok(written) => {
                     keys.push(key.clone());
                     api.insert(key, written.entry.clone());
                     route.push(written);
                 }
                 Err(problems) => errors.extend(problems),
-            }
-            continue;
-        }
-        match serde_json::from_value::<Entry>(value) {
+            },
             Ok(entry) => drop(api.insert(key, entry)),
+            Err(error) if is_own => errors.push(format!("'{key}': is not a route of Electron's, so it is the project's own, with every key of an entry written: {error}")),
             Err(error) => errors.push(format!("'{key}': {error}")),
         }
     }
+    errors.extend(crate::function::route::together(&route, code));
     errors.extend(api_check(&api, &keys));
-    if errors.is_empty() { Ok((api, route)) } else { Err(named(path, errors)) }
+    if errors.is_empty() { Ok((api, route)) } else { Err(errors) }
 }
 
 fn api_check(api: &Api, route_keys: &[String]) -> Vec<String> {
@@ -344,11 +360,11 @@ mod tests {
     const GOOD: &str = "# electron\nconfig_postgres_url=postgres://localhost/electron_agent?sslmode=disable\n\nconfig_token_secret_key=0123456789abcdef0123456789abcdef\nconfig_root_user_password=password-1\nconfig_is_read_only=false\nconfig_signup_role=2,3\nconfig_is_behind_proxy=false\nconfig_cors_origin=none\nconfig_root_page=none\n";
 
     fn keys(text: &str) -> Result<Config, Vec<String>> {
-        check(file_pairs(text)?).map(|checked| checked.config)
+        check(file_pairs(text)?, &[]).map(|checked| checked.config)
     }
 
     fn signup_role(value: &str) -> Result<Vec<i16>, Vec<String>> {
-        check(file_pairs(&GOOD.replace("config_signup_role=2,3", &format!("config_signup_role={value}")))?).map(|checked| checked.signup_role)
+        check(file_pairs(&GOOD.replace("config_signup_role=2,3", &format!("config_signup_role={value}")))?, &[]).map(|checked| checked.signup_role)
     }
 
     fn errors(text: &str) -> Vec<String> {
@@ -428,7 +444,7 @@ mod tests {
     }
 
     fn tuned(lines: &str) -> Result<(Tuned, Vec<String>), Vec<String>> {
-        check(file_pairs(&format!("{GOOD}{lines}"))?).map(|checked| (checked.tuned, checked.tuned_changed))
+        check(file_pairs(&format!("{GOOD}{lines}"))?, &[]).map(|checked| (checked.tuned, checked.tuned_changed))
     }
 
     // A tunable constant not written is its default; one written is taken, and said at the start.
@@ -451,11 +467,29 @@ mod tests {
         assert_eq!(refused("constant_object_buffer_flush_sec=1.5\n"), ["'constant_object_buffer_flush_sec' must be a whole number from 1 to 60 (seconds), got '1.5'"]);
         assert_eq!(refused("constant_postgres_pool_size_max=16\n"), ["'constant_postgres_pool_size_max' must be a whole number from 32 to 512 (connections), got '16'"]);
         assert_eq!(refused("constant_static_mb_max=\n"), ["'constant_static_mb_max' must be a whole number from 1 to 512 (MB), got ''"]);
-        assert_eq!(refused("constant_request_timeout_sec=10\n"), ["unknown key 'constant_request_timeout_sec': the constants that may be set are constant_log_retention_day, constant_access_token_expire_sec, constant_refresh_token_expire_sec, constant_read_limit_default, constant_read_limit_max, constant_export_row_max, constant_object_buffer_flush_sec, constant_static_mb_max, constant_postgres_pool_size_max"]);
+        assert_eq!(refused("constant_request_timeout_sec=10\n"), ["unknown key 'constant_request_timeout_sec': the constants that may be set are constant_log_retention_day, constant_access_token_expire_sec, constant_refresh_token_expire_sec, constant_read_limit_default, constant_read_limit_max, constant_export_row_max, constant_object_buffer_flush_sec, constant_static_mb_max, constant_postgres_pool_size_max, constant_route_file_mb_max"]);
         assert_eq!(refused("constant_read_limit_max=50\nconstant_read_limit_max=60\n"), ["key 'constant_read_limit_max' is set twice", "'constant_read_limit_default' (100) must not be more than 'constant_read_limit_max' (50)"]);
         assert_eq!(refused("constant_read_limit_default=500\nconstant_read_limit_max=200\n"), ["'constant_read_limit_default' (500) must not be more than 'constant_read_limit_max' (200)"]);
         // with the settings' own problems, all at once
         assert_eq!(errors(&format!("{}constant_read_limit_max=0\n", GOOD.replace("config_is_read_only=false", "config_is_read_only=yes"))), ["'config_is_read_only' must be true or false, got 'yes'", "'constant_read_limit_max' must be a whole number from 1 to 10000 (rows), got '0'"]);
+    }
+
+    // A setting of the project's own is accepted only when its program declared it, and a
+    // declared one must be written; its value is kept for the project's code.
+    #[test]
+    fn a_setting_of_the_projects_own_is_declared_and_written() {
+        let declared = ["app_storage_key".to_string(), "app_region".to_string()];
+        let read = |lines: &str, declared: &[String]| check(file_pairs(&format!("{GOOD}{lines}")).unwrap(), declared).map(|checked| checked.setting);
+        let setting = read("app_storage_key=secret=1\napp_region=south\n", &declared).expect("the settings are accepted");
+        assert_eq!((setting["app_storage_key"].as_str(), setting["app_region"].as_str(), setting.len()), ("secret=1", "south", 2));
+        assert_eq!(read("app_storage_key=a\napp_region=\n", &declared).unwrap_err(), ["missing key 'app_region'"]);
+        assert_eq!(read("app_storage_key=a\napp_storage_key=b\napp_other=c\n", &declared).unwrap_err(), [
+            "key 'app_storage_key' is set twice",
+            "unknown key 'app_other': a setting of the project's own is accepted only when its program declares it (.setting(\"app_other\")), and it declares app_storage_key, app_region",
+            "missing key 'app_region'",
+        ]);
+        // the files-only program declares none, so it takes none
+        assert_eq!(read("app_storage_key=a\n", &[]).unwrap_err(), ["unknown key 'app_storage_key': a setting of the project's own is accepted only when its program declares it (.setting(\"app_storage_key\")), and it declares none: a project with settings of its own is started by its own program (see GUIDE.md, Settings of the project's own)"]);
     }
 
     #[test]
@@ -490,16 +524,16 @@ mod tests {
 
     #[test]
     fn api_that_matches_the_routes_passes() {
-        let text = r#"{"GET /": {"id": 1, "is_active": true, "is_token": false, "role": null, "is_permission": false, "user_check_mode": null, "rate_limit": null, "is_log": false, "cache": null}, "POST /a/{name}": {"id": 2, "is_active": false, "is_token": false, "role": null, "is_permission": false, "user_check_mode": null, "rate_limit": {"limit": 5, "window_sec": 60}, "is_log": false, "cache": null}}"#;
+        let text = r#"{"GET /": {"id": 1, "is_active": true, "is_token": false, "role": null, "is_permission": false, "user_check_mode": null, "rate_limit": null, "is_log": false, "cache": null, "sql": null, "code": null, "input": null, "is_one_row": null}, "POST /a/{name}": {"id": 2, "is_active": false, "is_token": false, "role": null, "is_permission": false, "user_check_mode": null, "rate_limit": {"limit": 5, "window_sec": 60}, "is_log": false, "cache": null, "sql": null, "code": null, "input": null, "is_one_row": null}}"#;
         assert!(api(text, &["GET /", "POST /a/{name}"]).is_empty());
     }
 
     #[test]
     fn api_problems_are_all_reported() {
         let text = r#"{
-            "GET /a": {"id": 1, "is_active": true, "is_token": false, "role": null, "is_permission": false, "user_check_mode": null, "rate_limit": null, "is_log": false, "cache": null},
-            "GET /b": {"id": 1, "is_active": true, "is_token": false, "role": null, "is_permission": false, "user_check_mode": null, "rate_limit": {"limit": 0, "window_sec": 60}, "is_log": false, "cache": null},
-            "FETCH /c": {"id": 0, "is_active": true, "is_token": false, "role": null, "is_permission": false, "user_check_mode": null, "rate_limit": null, "is_log": false, "cache": null}
+            "GET /a": {"id": 1, "is_active": true, "is_token": false, "role": null, "is_permission": false, "user_check_mode": null, "rate_limit": null, "is_log": false, "cache": null, "sql": null, "code": null, "input": null, "is_one_row": null},
+            "GET /b": {"id": 1, "is_active": true, "is_token": false, "role": null, "is_permission": false, "user_check_mode": null, "rate_limit": {"limit": 0, "window_sec": 60}, "is_log": false, "cache": null, "sql": null, "code": null, "input": null, "is_one_row": null},
+            "FETCH /c": {"id": 0, "is_active": true, "is_token": false, "role": null, "is_permission": false, "user_check_mode": null, "rate_limit": null, "is_log": false, "cache": null, "sql": null, "code": null, "input": null, "is_one_row": null}
         }"#;
         assert_eq!(api(text, &["GET /a", "GET /b", "GET /d"]), [
             "'FETCH /c': a key is a method (GET, POST, PUT, PATCH, DELETE), a space and a path starting with /",
@@ -513,7 +547,7 @@ mod tests {
 
     #[test]
     fn api_token_keys_must_agree() {
-        let entry = |id: u32, keys: &str| format!(r#""GET /{id}": {{"id": {id}, "is_active": true, {keys}, "rate_limit": null, "is_log": false, "cache": null}}"#);
+        let entry = |id: u32, keys: &str| format!(r#""GET /{id}": {{"id": {id}, "is_active": true, {keys}, "rate_limit": null, "is_log": false, "cache": null, "sql": null, "code": null, "input": null, "is_one_row": null}}"#);
         let text = format!("{{{}}}", [
             entry(1, r#""is_token": true, "role": [2], "is_permission": true, "user_check_mode": "postgres""#),
             entry(2, r#""is_token": true, "role": null, "is_permission": false, "user_check_mode": "token""#),
@@ -535,6 +569,40 @@ mod tests {
         let entries: BTreeMap<String, Entry> = serde_json::from_str(&crate::core::repo_api()).unwrap();
         for (key, entry) in entries.iter().filter(|(key, _)| key.split_once(' ').is_some_and(|(_, path)| path.starts_with("/my/"))) {
             assert!(entry.is_token, "{key}");
+        }
+    }
+
+    // Laid on Electron's own, a project's file gives the routes of both: Electron's with their
+    // entries, the project's own each with its work, and what is wrong between them all named.
+    #[test]
+    fn a_projects_routes_are_read_beside_electrons() {
+        let keys = crate::router::keys();
+        let own = |work: &str| format!(r#"{{"id": 1000, "is_active": true, "is_token": false, "role": null, "is_permission": false, "user_check_mode": null, "rate_limit": null, "is_log": false, "cache": null, {work}}}"#);
+        let sql = own(r#""sql": "a", "code": null, "input": {}, "is_one_row": false"#);
+        let Ok((api, route)) = api_read(&format!(r#"{{"GET /health": {{"is_active": false}}, "GET /task/{{id}}": {}}}"#, own(r#""sql": "task", "code": null, "input": {"id": {"datatype": "bigint", "is_required": true}}, "is_one_row": true"#)), &keys, &[]) else { panic!("the file is accepted") };
+        assert!(api.len() == keys.len() + 1 && route.len() == 1 && !api["GET /health"].is_active && api["GET /task/{id}"].id == 1000);
+        let refused = |text: &str, code: &[String]| api_read(text, &keys, code).err().expect("the file is refused").join("; ");
+        // a path that an address of Electron's could also be, whichever of the two has the part to fill in
+        assert!(refused(&format!(r#"{{"GET /my/object-read/task": {sql}}}"#), &[]).contains("'GET /my/object-read/task': Electron's route 'GET /my/object-read/{table}' answers this path"));
+        assert!(refused(&format!(r#"{{"GET /my/{{thing}}": {sql}}}"#), &[]).contains("'GET /my/{thing}': Electron's route 'GET /my/profile' answers this path"));
+        assert!(refused(&format!(r#"{{"GET /{{anything}}": {sql}}}"#), &[]).contains("'GET /{anything}': Electron's route 'GET /' answers this path"));
+        // an entry of its own with a key missing; the work of a route of Electron's
+        assert!(refused(r#"{"GET /nothing": {"id": 1000, "is_active": true, "is_token": false, "role": null, "is_permission": false, "user_check_mode": null, "rate_limit": null, "is_log": false, "cache": null}}"#, &[]).contains("'GET /nothing': is not a route of Electron's, so it is the project's own, with every key of an entry written: missing field `sql`"));
+        assert!(refused(r#"{"GET /health": {"sql": "health"}}"#, &[]).contains("'GET /health': 'sql' is not written on a route of Electron's: its work is Electron's own"));
+        // the closed loop of the code: an entry names a route the program registered, and each registered is named
+        let code = own(r#""sql": null, "code": "report_import", "input": {}, "is_one_row": null"#);
+        assert!(refused(&format!(r#"{{"POST /report/import": {code}}}"#), &[]).contains("code 'report_import' is not a route of this program"));
+        assert!(api_read(&format!(r#"{{"POST /report/import": {code}}}"#), &keys, &["report_import".to_string()]).is_ok());
+        assert_eq!(refused("{}", &["report_import".to_string()]), "code route 'report_import' is registered by the program (.route) and no entry of api.json names it: a route is served only with its entry");
+    }
+
+    // What a route of Electron's does is its code: its entry says no statement, no code of a
+    // project and no input, so every entry has the same keys and these four are null.
+    #[test]
+    fn no_route_of_electrons_has_its_work_written() {
+        let entries: BTreeMap<String, Entry> = serde_json::from_str(crate::core::API).unwrap();
+        for (key, entry) in &entries {
+            assert!(entry.sql.is_none() && entry.code.is_none() && entry.input.is_none() && entry.is_one_row.is_none(), "{key}");
         }
     }
 

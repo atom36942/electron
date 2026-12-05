@@ -268,16 +268,19 @@ fn server(app: &AppState) -> Vec<u8> {
     let routes: Vec<Value> = app.api.iter().map(|(key, entry)| json!({"id": entry.id, "api": key, "is_active": entry.is_active, "is_token": entry.is_token, "role": entry.role, "is_permission": entry.is_permission, "rate_limit": entry.rate_limit.map(|limit| json!({"limit": limit.limit, "window_sec": limit.window_sec})), "is_log": entry.is_log, "cache": entry.cache})).collect();
     let set = |value: &str| if value.is_empty() { "not set" } else { "set" };
     let (cache_count, cache_bytes) = app.cache.held();
+    let mut tasks = vec![
+        json!({"name": "Log write", "status": status(is_logging)}),
+        json!({"name": "Log cleanup", "status": status(is_logging)}),
+        json!({"name": "Rate limit and cache cleanup", "status": status(true)}),
+        json!({"name": "Memory history", "status": status(proc_values("/proc/self/status", &["VmRSS:"]).is_some())}),
+    ];
+    // the project's jobs, which run only where the database can be written
+    tasks.extend(app.job.iter().map(|name| json!({"name": format!("Job {name}"), "status": status(!app.config.config_is_read_only)})));
     json!({
         "server": {"version": env!("CARGO_PKG_VERSION"), "uptime_sec": app.started.elapsed().as_secs(), "is_read_only": app.config.config_is_read_only, "routes": app.api.len(), "routes_active": app.api.values().filter(|entry| entry.is_active).count()},
         "pool": pool(app),
         "cache": {"entries": cache_count, "bytes": cache_bytes, "bytes_max": crate::constant::CACHE_BYTES_MAX},
-        "tasks": [
-            {"name": "Log write", "status": status(is_logging)},
-            {"name": "Log cleanup", "status": status(is_logging)},
-            {"name": "Rate limit and cache cleanup", "status": status(true)},
-            {"name": "Memory history", "status": status(proc_values("/proc/self/status", &["VmRSS:"]).is_some())},
-        ],
+        "tasks": tasks,
         "routes": routes,
         "config": [
             {"name": "config_postgres_url", "value": set(&app.config.config_postgres_url)},

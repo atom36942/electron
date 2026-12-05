@@ -1,0 +1,26 @@
+# A project with code: a program of its own that declares its settings, its routes in code and
+# its jobs, and starts Electron. A real project names Electron by its version:
+# electron = { git = "https://github.com/atom36942/electron", tag = "v3.0.0" }
+[package]
+name = "example"
+version = "0.1.0"
+edition = "2021"
+publish = false
+
+[dependencies]
+electron = { path = ".." }
+
+# Its own root: it is no part of the package it sits in, and is built by itself.
+[workspace]
+
+# As Electron itself is built: one piece, optimised, without the symbols only a debugger reads.
+[profile.release]
+lto = true
+codegen-units = 1
+strip = true
+
+[lints.rust]
+unsafe_code = "forbid"
+
+[lints.clippy]
+all = { level = "deny", priority = -1 }

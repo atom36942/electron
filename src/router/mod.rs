@@ -217,29 +217,20 @@ pub fn list() -> Vec<Route> {
 }
 
 // Electron's routes and the project's own, for the API list: a project's route shows the values
-// its statement takes, in the query string or the body by its method. Made once, at start, and
-// kept for as long as the server runs.
+// its `input` names, each where it is sent (the path, the query string, the body) with whether
+// it must be, and a file as the body. Made once, at start, and kept for as long as the server runs.
 pub fn list_with(own: &[crate::function::route::Route]) -> Vec<Route> {
+    use crate::function::route::Place;
     let mut all = list();
     for route in own {
-        let field: &'static [Field] = Box::leak(
-            route
-                .input
-                .iter()
-                .map(|(name, datatype)| {
-                    let kind = match datatype.as_str() {
-                        "smallint" | "integer" | "bigint" => Kind::Int,
-                        "numeric" | "double precision" => Kind::Number,
-                        "boolean" => Kind::Bool,
-                        _ => Kind::Text,
-                    };
-                    Field { name: Box::leak(name.clone().into_boxed_str()), kind, is_required: false, default: None, options: &[] }
-                })
-                .collect::<Vec<_>>()
-                .into_boxed_slice(),
-        );
-        let is_query = route.method == Method::GET || route.method == Method::DELETE;
-        all.push(Route { key: route.key.clone(), input: Input { file: None, path: &[], query: if is_query { field } else { &[] }, body: (!is_query).then_some(Body { field, is_open: false }), is_bearer: false } });
+        let fields = |place: Place| -> &'static [Field] {
+            let found: Vec<Field> = route.input.iter().filter(|taken| taken.place == place).map(|taken| Field { name: Box::leak(taken.name.clone().into_boxed_str()), kind: Kind::of(&taken.datatype), is_required: taken.is_required, default: None, options: &[] }).collect();
+            Box::leak(found.into_boxed_slice())
+        };
+        let (takes_file, body) = (route.input.iter().any(|taken| taken.place == Place::File), fields(Place::Body));
+        // a POST or PUT route without a file reads a JSON body, also when it names no value of it
+        let is_body = !takes_file && (route.method == Method::POST || route.method == Method::PUT);
+        all.push(Route { key: route.key.clone(), input: Input { file: takes_file.then_some(crate::constant::ROUTE_FILE_MEDIA), path: fields(Place::Path), query: fields(Place::Query), body: is_body.then_some(Body { field: body, is_open: false }), is_bearer: false } });
     }
     all
 }
@@ -283,18 +274,20 @@ impl Routes {
         self
     }
 
-    // A route of the project's own: it answers what its statement does (`function/route.rs`).
+    // A route of the project's own: it answers what its statement or its function does
+    // (`function/route.rs`). One that takes a file reads its body as bytes, as large as a file
+    // may be; any other reads it as text, within the usual limit.
     fn add_own(mut self, route: crate::function::route::Route) -> Routes {
+        use crate::function::route::{answer, Body as Sent, Place};
         let filter = MethodFilter::try_from(route.method.clone()).expect("a standard HTTP method");
-        let (path, route) = (route.path.clone(), std::sync::Arc::new(route));
-        let handler = move |State(app): State<App>, user: Option<Extension<User>>, Query(pairs): Query<Vec<(String, String)>>, body: String| {
-            let route = route.clone();
-            async move {
-                let answer: Answer = Ok(ok_raw(crate::function::route::answer(&app, &route, user.as_ref().map(|user| &user.0), pairs, &body).await?));
-                answer
-            }
+        let (path, takes_file, route) = (route.path.clone(), route.input.iter().any(|taken| taken.place == Place::File), std::sync::Arc::new(route));
+        let handler = if takes_file {
+            let handler = move |State(app): State<App>, user: Option<Extension<User>>, Path(path): Path<Vec<(String, String)>>, Query(pairs): Query<Vec<(String, String)>>, body: axum::body::Bytes| async move { answer(&app, &route, user.map(|user| user.0), path, pairs, Sent::File(body)).await };
+            on(filter, handler).layer(axum::extract::DefaultBodyLimit::max(tuned().route_file_mb_max * crate::constant::MB_BYTES))
+        } else {
+            on(filter, move |State(app): State<App>, user: Option<Extension<User>>, Path(path): Path<Vec<(String, String)>>, Query(pairs): Query<Vec<(String, String)>>, body: String| async move { answer(&app, &route, user.map(|user| user.0), path, pairs, Sent::Text(body)).await })
         };
-        self.router = self.router.route(&path, on(filter, handler));
+        self.router = self.router.route(&path, handler);
         self
     }
 

@@ -1,0 +1,51 @@
+// Notes written by code. Each stands for work a statement alone cannot do: here the value comes
+// from a setting or from a file a caller sends, where a real project would call another system.
+// The middleware has already checked the request against the route's entry in `api.json`; which
+// rows the caller may see or change is decided here, in each statement.
+
+use electron::serde_json::json;
+use electron::{Answer, Call, Failure, StatusCode};
+
+// The most notes one file may hold: the file is read whole, and its rows are one transaction.
+const IMPORT_LINES_MAX: usize = 1000;
+
+// The caller, who is always there: the entries of these routes have `is_token: true`.
+fn caller(call: &Call) -> Result<i64, Failure> {
+    call.user().map(|user| user.id).ok_or_else(|| Failure::new(StatusCode::UNAUTHORIZED, "token missing"))
+}
+
+// POST /note: one note of the caller's, marked with where it came from (the project's setting).
+pub async fn create(call: Call) -> Result<Answer, Failure> {
+    let (owner, title) = (caller(&call)?, call.text("title").unwrap_or_default());
+    let postgres = call.postgres().await?;
+    let row = postgres
+        .query_one("INSERT INTO example_note (created_by_id, title, source) VALUES ($1, $2, $3) RETURNING id", &[&owner, &title, &call.setting("app_note_source")])
+        .await
+        .map_err(Failure::postgres)?;
+    Ok(Answer::json(json!({"id": row.get::<_, i64>(0), "title": title, "source": call.setting("app_note_source")})))
+}
+
+// POST /note/import: a text file, one note a line, all or none. `prefix` is put before each.
+pub async fn import(call: Call) -> Result<Answer, Failure> {
+    let owner = caller(&call)?;
+    let text = std::str::from_utf8(call.file().unwrap_or_default()).map_err(|_| Failure::new(StatusCode::BAD_REQUEST, "the file must be text (UTF-8)"))?;
+    let titles: Vec<String> = text.lines().map(str::trim).filter(|line| !line.is_empty()).map(|line| format!("{}{line}", call.text("prefix").unwrap_or_default())).collect();
+    if titles.is_empty() || titles.len() > IMPORT_LINES_MAX {
+        return Err(Failure::new(StatusCode::BAD_REQUEST, format!("the file holds {} notes: 1 to {IMPORT_LINES_MAX} are taken", titles.len())));
+    }
+    let mut postgres = call.postgres().await?;
+    let transaction = postgres.transaction().await.map_err(Failure::postgres)?;
+    for title in &titles {
+        transaction.execute("INSERT INTO example_note (created_by_id, title, source) VALUES ($1, $2, $3)", &[&owner, title, &call.setting("app_note_source")]).await.map_err(Failure::postgres)?;
+    }
+    transaction.commit().await.map_err(Failure::postgres)?;
+    Ok(Answer::json(json!({"created": titles.len()})))
+}
+
+// GET /note/download: the caller's own notes as a text file, one a line.
+pub async fn download(call: Call) -> Result<Answer, Failure> {
+    let owner = caller(&call)?;
+    let rows = call.postgres().await?.query("SELECT title FROM example_note WHERE created_by_id = $1 ORDER BY id LIMIT $2", &[&owner, &(IMPORT_LINES_MAX as i64)]).await.map_err(Failure::postgres)?;
+    let text: String = rows.iter().map(|row| format!("{}\n", row.get::<_, String>(0))).collect();
+    Ok(Answer::file(text, "text/plain; charset=utf-8", Some("note.txt")))
+}

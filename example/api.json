@@ -1,0 +1,26 @@
+{
+  "PUT /note/{id}/title": {
+    "id": 1000, "is_active": true, "is_token": true, "role": null, "is_permission": false, "user_check_mode": "token",
+    "rate_limit": null, "is_log": false, "cache": null,
+    "sql": "note_title", "code": null, "is_one_row": true,
+    "input": {"id": {"datatype": "bigint", "is_required": true}, "title": {"datatype": "text", "is_required": true}}
+  },
+  "POST /note": {
+    "id": 1001, "is_active": true, "is_token": true, "role": [2], "is_permission": false, "user_check_mode": "token",
+    "rate_limit": {"limit": 5, "window_sec": 60}, "is_log": false, "cache": null,
+    "sql": null, "code": "note_create", "is_one_row": null,
+    "input": {"title": {"datatype": "text", "is_required": true}}
+  },
+  "POST /note/import": {
+    "id": 1002, "is_active": true, "is_token": true, "role": [2], "is_permission": false, "user_check_mode": "token",
+    "rate_limit": null, "is_log": false, "cache": null,
+    "sql": null, "code": "note_import", "is_one_row": null,
+    "input": {"file": {"datatype": "file", "is_required": true}, "prefix": {"datatype": "text", "is_required": false}}
+  },
+  "GET /note/download": {
+    "id": 1003, "is_active": true, "is_token": true, "role": null, "is_permission": false, "user_check_mode": "token",
+    "rate_limit": null, "is_log": false, "cache": null,
+    "sql": null, "code": "note_download", "is_one_row": null,
+    "input": {}
+  }
+}

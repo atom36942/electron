@@ -14,7 +14,7 @@ use axum::response::{IntoResponse, Response};
 use futures_util::FutureExt;
 use serde::{Deserialize, Serialize};
 
-use crate::constant::{IMPORT_BODY_BYTES_MAX, API_METHOD, CACHE_HEADER, CACHE_HEADER_HIT, CORS_ALLOW_HEADER, CORS_EXPOSE_HEADER, CORS_MAX_AGE_SEC, CORS_ORIGIN_ANY, CORS_ORIGIN_NONE, PROXY_ADDRESS_HEADER, RATE_LIMIT_CLEANUP_SEC, REQUEST_BODY_BYTES_MAX, PAGE_CONTENT_POLICY, REQUEST_ID_HEADER, SECURITY_HEADER, REFUSAL_BYTES_MAX, REQUEST_TIMEOUT_SEC};
+use crate::constant::{tuned, IMPORT_BODY_BYTES_MAX, MB_BYTES, ROUTE_FILE, API_METHOD, CACHE_HEADER, CACHE_HEADER_HIT, CORS_ALLOW_HEADER, CORS_EXPOSE_HEADER, CORS_MAX_AGE_SEC, CORS_ORIGIN_ANY, CORS_ORIGIN_NONE, PROXY_ADDRESS_HEADER, RATE_LIMIT_CLEANUP_SEC, REQUEST_BODY_BYTES_MAX, PAGE_CONTENT_POLICY, REQUEST_ID_HEADER, SECURITY_HEADER, REFUSAL_BYTES_MAX, REQUEST_TIMEOUT_SEC};
 use crate::load::written;
 use crate::function::log;
 use crate::router::response::{method_not_allowed, route_not_found, route_off, Failure, FailureMessage};
@@ -40,6 +40,24 @@ pub struct Entry {
     pub is_log: bool,
     #[serde(deserialize_with = "written")]
     pub cache: Option<Cache>,
+    // the route's work, where it is a project's own: one statement (`sql`) or a function of its
+    // program (`code`), with what a caller may send. All four are null on a route of Electron's,
+    // whose work is its own code (`function/route.rs` reads them)
+    #[serde(deserialize_with = "written")]
+    pub sql: Option<String>,
+    #[serde(deserialize_with = "written")]
+    pub code: Option<String>,
+    #[serde(deserialize_with = "written")]
+    pub input: Option<serde_json::Map<String, serde_json::Value>>,
+    #[serde(deserialize_with = "written")]
+    pub is_one_row: Option<bool>,
+}
+
+impl Entry {
+    // The route's body is a file: one of its inputs is of the datatype ROUTE_FILE.
+    pub fn takes_file(&self) -> bool {
+        self.input.iter().flat_map(|input| input.values()).any(|taken| taken.get("datatype").and_then(serde_json::Value::as_str) == Some(ROUTE_FILE))
+    }
 }
 
 // A GET route's 200 answer, kept in memory and served again until its time ends.
@@ -225,8 +243,15 @@ pub async fn check(State(app): State<App>, ConnectInfo(address): ConnectInfo<Soc
     let method = if request.method() == Method::HEAD { Method::GET } else { request.method().clone() };
     let Some(entry) = app.api.get(&format!("{method} {}", path.as_str())) else { return method_not_allowed().into_response() };
     let address = caller(app.config.config_is_behind_proxy, address.ip(), request.headers());
-    // the largest body the route takes: a file's for an import, the usual one for any other
-    let body_bytes_max = if path.as_str().contains("/object-import-") { IMPORT_BODY_BYTES_MAX } else { REQUEST_BODY_BYTES_MAX };
+    // the largest body the route takes: a file's for an import and for a project's route that
+    // takes one, the usual one for any other
+    let body_bytes_max = if path.as_str().contains("/object-import-") {
+        IMPORT_BODY_BYTES_MAX
+    } else if entry.takes_file() {
+        tuned().route_file_mb_max * MB_BYTES
+    } else {
+        REQUEST_BODY_BYTES_MAX
+    };
 
     // 2 to 5. the checks, the cache and the route
     let mut user_id = None;
@@ -316,10 +341,11 @@ async fn answer(app: &App, entry: &Entry, address: IpAddr, mut request: Request,
     }
 
     // 5. the route; its answer is kept when it is a plain 200 (one the route compressed itself
-    // fits only the callers that asked for it, so it is not kept). A JSON answer is compressed
+    // fits only the callers that asked for it, so it is not kept; nor is a file a project's code
+    // names, since only a body and its type are kept). A JSON answer is compressed
     // here, once, and every caller that reads gzip is sent that
     let response = caught(next.run(request)).await;
-    if response.status() != StatusCode::OK || response.headers().contains_key(header::CONTENT_ENCODING) {
+    if response.status() != StatusCode::OK || response.headers().contains_key(header::CONTENT_ENCODING) || response.extensions().get::<crate::project::Unkept>().is_some() {
         return response;
     }
     let (parts, body) = response.into_parts();
@@ -513,15 +539,15 @@ mod tests {
 
     #[test]
     fn every_key_of_an_entry_must_be_written() {
-        assert!(serde_json::from_str::<Entry>(r#"{"id": 1, "is_active": true, "is_token": false, "role": null, "is_permission": false, "user_check_mode": null, "rate_limit": null, "is_log": false, "cache": null}"#).is_ok());
+        assert!(serde_json::from_str::<Entry>(r#"{"id": 1, "is_active": true, "is_token": false, "role": null, "is_permission": false, "user_check_mode": null, "rate_limit": null, "is_log": false, "cache": null, "sql": null, "code": null, "input": null, "is_one_row": null}"#).is_ok());
         assert!(serde_json::from_str::<Entry>(r#"{"id": 1, "is_active": true, "is_token": false, "role": null, "is_permission": false, "user_check_mode": null}"#).unwrap_err().to_string().contains("missing field `rate_limit`"));
-        assert!(serde_json::from_str::<Entry>(r#"{"id": 1, "is_active": true, "is_token": false, "is_permission": false, "user_check_mode": null, "rate_limit": null, "is_log": false, "cache": null}"#).unwrap_err().to_string().contains("missing field `role`"));
-        assert!(serde_json::from_str::<Entry>(r#"{"id": 1, "is_active": true, "is_token": true, "role": null, "is_permission": false, "user_check_mode": "memory", "rate_limit": null, "is_log": false, "cache": null}"#).unwrap_err().to_string().contains("unknown variant `memory`"));
+        assert!(serde_json::from_str::<Entry>(r#"{"id": 1, "is_active": true, "is_token": false, "is_permission": false, "user_check_mode": null, "rate_limit": null, "is_log": false, "cache": null, "sql": null, "code": null, "input": null, "is_one_row": null}"#).unwrap_err().to_string().contains("missing field `role`"));
+        assert!(serde_json::from_str::<Entry>(r#"{"id": 1, "is_active": true, "is_token": true, "role": null, "is_permission": false, "user_check_mode": "memory", "rate_limit": null, "is_log": false, "cache": null, "sql": null, "code": null, "input": null, "is_one_row": null}"#).unwrap_err().to_string().contains("unknown variant `memory`"));
         assert!(serde_json::from_str::<Entry>(r#"{"id": 1, "is_active": true, "is_token": false, "role": null, "is_permission": false, "user_check_mode": null, "rate_limit": null, "is_log": false, "cache": null, "timeout": 5}"#).unwrap_err().to_string().contains("unknown field `timeout`"));
         assert!(serde_json::from_str::<Entry>(r#"{"id": 1, "is_active": true, "is_token": false, "role": null, "is_permission": false, "user_check_mode": null, "rate_limit": null, "is_log": false}"#).unwrap_err().to_string().contains("missing field `cache`"));
         assert!(serde_json::from_str::<Entry>(r#"{"id": 1, "is_active": true, "is_token": false, "role": null, "is_permission": false, "user_check_mode": null, "rate_limit": null, "is_log": false, "cache": {"ttl_sec": 60}}"#).unwrap_err().to_string().contains("missing field `is_per_user`"));
-        assert_eq!(serde_json::from_str::<Entry>(r#"{"id": 1, "is_active": true, "is_token": false, "role": null, "is_permission": false, "user_check_mode": null, "rate_limit": null, "is_log": false, "cache": {"ttl_sec": 60, "is_per_user": false}}"#).unwrap().cache, Some(Cache { ttl_sec: 60, is_per_user: false }));
-        assert!(serde_json::from_str::<Entry>(r#"{"id": 1, "is_active": true, "is_token": false, "role": null, "is_permission": false, "user_check_mode": null, "rate_limit": {"limit": 5}, "is_log": false, "cache": null}"#).unwrap_err().to_string().contains("missing field `window_sec`"));
+        assert_eq!(serde_json::from_str::<Entry>(r#"{"id": 1, "is_active": true, "is_token": false, "role": null, "is_permission": false, "user_check_mode": null, "rate_limit": null, "is_log": false, "cache": {"ttl_sec": 60, "is_per_user": false}, "sql": null, "code": null, "input": null, "is_one_row": null}"#).unwrap().cache, Some(Cache { ttl_sec: 60, is_per_user: false }));
+        assert!(serde_json::from_str::<Entry>(r#"{"id": 1, "is_active": true, "is_token": false, "role": null, "is_permission": false, "user_check_mode": null, "rate_limit": {"limit": 5}, "is_log": false, "cache": null, "sql": null, "code": null, "input": null, "is_one_row": null}"#).unwrap_err().to_string().contains("missing field `window_sec`"));
     }
 
     #[test]
@@ -554,7 +580,7 @@ mod tests {
 
     #[test]
     fn the_routes_that_ask_for_a_permission_are_listed_by_id() {
-        let entry = |id: u32, is_permission: bool| format!(r#""GET /{id}": {{"id": {id}, "is_active": true, "is_token": true, "role": null, "is_permission": {is_permission}, "user_check_mode": "postgres", "rate_limit": null, "is_log": false, "cache": null}}"#);
+        let entry = |id: u32, is_permission: bool| format!(r#""GET /{id}": {{"id": {id}, "is_active": true, "is_token": true, "role": null, "is_permission": {is_permission}, "user_check_mode": "postgres", "rate_limit": null, "is_log": false, "cache": null, "sql": null, "code": null, "input": null, "is_one_row": null}}"#);
         let api: Api = serde_json::from_str(&format!("{{{}}}", [entry(30, true), entry(4, false), entry(12, true)].join(", "))).unwrap();
         assert_eq!(permission_ids(&api), [12, 30]);
     }

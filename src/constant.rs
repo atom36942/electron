@@ -77,6 +77,9 @@ tunable! {
     // (a transaction, an export, a read not yet known to be quick). So a larger pool only adds
     // connections of the second kind, and a smaller one would leave them too few
     POSTGRES_POOL_SIZE_MAX postgres_pool_size_max: usize = 32, 32, 512, "connections";
+    // the largest file a project's route takes as its body (an input of datatype ROUTE_FILE): it
+    // is held in memory while the route runs, so it is bounded
+    ROUTE_FILE_MB_MAX route_file_mb_max: usize = 10, 1, 100, "MB";
 }
 
 // Set once, at startup, before anything reads a value (`tune`, from `main`); never changed after.
@@ -135,6 +138,8 @@ pub const ENV_FILE: &str = ".env";
 pub const ENV_KEY_PREFIX: &str = "config_";
 // the optional keys of `.env`: a tunable constant's name in lowercase behind this
 pub const ENV_CONSTANT_KEY_PREFIX: &str = "constant_";
+// a project's own settings: a key behind this, accepted only when its program declared it
+pub const ENV_APP_KEY_PREFIX: &str = "app_";
 // The four files beside `.env`, in the folder Electron is started from.
 pub const SCHEMA_FILE: &str = "schema.json";
 pub const API_FILE: &str = "api.json";
@@ -209,16 +214,26 @@ pub const POSTGRES_COLUMN_FORBIDDEN: [&str; 2] = ["deleted_at", "deleted_by_id"]
 // pages: each at /page/<name>, the ones packed inside the program and the project's own;
 // `config_root_page` names the one `/` serves, or ROOT_PAGE_NONE
 pub const ROOT_PAGE_NONE: &str = "none";
-// a project's own routes (`function/route.rs`): the folder their statements are in, the keys such
-// an entry has beside every entry's, the names Electron gives a statement, the ids they start at
-// (the ones below are Electron's), the paths they may not be under, and how long a statement may be
+// a project's own routes (`function/route.rs`): the folder their statements are in, the keys that
+// say a route's work (null on every route of Electron's), the names Electron gives a statement,
+// the ids they start at (the ones below are Electron's), the paths they may not be under, and how
+// long a statement may be
 pub const ROUTE_FOLDER: &str = "sql";
-pub const ROUTE_KEY: [&str; 3] = ["sql", "input", "is_one_row"];
+pub const ROUTE_KEY: [&str; 4] = ["sql", "code", "input", "is_one_row"];
 pub const ROUTE_CALLER: &str = "caller";
 pub const ROUTE_ROLE: &str = "role";
 pub const ROUTE_ID_MIN: u32 = 1000;
 pub const ROUTE_PATH_TAKEN: [&str; 2] = ["/page/", "/static/"];
 pub const ROUTE_SQL_BYTES_MAX: usize = 64 * 1024;
+// an input whose value is the request's body as sent (its size: ROUTE_FILE_MB_MAX, tunable), and
+// what the API list says such a body is: any bytes
+pub const ROUTE_FILE: &str = "file";
+pub const ROUTE_FILE_MEDIA: &str = "application/octet-stream";
+// a project's jobs (`function/job.rs`): the least seconds between two runs of one, and the first
+// number of the lock a server holds in Postgres while it runs one (the second is made from the
+// job's name), so of several servers one runs it at a time
+pub const JOB_EVERY_SEC_MIN: u64 = 1;
+pub const JOB_LOCK_CLASS: i32 = 7_316_102;
 // a project's static files (`function/page.rs`): the folder they are in, the file that makes a
 // folder of it a page, and what a file may be by its name's ending. All are kept in memory, so
 // they are bounded: one file, all together (STATIC_MB_MAX, tunable), how many, and how deep the folders go

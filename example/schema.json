@@ -1,0 +1,37 @@
+{
+  "extension": [],
+  "table": {
+    "example_note": {
+      "column": [
+        {"name": "id", "datatype": "bigint", "is_not_null": true, "default": null, "identity": "always", "old_name": null},
+        {"name": "created_at", "datatype": "timestamptz", "is_not_null": true, "default": "now()", "identity": null, "old_name": null},
+        {"name": "created_by_id", "datatype": "bigint", "is_not_null": true, "default": null, "identity": null, "old_name": null},
+        {"name": "title", "datatype": "text", "is_not_null": true, "default": null, "identity": null, "old_name": null},
+        {"name": "source", "datatype": "text", "is_not_null": true, "default": null, "identity": null, "old_name": null}
+      ],
+      "primary_key": ["id"],
+      "unique": [],
+      "index": [{"method": "btree", "on": "created_by_id, id"}],
+      "check": [{"name": "example_note_title_length", "sql": "char_length(title) between 1 and 200"}],
+      "parent": [],
+      "is_update_disabled": false,
+      "is_delete_disabled": false
+    },
+    "example_stat": {
+      "column": [
+        {"name": "name", "datatype": "text", "is_not_null": true, "default": null, "identity": null, "old_name": null},
+        {"name": "value", "datatype": "bigint", "is_not_null": true, "default": null, "identity": null, "old_name": null},
+        {"name": "updated_at", "datatype": "timestamptz", "is_not_null": true, "default": "now()", "identity": null, "old_name": null}
+      ],
+      "primary_key": ["name"],
+      "unique": [],
+      "index": [],
+      "check": [],
+      "parent": [],
+      "is_update_disabled": false,
+      "is_delete_disabled": false
+    }
+  },
+  "extend": {},
+  "sql": {}
+}

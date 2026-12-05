@@ -157,6 +157,21 @@ pub fn stopped(error: &tokio_postgres::Error) -> Option<Failure> {
     }
 }
 
+// What Postgres refused of a project's own work, its statement or a query of its code. A value
+// it cannot read as its datatype, a rule of a table and the statement's own refusal (RAISE) are
+// the caller's to correct: 400 with Postgres's words. Anything else is printed (`context`: whose
+// work it was) and answered without its words.
+pub fn refused(context: &str, error: &tokio_postgres::Error) -> Failure {
+    match error.as_db_error() {
+        Some(database) if ["22", "23", "P0"].iter().any(|class| database.code().code().starts_with(class)) => Failure::new(StatusCode::BAD_REQUEST, database.message().to_string()),
+        _ if error.is_closed() => Failure::new(StatusCode::SERVICE_UNAVAILABLE, "postgres cannot be reached"),
+        _ => stopped(error).unwrap_or_else(|| {
+            eprintln!("electron: {context}: {error}");
+            Failure::new(StatusCode::INTERNAL_SERVER_ERROR, "something went wrong")
+        }),
+    }
+}
+
 // A path no route has, or a route that is switched off.
 // A route the server has, whose `api.json` entry has `is_active` false: said so, since "not found" sends whoever set it up looking for a wrong path.
 pub fn route_off() -> Failure {

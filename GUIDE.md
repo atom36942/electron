@@ -3,22 +3,31 @@
 Read by the agent that builds a project. It is packed in the program, so it is true of the version installed: `electron guide` prints it. `electron core` prints Electron's own tables, routes and access rules, which this guide refers to and does not repeat.
 
 ## What a project is
-A folder of files and no code. Electron (the program `electron`) is installed apart from it and is never copied into it.
+A folder of files. Electron is installed apart from it and is never copied into it. There are two kinds of project, and the files are the same in both:
+
+| Kind | What it adds | How it is started |
+|---|---|---|
+| Files only | Tables, routes in SQL, pages | The program `electron`, in the project's folder |
+| With code | The same, and routes in code, jobs and settings of its own, written in Rust | The project's own program, which starts Electron as a library (see A project with code) |
+
+Start with files only. Add code when a route needs what Postgres cannot do.
 
 | File | What it holds | Empty |
 |---|---|---|
-| `.env` | The eight settings, and the constants it tunes | never |
+| `.env` | The eight settings, the constants it tunes, and the settings of its own (`app_...`) | never |
 | `schema.json` | The project's tables and what it adds to Electron's tables: everything here becomes SQL | `{"extension": [], "table": {}, "extend": {}, "sql": {}}` |
 | `meta.json` | Everything else: the words for the codes its columns hold (`label`) and any key of its own; `GET /info` sends it whole | `{"label": {}}` |
 | `api.json` | A route of Electron's it changes; a route of its own | `{}` |
 | `access.json` | Which tables each route reaches, and which columns | `{}` |
-| `sql/` | One file per route of its own | no folder |
+| `sql/` | One file per route in SQL | no folder |
 | `static/` | Its pages and every other static file | no folder |
+| `Cargo.toml`, `src/` | Only in a project with code: its program | not there |
 | `AGENTS.md` | "Run `electron guide` and follow it", then the project's own notes | |
 
 ## Rules
 - Postgres first: the data, its types, rules, filters and sums are Postgres's. A project has no other store and no other server.
-- Use what Electron gives before writing anything: login, users, the object routes (read, group, export, create, update, delete, import of any table), messages, the log. A route of the project's own is written only when no route of Electron's does the job.
+- Use what Electron gives before writing anything: login, users, the object routes (read, group, export, create, update, delete, import of any table), messages, the log. A route of the project's own is written only when no route of Electron's does the job, in SQL when one statement does it, in code only when it cannot.
+- Every route has exactly one entry in `api.json`, and is checked by it before its work runs (see Routes). This holds for a route in code too.
 - One way to do each thing. Every key of every file is written, even when empty (`null`, `false`, `[]`, `{}`); an unknown or missing key stops the start.
 - A project never changes what Electron holds: its tables' columns, its guards, a route's work, a route's id. What is needed and not there is asked of Electron and comes with a version. Do not work around it.
 - Anything wrong in any file stops the start with a message that names it. Run `electron schema-plan` before a start: it shows what the start would change in the database and changes nothing.
@@ -28,7 +37,7 @@ A folder of files and no code. Electron (the program `electron`) is installed ap
 - Never start a project against a real database to try something: use a throwaway local one.
 
 ## Settings (`.env`)
-One `key=value` per line, no quotes. The eight `config_*` keys are all mandatory; the `constant_*` keys below are optional. With no `.env` file the same keys are read from the process environment (how a host passes them). A key written twice, and a key that is neither, stops the start.
+One `key=value` per line, no quotes. The eight `config_*` keys are all mandatory; the `constant_*` keys below are optional; an `app_*` key is a setting of the project's own, taken only in a project with code that declares it (see Settings of the project's own). With no `.env` file the same keys are read from the process environment (how a host passes them). A key written twice, and a key that is none of these, stops the start.
 
 | Key | Value |
 |---|---|
@@ -56,6 +65,7 @@ A constant of Electron that a deployer may tune is an optional line. Not written
 | `constant_object_buffer_flush_sec` | 5 | 1 to 60 | Seconds between two writes of the rows created with `mode=buffer` |
 | `constant_static_mb_max` | 64 | 1 to 512 | MB the files of `static/` may hold together |
 | `constant_postgres_pool_size_max` | 32 | 32 to 512 | Connections of the pool; more only serve transactions, exports and slow reads |
+| `constant_route_file_mb_max` | 10 | 1 to 100 | MB the file a route of the project's own takes as its body may hold |
 
 Every other value of Electron is fixed. The start prints a line for each constant that is not its default.
 
@@ -162,6 +172,8 @@ A table is reached only by the routes it is written under. A route written here 
 - The four tiers: `/public` (no token), `/private` (any logged-in user), `/my` (the caller's own rows), `/admin` (a user whose `permissions` hold the route's id; `admin` holds them all).
 
 ## Routes (`api.json`)
+The rule for every route, Electron's own, a route in SQL and a route in code: it has exactly one entry in `api.json`, with every key written, and Electron checks each request against that entry before the route's work runs: is it active, the token, the role, the permission, the rate limit, the cache, the log. No route is served without an entry, and no entry is without a route: the start stops otherwise. What a caller may see or change inside the route (which rows) is the route's own work, written in its SQL or its code.
+
 Every route of Electron's is there already (`electron core`). Write one only to change it, with only the keys that change:
 
 ```json
@@ -171,6 +183,8 @@ Every route of Electron's is there already (`electron core`). Write one only to 
   "POST /signup": {"rate_limit": {"limit": 5, "window_sec": 60}}
 }
 ```
+
+Every entry has the same thirteen keys. A route of the project's own writes them all; `null` where one does not apply.
 
 | Key | Value |
 |---|---|
@@ -183,15 +197,41 @@ Every route of Electron's is there already (`electron core`). Write one only to 
 | `rate_limit` | `null`, or `{"limit": 60, "window_sec": 60}` per caller |
 | `is_log` | `true`: each call is one row of `log_api` |
 | `cache` | `null`, or `{"ttl_sec": 60, "is_per_user": false}` on a GET; it ends only by its time. `is_per_user` is `true` on a `/my` route |
+| `sql` | The route's statement: a file of `sql/` without `.sql`. `null` on a route in code |
+| `code` | The route's function: the name the project's program registered it under. `null` on a route in SQL |
+| `input` | The values a caller may send (see Inputs); `{}` for none |
+| `is_one_row` | On a route in SQL: `true` answers the first row (404 when none), `false` the list. `null` on a route in code |
 
-A route of the project's own is one more entry with every key above and three more, and one statement in `sql/`:
+- The last four say what the route does. On a route of Electron's all four are `null` and a project may not write them: its work is Electron's.
+- A route of the project's own has exactly one of `sql` and `code`.
+- The key is the method (GET, POST, PUT, DELETE), a space and the path. A path part is lowercase letters, digits, `-` and `_`, or the name of a value in braces (`/task/{id}/close`).
+- The path is not under `/page/` or `/static/`, and is not one a route of Electron's could answer (`/my/object-read/task` is Electron's `/my/object-read/{table}`; `/my/{thing}` could be `/my/profile`). One path is written one way: `/task/{id}` and `/task/{task}` are the same path.
+
+### Two ways to add a route
+| | A route in SQL | A route in code |
+|---|---|---|
+| Its work | One statement that answers rows | A Rust function of the project's program |
+| Needs | A file in `sql/` | A project with code |
+| Use it for | Everything Postgres can do: reads, sums, joins, a write with its rules | What Postgres cannot do: a call to another system, a remote file, heavy processing, an answer that is a file |
+
+SQL first. Both are checked by their entry in the same way, both take their inputs in the same way, and both are listed on the API page.
+
+### A route in SQL
+An entry and one statement in `sql/`. No code.
 
 ```json
 {
   "GET /task/summary": {
     "id": 1000, "is_active": true, "is_token": true, "role": [2], "is_permission": false, "user_check_mode": "token",
     "rate_limit": {"limit": 60, "window_sec": 60}, "is_log": true, "cache": null,
-    "sql": "task_summary", "input": {"status": "smallint"}, "is_one_row": false
+    "sql": "task_summary", "code": null, "is_one_row": false,
+    "input": {"status": {"datatype": "smallint", "is_required": false}}
+  },
+  "PUT /task/{id}/close": {
+    "id": 1001, "is_active": true, "is_token": true, "role": [2], "is_permission": false, "user_check_mode": "token",
+    "rate_limit": null, "is_log": true, "cache": null,
+    "sql": "task_close", "code": null, "is_one_row": true,
+    "input": {"id": {"datatype": "bigint", "is_required": true}, "note": {"datatype": "text", "is_required": true}}
   }
 }
 ```
@@ -205,13 +245,217 @@ GROUP BY status ORDER BY status
 LIMIT 100
 ```
 
-- `sql`: the file's name without `.sql`. `input`: each value a caller may send and its datatype (`{}` for none). `is_one_row`: `true` answers the first row (404 when none), `false` the list.
+```sql
+-- sql/task_close.sql
+UPDATE task SET status = 2, title = title || ' (' || :note || ')'
+WHERE id = :id AND created_by_id = :caller
+RETURNING id, status, title
+```
+
 - In the statement `:name` is a value of `input` (null when not sent), `:caller` the caller's id, `:role` their role. A route that uses either needs `is_token: true`, and `is_per_user: true` if it is cached; the start stops otherwise.
-- GET and DELETE read the values from the query string, POST and PUT from a JSON body. A key not in `input` is refused.
-- The path has no `{name}` part, is not under `/page/` or `/static/`, and is not one a route of Electron's answers (`/my/object-read/task` is Electron's `/my/object-read/{table}`).
 - `access.json` does not apply to it: the statement itself decides what a caller may see (`WHERE created_by_id = :caller`) and bounds its rows (`LIMIT`).
-- It is prepared at the start, so a statement Postgres does not take stops the start. What Postgres refuses when it runs (a rule of a table, a `RAISE`) is answered 400 with its words.
-- Not there: a file upload, a path value, a job on a timer, a call to another service. Ask Electron.
+- It is prepared at the start, so a statement Postgres does not take stops the start. What Postgres refuses when it runs (a value that is not its datatype, a rule of a table, a `RAISE`) is answered 400 with its words.
+- A `.sql` file no route names stops the start.
+- It answers JSON: its rows. An answer that is a file is a route in code.
+
+### A route in code
+An entry that names the function, and the function in the project's program (see A project with code).
+
+```json
+{
+  "POST /report/import": {
+    "id": 1002, "is_active": true, "is_token": true, "role": [3], "is_permission": false, "user_check_mode": "token",
+    "rate_limit": {"limit": 10, "window_sec": 60}, "is_log": true, "cache": null,
+    "sql": null, "code": "report_import", "is_one_row": null,
+    "input": {"month": {"datatype": "date", "is_required": true}, "file": {"datatype": "file", "is_required": true}}
+  }
+}
+```
+
+```rust
+// src/route/report.rs
+use electron::serde_json::json;
+use electron::{Answer, Call, Failure, StatusCode};
+
+pub async fn import(call: Call) -> Result<Answer, Failure> {
+    let month = call.text("month").unwrap_or_default();
+    let lines = std::str::from_utf8(call.file().unwrap_or_default()).map_err(|_| Failure::new(StatusCode::BAD_REQUEST, "the file must be text"))?;
+    let mut postgres = call.postgres().await?;
+    let transaction = postgres.transaction().await.map_err(Failure::postgres)?;
+    for line in lines.lines() {
+        transaction.execute("INSERT INTO report (month, line, created_by_id) VALUES ($1::text::date, $2, $3)", &[&month, &line, &call.user().map(|user| user.id)]).await.map_err(Failure::postgres)?;
+    }
+    transaction.commit().await.map_err(Failure::postgres)?;
+    Ok(Answer::json(json!({"created": lines.lines().count()})))
+}
+```
+
+- The function runs only after Electron has checked the request against the entry, and read and checked the inputs. It does not check the token or the role itself.
+- `code` is the name the program registered the function under (`.route("report_import", route::report::import)`). Every `code` in `api.json` must be registered, and every function registered must be named by exactly one entry: the start stops otherwise. Started by the program `electron`, which has no code, an entry with `code` stops the start.
+- Which rows the caller may see or change is decided in the function, in each statement (`WHERE created_by_id = $1` with `call.user()`).
+- A value arrives as its `input` says: `call.text`, `call.int`, `call.number`, `call.flag`, or `call.value` for a list or JSON. A value of the wrong kind is refused before the function runs (400 `'month' must be text (date)`). Asking for a name that is not in `input`, or as another kind than its datatype, is a mistake in the program: that call answers 500 and the mistake is printed with its file and line.
+- It answers `Answer::json(...)`, sent as `{"status": 1, "message": ...}`, or `Answer::file(bytes, content_type, Some("report.csv"))`, a download. It fails with `Failure::new(StatusCode::..., "why")`, sent as `{"status": 0, "message": "why"}`.
+- A secret for another system is a setting of the project's own, read with `call.setting("app_storage_key")`. Never write one in the code or in `meta.json`.
+- Take the connection (`call.postgres()`) when the database is needed and let it go before a slow call to another system: the pool is shared with every route. A statement is stopped after 30 seconds; never `SET` anything on the connection outside a transaction.
+- A request that takes longer than 330 seconds, or whose caller leaves, is dropped where it waits: keep what belongs together in one transaction.
+
+### Inputs (`input`)
+The same for a route in SQL and a route in code. `input` maps each name to its datatype and whether it must be sent, both always written:
+
+```
+"input": {"id": {"datatype": "bigint", "is_required": true}, "tags": {"datatype": "text[]", "is_required": false}}
+```
+
+| Where a value comes from | Which values |
+|---|---|
+| The path | A name written in braces in the route's path (`/task/{id}/close`). It must be in `input` with `is_required: true` |
+| The query string | Every other value of a GET or DELETE route, and of a route that takes a file |
+| A JSON body | Every other value of a POST or PUT route |
+| The body as sent | The one value of datatype `file` |
+
+- `datatype` is one of the datatypes of `schema.json`, or `file`. A name is lowercase letters, digits and `_`, and never `caller` or `role`.
+- A required value that is not sent answers 400 `'<name>' is required`. In a JSON body `null` is not sent. A key that is not in `input` answers 400.
+- A list (`text[]`, `integer[]`, `bigint[]`) is sent as a JSON list, in a body (`"tags": ["a", "b"]`) and in a query string (`tags=["a","b"]`). A `jsonb` value is sent as JSON.
+- A file: at most one input has the datatype `file`, on a POST or PUT route. The request's body is then the file's bytes as sent, with any content type, and every other value is in the query string. It reaches a statement as a `bytea` value (`convert_from(:file, 'UTF8')`, `octet_length(:file)`) and a function as bytes (`call.file()`). It is 10 MB at most (`constant_route_file_mb_max`); a larger one answers 413. It is held in memory, and Electron stores it nowhere: the route does.
+
+## A project with code
+A project with code is a Rust program of its own. It names Electron as a library at a version, declares what it adds, and starts the server. Electron's own code stays closed: the program cannot change Electron's routes or the check in front of every route.
+
+| Path | What it holds |
+|---|---|
+| `Cargo.toml` | The program, and Electron at a version |
+| `src/main.rs` | What the project declares, then `start()` |
+| `src/route/<subject>.rs` | The routes in code, one file a subject |
+| `src/job/<name>.rs` | The jobs, one file each |
+| The files of every project | `.env`, the four JSON files, `sql/`, `static/`, read from the folder the program is started in |
+
+```toml
+# Cargo.toml
+[package]
+name = "myproject"
+version = "0.1.0"
+edition = "2021"
+
+[dependencies]
+electron = { git = "https://github.com/atom36942/electron", tag = "v3.0.0" }
+
+[profile.release]
+lto = true
+codegen-units = 1
+strip = true
+```
+
+```rust
+// src/main.rs
+mod job;
+mod route;
+
+fn main() {
+    electron::Project::new()
+        .setting("app_storage_key")
+        .route("report_import", route::report::import)
+        .job("cleanup", 3600, job::cleanup::run)
+        .start()
+}
+```
+
+- Run it as Electron is run, in the project's folder: `cargo run --release`, and `cargo run --release -- schema-plan`, `-- guide`, `-- core` for the three commands.
+- `electron::serde_json` and `electron::tokio_postgres` are the versions Electron is built with: use them and add neither to `Cargo.toml`. Any other crate the code needs (an HTTP client, a storage client) is the project's own dependency.
+- The folder `example/` of Electron's repo is a whole small project with code: one route in SQL, three in code, one job, one setting.
+
+### Settings of the project's own
+- A key of `.env` that starts with `app_` (`app_storage_key=...`). The program declares each (`.setting("app_storage_key")`). A declared one that is missing or empty stops the start; so does an `app_` key that was not declared.
+- Read with `call.setting("app_storage_key")` in a route and `job.setting(...)` in a job. Asking for one that was not declared is a mistake in the program, printed.
+- Electron never prints, logs or sends a value: the start prints only the names, and `/info` does not have them. What a page may read goes in `meta.json` and is public.
+- The program `electron` declares none, so any `app_` key stops it.
+
+### Jobs
+A job is a function that runs by itself: when the server listens, then every so many seconds.
+
+```rust
+// src/job/cleanup.rs
+use electron::Job;
+
+pub async fn run(job: Job) -> Result<(), String> {
+    let postgres = job.postgres().await?;
+    postgres.execute("DELETE FROM report WHERE created_at < now() - interval '2 years'", &[]).await.map_err(|error| error.to_string())?;
+    Ok(())
+}
+```
+
+- `.job("cleanup", 3600, job::cleanup::run)`: a name, the seconds between the start of one run and the next (1 or more), the function.
+- A job never runs twice at once. In one server the next run waits for the one in progress. Of several servers on one database one runs it at a time: each run first asks Postgres for the job's lock, and a server that does not get it skips that run. So every server tries at its own times, and a job may run more often than its seconds say when servers start at different times: write it so that running it again is harmless.
+- A run that fails (`Err`) or crashes is printed (`electron: job cleanup: ...`), and the next run still happens.
+- Jobs do not run when `config_is_read_only` is `true`.
+- Asked to stop, the server starts no new run and gives a run in progress 30 seconds.
+- A statement of a job is stopped after 30 seconds like any other. Work that is long does it in steps, or sets its own time inside a transaction (`SET LOCAL statement_timeout`).
+- There is no clock time ("at 02:00"): a job that must run once a day checks in Postgres whether it already did.
+
+### What the program may use
+Everything is at the root of the crate `electron`. Nothing else of Electron is public. These names stay as they are within a major version.
+
+| Name | What it is |
+|---|---|
+| `Project::new()` | A program that declares nothing yet. `electron` itself is `Project::new().start()` |
+| `.setting(name)` | Declares a setting of the project's own (`app_...`) |
+| `.route(name, function)` | Registers a route in code: `async fn(Call) -> Result<Answer, Failure>` |
+| `.job(name, every_sec, function)` | Registers a job: `async fn(Job) -> Result<(), String>` |
+| `.start()` | Starts the server and serves until it is asked to stop. It does not return |
+| `Call::text(name)` | A `text`, `date`, `timestamptz` or `uuid` input as `Option<&str>`; `None` when not sent |
+| `Call::int(name)` | A `smallint`, `integer` or `bigint` input as `Option<i64>`, within its datatype's range |
+| `Call::number(name)` | A `numeric` or `double precision` input (or a whole number) as `Option<f64>` |
+| `Call::flag(name)` | A `boolean` input as `Option<bool>` |
+| `Call::value(name)` | Any input as `Option<&serde_json::Value>`: the way to read a list and `jsonb` |
+| `Call::file()` | The body of a route with a `file` input as `Option<&[u8]>`; `None` when empty |
+| `Call::user()` | The caller as `Option<&User>`: `Some` exactly when the entry has `is_token: true` |
+| `Call::setting(name)` | A declared setting as `&str` |
+| `Call::postgres()` | A connection of Electron's pool as `Result<Postgres, Failure>` (503 when Postgres is out of reach) |
+| `User` | The caller: `id` (`i64`), `role` (`i16`), `permissions` (`Vec<i32>`) |
+| `Postgres` | A connection: a `tokio_postgres::Client` (`query`, `execute`, `transaction`). It returns to the pool when dropped |
+| `Answer::json(message)` | `{"status": 1, "message": message}` from anything `serde` writes as JSON |
+| `Answer::file(bytes, content_type, name)` | The bytes as they are. With `Some(name)` it is a download, never kept by the cache |
+| `Failure::new(code, message)` | `{"status": 0, "message": message}` with the HTTP code |
+| `Failure::postgres(error)` | What Postgres refused, as a route in SQL answers it: 400 with its words for a wrong value, a rule of a table or a `RAISE`; else 500, printed |
+| `StatusCode` | The HTTP codes (`StatusCode::BAD_REQUEST`) |
+| `Job::setting(name)`, `Job::postgres()` | The same two for a job; `postgres()` fails with a `String` |
+| `serde_json`, `tokio_postgres` | The two crates, as Electron is built with them |
+
+### Building it for a server
+A project that is files only installs the program and copies its files:
+
+```dockerfile
+FROM rust:1 AS build
+RUN cargo install --locked --git https://github.com/atom36942/electron --tag v3.0.0 --root /out
+
+FROM debian:stable-slim
+COPY --from=build /out/bin/electron /usr/local/bin/electron
+WORKDIR /app
+COPY schema.json meta.json api.json access.json ./
+COPY sql ./sql
+COPY static ./static
+CMD ["electron"]
+```
+
+A project with code builds its own program (here named `myproject` in `Cargo.toml`):
+
+```dockerfile
+FROM rust:1 AS build
+WORKDIR /src
+COPY Cargo.toml Cargo.lock ./
+COPY src ./src
+RUN cargo build --release --locked
+
+FROM debian:stable-slim
+COPY --from=build /src/target/release/myproject /usr/local/bin/myproject
+WORKDIR /app
+COPY schema.json meta.json api.json access.json ./
+COPY sql ./sql
+COPY static ./static
+CMD ["myproject"]
+```
+
+- Leave out the `COPY` of a folder the project does not have. No `.env` goes into the image: the host passes the settings as environment variables, and the port as `PORT`.
+- Electron needs nothing else in the image. Code that calls another system over HTTPS may need the system's certificates (`ca-certificates`).
 
 ## Static files and pages (`static/`)
 - To add a static file, put it in `static/`: it is sent at `/static/<its path>` to anyone, with no login, so nothing private goes there. `static/logo.png` is `/static/logo.png`; `static/data/city.csv` is `/static/data/city.csv`.
@@ -241,4 +485,7 @@ GET /my/object-read/task?column=id,title,status&filter=[["status","in",[1,2]],["
 - `/page/api` lists every route, the project's too, with what each takes and a runner to try it. Read it before writing a call.
 
 ## Upgrading
-Install the newer version and start again. The project's files do not change. Run `electron schema-plan` first, then read `electron guide` again: it is the new version's.
+- Files only: install the newer version of `electron` and start again.
+- With code: change the `tag` of `electron` in `Cargo.toml`, run `cargo update -p electron`, and build. A new minor or patch version compiles as it is; a major one may change what the program uses, and says so.
+- In both, the project's files change only when a major version says so. Run `schema-plan` first, then read the guide again: it is the new version's.
+- From 2.x to 3.0.0: every route of the project's own in `api.json` gets the key `code` (`null`), and each value of its `input` is written `{"datatype": "...", "is_required": false}` in place of the datatype alone. A list sent in a query string is a JSON list (`tags=["a","b"]`).

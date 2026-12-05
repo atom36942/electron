@@ -76,7 +76,7 @@ impl Kind {
         }
     }
 
-    fn accepts(self, value: &Value) -> bool {
+    pub fn accepts(self, value: &Value) -> bool {
         match self {
             Kind::Text => value.is_string(),
             Kind::Int => value.is_i64(),
@@ -87,7 +87,7 @@ impl Kind {
         }
     }
 
-    fn words(self) -> &'static str {
+    pub fn words(self) -> &'static str {
         match self {
             Kind::Text => "text",
             Kind::Int => "a whole number",

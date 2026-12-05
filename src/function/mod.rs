@@ -5,6 +5,7 @@ pub mod buffer;
 pub mod cache;
 pub mod encode;
 pub mod export;
+pub mod job;
 pub mod log;
 pub mod message;
 pub mod monitor;

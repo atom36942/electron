@@ -2,18 +2,18 @@
 
 A small, fast server for a Postgres database, written in Rust. One server and one database, nothing else: no Redis, no queue, no cloud service.
 
-It gives you users with login, routes you can lock by token, role and permission, a database that is built from one file, and three tools in the browser. You build a project on it with files only: your tables, your routes, your pages. You write no Rust.
+It gives you users with login, routes you can lock by token, role and permission, a database that is built from one file, and three tools in the browser. You build a project on it with files: your tables, your routes in SQL, your pages. You write no Rust, until a route needs what Postgres cannot do: then you add that route in Rust and Electron stays a library at a version.
 
 ## Start a project
 
-A project is a folder of its own. It holds your settings, your tables, your routes and your pages, and no code. Electron's own tables (`users`, `log_api`, `message`, and `test` to try things on), routes and access rules are inside the program and every project inherits them.
+A project is a folder of its own. It holds your settings, your tables, your routes and your pages. It needs no code (for the few routes that do, see A route in code). Electron's own tables (`users`, `log_api`, `message`, and `test` to try things on), routes and access rules are inside the program and every project inherits them.
 
 You need Rust (to install the program once) and a Postgres database.
 
 1. Install Electron at a version:
 
 ```bash
-cargo install --git https://github.com/atom36942/electron --tag v2.5.0
+cargo install --git https://github.com/atom36942/electron --tag v3.0.0
 ```
 
 2. Make a folder for the project with these files (this repo's own `schema.json`, `meta.json`, `api.json` and `access.json` are an empty project to copy from):
@@ -42,7 +42,7 @@ cargo install --git https://github.com/atom36942/electron --tag v2.5.0
 | `config_cors_origin` | Which web pages on another address may call from a browser: `none`, `*` (any), or their origins (`https://app.example.com,http://localhost:5173`) |
 | `config_root_page` | What the address `/` shows: `none`, a built-in page (`api`, `pgweb`, `monitor`), or one of your own pages |
 
-A few built-in values can be tuned with an optional line, checked at the start against a range: how long the log is kept (`constant_log_retention_day=90`), how long the tokens last, how many rows a read and an export may answer, how often buffered rows are written, the size of `static/`, and the size of the connection pool. Not written, each keeps its default. [GUIDE.md](GUIDE.md) lists the keys with their defaults and ranges.
+A few built-in values can be tuned with an optional line, checked at the start against a range: how long the log is kept (`constant_log_retention_day=90`), how long the tokens last, how many rows a read and an export may answer, how often buffered rows are written, the size of `static/`, the size of the connection pool, and the largest file a route of your own takes. Not written, each keeps its default. [GUIDE.md](GUIDE.md) lists the keys with their defaults and ranges.
 
 4. In the project's folder, see what a start would change in the database, then start:
 
@@ -76,7 +76,9 @@ To work on Electron itself, clone this repo and use `cargo run --release` in it:
 
 ## Upgrade
 
-Install the newer version with the same command and start again. Your files do not change: what the new version adds to Electron's tables and routes comes with the program, and `electron schema-plan` shows what the start would change in the database first.
+Install the newer version with the same command and start again; a project with code changes the `tag` in its `Cargo.toml` and builds. Your files change only when a major version says so: what a new version adds to Electron's tables and routes comes with it, and `electron schema-plan` shows what the start would change in the database first.
+
+From 2.x to 3.0.0, in `api.json`: each route of your own gets the key `code` (`null`), and each value of its `input` is written `{"datatype": "...", "is_required": false}`.
 
 ## What you get
 
@@ -162,14 +164,17 @@ Every route of Electron's has sensible settings and is on, except the ones open 
 }
 ```
 
-A route of your own is one more entry, with every key written, and its statement in a file of `sql/`:
+Every route has exactly one entry, and Electron checks each request against it (token, role, permission, rate limit, cache, log) before the route runs. That holds for the routes you add too.
+
+A route of your own is one more entry, with every key written (`null` where one does not apply), and its statement in a file of `sql/`:
 
 ```json
 {
   "GET /task/summary": {
     "id": 1000, "is_active": true, "is_token": true, "role": null, "is_permission": false, "user_check_mode": "token",
     "rate_limit": null, "is_log": true, "cache": null,
-    "sql": "task_summary", "input": {"status": "smallint"}, "is_one_row": false
+    "sql": "task_summary", "code": null, "is_one_row": false,
+    "input": {"status": {"datatype": "smallint", "is_required": false}}
   }
 }
 ```
@@ -183,9 +188,45 @@ GROUP BY status ORDER BY status
 ```
 
 - `:status` is the value the caller sent (null when not sent); `:caller` is the caller's id and `:role` their role.
-- A GET or DELETE route reads its values from the query string, a POST or PUT route from a JSON body.
-- The route is checked like every route (token, role, rate limit, log, cache) and appears on the API page.
+- `input` names each value with its datatype and whether it must be sent. A name in braces in the path (`/task/{id}/close`) comes from the path; the others from the query string on a GET or DELETE route and from a JSON body on a POST or PUT route. One input may be a `file`: the body as sent.
+- The route appears on the API page with what it takes.
 - Ids from 1000 are yours. The statement decides what a caller may see, so write that into it.
+
+## A route in code
+
+Write a route in SQL whenever one statement does the job. When it cannot (a call to another system, a remote file, heavy processing, an answer that is a file), write that route in Rust. Your project then has a small program of its own, which starts Electron as a library:
+
+```toml
+# Cargo.toml
+[dependencies]
+electron = { git = "https://github.com/atom36942/electron", tag = "v3.0.0" }
+```
+
+```rust
+// src/main.rs
+use electron::{Answer, Call, Failure};
+
+async fn hello(call: Call) -> Result<Answer, Failure> {
+    Ok(Answer::json(format!("hello {}", call.text("name").unwrap_or("you"))))
+}
+
+fn main() {
+    electron::Project::new().route("hello", hello).start()
+}
+```
+
+```json
+{
+  "GET /hello": {
+    "id": 1001, "is_active": true, "is_token": false, "role": null, "is_permission": false, "user_check_mode": null,
+    "rate_limit": {"limit": 60, "window_sec": 60}, "is_log": true, "cache": null,
+    "sql": null, "code": "hello", "is_one_row": null,
+    "input": {"name": {"datatype": "text", "is_required": false}}
+  }
+}
+```
+
+Run it with `cargo run --release` in the project's folder, in place of `electron`. The entry names the function (`code`), so the route is locked, limited, cached and logged like any other; a function no entry names stops the start. Inside it you have the checked inputs, the caller, a Postgres connection of Electron's pool, your own settings (`app_...` keys of `.env`) and the file a caller sent. A project's program can also declare jobs that run every so many seconds. [GUIDE.md](GUIDE.md) has all of it, and the folder [example/](example) is a whole small project with code.
 
 ## Static files and pages
 
