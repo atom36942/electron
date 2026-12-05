@@ -528,7 +528,7 @@ fn api_file_problems_stop_startup() {
     deployment.api(&Value::Object(api).to_string());
     let (code, message) = deployment.stops(&postgres_url());
     assert_eq!(code, Some(1));
-    assert!(message.contains("'api.json': entry 'GET /nothing' has no route") && !message.contains("'GET /health'"), "got: {message}");
+    assert!(message.contains("'api.json': 'GET /nothing': is not a route of Electron's, so it is the project's own and needs 'sql' (sql, input, is_one_row)") && !message.contains("'GET /health'"), "got: {message}");
 
     // A route of Electron's is written with only the keys it changes; its id cannot be one of them.
     // An unknown key is named with its route.
@@ -2292,6 +2292,71 @@ fn the_root_address_serves_the_page_named_in_the_settings() {
     assert!(code == 200 && page == request(PORT, "GET", "/page/api").1 && page.contains("pagesMenu"));
     let (_, list) = call(PORT, "GET", "/openapi.json", None, Value::Null);
     assert_eq!(list["x-page"], json!(["api", "pgweb", "monitor"]));
+}
+
+// A project's own routes: an entry of its api.json that is not a route of Electron's, whose
+// statement is a file of the folder `sql`. It is checked by its entry like every route, takes the
+// values its `input` names, knows the caller, and answers the statement's rows.
+#[test]
+fn a_project_adds_its_own_routes() {
+    const PORT: u16 = 8083;
+    let deployment = Deployment::new("routes");
+    deployment.schema(include_str!("../schema.json"));
+    let mark = format!("route_{}", std::process::id());
+    let entry = |id: u32, is_token: bool, more: Value| {
+        let mut entry = json!({"id": id, "is_active": true, "is_token": is_token, "role": null, "is_permission": false, "user_check_mode": if is_token { json!("token") } else { Value::Null }, "rate_limit": null, "is_log": false, "cache": null});
+        entry.as_object_mut().unwrap().extend(more.as_object().unwrap().clone());
+        entry
+    };
+    let mut api: Value = serde_json::from_str(&api_unlogged()).unwrap();
+    api["GET /test/count"] = entry(1000, true, json!({"sql": "test_count", "input": {"code": "text", "type": "smallint"}, "is_one_row": true}));
+    api["POST /test/add"] = entry(1001, true, json!({"sql": "test_add", "input": {"title": "text", "code": "text"}, "is_one_row": true}));
+    api["GET /test/list"] = entry(1002, false, json!({"sql": "test_list", "input": {"code": "text"}, "is_one_row": false}));
+    deployment.api(&api.to_string());
+    let write = |name: &str, text: &str| {
+        std::fs::create_dir_all(deployment.folder.join("sql")).unwrap();
+        std::fs::write(deployment.folder.join("sql").join(name), text).unwrap();
+    };
+    write("test_add.sql", "INSERT INTO test (title, code, created_by_id) VALUES (:title, :code, :caller) RETURNING id, title, created_by_id;");
+    write("test_list.sql", "SELECT title -- the titles of a code\nFROM test WHERE code = :code ORDER BY id");
+
+    // a statement that is not there, and one Postgres does not take, stop the start, named
+    let message = deployment.stops(&postgres_url()).1;
+    assert!(message.contains("'GET /test/count': 'sql/test_count.sql' cannot be read"), "got: {message}");
+    write("test_count.sql", "SELECT count(*) AS total FROM test WHERE nothing = :code");
+    let message = deployment.stops(&postgres_url()).1;
+    assert!(message.contains(r#"'sql/test_count.sql': column "nothing" does not exist"#), "got: {message}");
+    write("test_count.sql", "SELECT count(*) AS total, :caller AS caller, :role AS role FROM test WHERE code = :code AND (:type IS NULL OR type = :type)");
+
+    let _server = deployment.serve(PORT);
+    let username = format!("electron_test_route_{}", std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos());
+    let (_, pair) = call(PORT, "POST", "/signup", None, json!({"username": username, "password": "password-1", "role": 2}));
+    let token = pair["message"]["access_token"].as_str().expect("a token").to_string();
+    let id = call(PORT, "GET", "/my/profile", Some(&token), Value::Null).1["message"]["id"].clone();
+
+    // a write answers its row; the caller is who the token says
+    let (code, added) = call(PORT, "POST", "/test/add", Some(&token), json!({"title": "one", "code": mark}));
+    assert!(code == 200 && added["message"]["title"] == "one" && added["message"]["created_by_id"] == id, "{added}");
+    call(PORT, "POST", "/test/add", Some(&token), json!({"title": "two", "code": mark}));
+    // a read takes its values from the query string; one not sent is null
+    let (code, counted) = call(PORT, "GET", &format!("/test/count?code={mark}"), Some(&token), Value::Null);
+    assert_eq!((code, counted["message"].clone()), (200, json!({"total": 2, "caller": id, "role": 2})));
+    assert_eq!(call(PORT, "GET", &format!("/test/count?code={mark}&type=3"), Some(&token), Value::Null).1["message"]["total"], 0);
+    assert_eq!(call(PORT, "GET", &format!("/test/list?code={mark}"), None, Value::Null).1["message"], json!([{"title": "one"}, {"title": "two"}]));
+    assert_eq!(call(PORT, "GET", "/test/list?code=nothing-has-this", None, Value::Null).1["message"], json!([]));
+
+    // it is checked by its entry like every route, and what it is sent is checked by its input
+    assert_eq!(call(PORT, "GET", &format!("/test/count?code={mark}"), None, Value::Null).0, 401);
+    assert_eq!(refused(PORT, "GET", "/test/count?other=1", Some(&token), Value::Null), (400, "unknown key 'other': only code, type are accepted".to_string()));
+    let (code, message) = refused(PORT, "GET", "/test/count?type=abc", Some(&token), Value::Null);
+    assert!(code == 400 && message.contains("smallint"), "{message}");
+    assert_eq!(refused(PORT, "POST", "/test/add", Some(&token), json!({"code": mark})).0, 400);
+    // and it is listed with what it takes
+    let (_, list) = call(PORT, "GET", "/openapi.json", None, Value::Null);
+    assert_eq!(list["paths"]["/test/count"]["get"]["x-id"], 1000);
+    assert_eq!(list["paths"]["/test/count"]["get"]["parameters"][1]["name"], "type");
+    assert_eq!(list["paths"]["/test/add"]["post"]["requestBody"]["content"]["application/json"]["schema"]["properties"]["title"]["type"], "string");
+    sql(&format!("DELETE FROM test WHERE code = '{mark}'"));
 }
 
 // A project's own pages: the folder `page` beside its files. A page is a file, or a folder with

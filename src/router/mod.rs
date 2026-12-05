@@ -208,14 +208,44 @@ pub fn list() -> Vec<Route> {
     routes().list
 }
 
+// Electron's routes and the project's own, for the API list: a project's route shows the values
+// its statement takes, in the query string or the body by its method. Made once, at start, and
+// kept for as long as the server runs.
+pub fn list_with(own: &[crate::function::route::Route]) -> Vec<Route> {
+    let mut all = list();
+    for route in own {
+        let field: &'static [Field] = Box::leak(
+            route
+                .input
+                .iter()
+                .map(|(name, datatype)| {
+                    let kind = match datatype.as_str() {
+                        "smallint" | "integer" | "bigint" => Kind::Int,
+                        "numeric" | "double precision" => Kind::Number,
+                        "boolean" => Kind::Bool,
+                        _ => Kind::Text,
+                    };
+                    Field { name: Box::leak(name.clone().into_boxed_str()), kind, is_required: false, default: None, options: &[] }
+                })
+                .collect::<Vec<_>>()
+                .into_boxed_slice(),
+        );
+        let is_query = route.method == Method::GET || route.method == Method::DELETE;
+        all.push(Route { key: route.key.clone(), input: Input { file: None, path: &[], query: if is_query { field } else { &[] }, body: (!is_query).then_some(crate::router::input::Body { field, is_open: false }), is_bearer: false } });
+    }
+    all
+}
+
 // The key of every route, as `api.json` names it.
 pub fn keys() -> Vec<String> {
     list().into_iter().map(|route| route.key).collect()
 }
 
 // Every route runs behind the one middleware; a path or method no route has never reaches it.
-pub fn create(app: App) -> Router {
-    routes()
+// `own`: the project's own routes, which go through the same check as Electron's.
+pub fn create(app: App, own: Vec<crate::function::route::Route>) -> Router {
+    own.into_iter()
+        .fold(routes(), Routes::add_own)
         .router
         .route_layer(axum::middleware::from_fn_with_state(app.clone(), middleware::check))
         .layer(axum::extract::DefaultBodyLimit::max(REQUEST_BODY_BYTES_MAX))
@@ -242,6 +272,21 @@ impl Routes {
         self.list.push(Route { key: format!("{method} {path}"), input });
         let filter = MethodFilter::try_from(method).expect("a standard HTTP method");
         self.router = self.router.route(path, on(filter, handler));
+        self
+    }
+
+    // A route of the project's own: it answers what its statement does (`function/route.rs`).
+    fn add_own(mut self, route: crate::function::route::Route) -> Routes {
+        let filter = MethodFilter::try_from(route.method.clone()).expect("a standard HTTP method");
+        let (path, route) = (route.path.clone(), std::sync::Arc::new(route));
+        let handler = move |State(app): State<App>, user: Option<Extension<User>>, Query(pairs): Query<Vec<(String, String)>>, body: String| {
+            let route = route.clone();
+            async move {
+                let answer: Answer = Ok(ok_raw(crate::function::route::answer(&app, &route, user.as_ref().map(|user| &user.0), pairs, &body).await?));
+                answer
+            }
+        };
+        self.router = self.router.route(&path, on(filter, handler));
         self
     }
 

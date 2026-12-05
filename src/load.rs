@@ -32,6 +32,8 @@ pub struct Loaded {
     pub postgres_schema: Schema,
     pub api: Api,
     pub access: crate::function::access::Access,
+    // the project's own routes, as its api.json writes them
+    pub route: Vec<crate::function::route::Written>,
     // the roles of `config_signup_role`; empty: no signup
     pub signup_role: Vec<i16>,
 }
@@ -45,9 +47,9 @@ pub fn read(route_keys: &[String]) -> Result<Loaded, Vec<String>> {
     };
     let (config, signup_role) = check(pairs)?;
     let postgres_schema = schema_read(SCHEMA_FILE)?;
-    let api = api_read(API_FILE, route_keys)?;
+    let (api, route) = api_read(API_FILE, route_keys)?;
     let access = access_read(crate::constant::ACCESS_FILE, &postgres_schema)?;
-    Ok(Loaded { config, source, postgres_schema, api, access, signup_role })
+    Ok(Loaded { config, source, postgres_schema, api, access, route, signup_role })
 }
 
 // Blank lines and lines starting with `#` are skipped. The value is everything after the first
@@ -182,21 +184,35 @@ fn named(path: &str, errors: Vec<String>) -> Vec<String> {
     errors.into_iter().map(|error| format!("'{path}': {error}")).collect()
 }
 
-fn api_read(path: &str, route_keys: &[String]) -> Result<Api, Vec<String>> {
+// A key that is a route of Electron's is its entry; any other is a route of the project's own.
+fn api_read(path: &str, route_keys: &[String]) -> Result<(Api, Vec<crate::function::route::Written>), Vec<String>> {
     let text = std::fs::read_to_string(path).map_err(|error| vec![format!("'{path}' cannot be read: {error}")])?;
     let whole = crate::core::api(&text).map_err(|errors| named(path, errors))?;
     let entries: BTreeMap<String, serde_json::Value> = serde_json::from_str(&whole).map_err(|error| vec![format!("'{path}' is not a valid api file: {error}")])?;
     let mut api = Api::new();
+    let mut route = Vec::new();
     let mut errors = Vec::new();
+    let mut keys = route_keys.to_vec();
     // Each entry is read alone, so a wrong one is named by its route.
     for (key, value) in entries {
+        if !route_keys.contains(&key) {
+            match crate::function::route::written(&key, value) {
+                Ok(written) => {
+                    keys.push(key.clone());
+                    api.insert(key, written.entry.clone());
+                    route.push(written);
+                }
+                Err(problems) => errors.extend(problems),
+            }
+            continue;
+        }
         match serde_json::from_value::<Entry>(value) {
             Ok(entry) => drop(api.insert(key, entry)),
             Err(error) => errors.push(format!("'{key}': {error}")),
         }
     }
-    errors.extend(api_check(&api, route_keys));
-    if errors.is_empty() { Ok(api) } else { Err(errors.into_iter().map(|error| format!("'{path}': {error}")).collect()) }
+    errors.extend(api_check(&api, &keys));
+    if errors.is_empty() { Ok((api, route)) } else { Err(named(path, errors)) }
 }
 
 fn api_check(api: &Api, route_keys: &[String]) -> Vec<String> {

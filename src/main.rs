@@ -60,7 +60,7 @@ async fn main() {
         Some(other) => stop(&[format!("'{other}' is not a command: start with no word to serve, with '{}' to see what a start would change in the database, or with '{}' to see what every project inherits", constant::COMMAND_SCHEMA_PLAN, constant::COMMAND_CORE)]),
     };
     // 1. the settings
-    let load::Loaded { config, source, postgres_schema, api, access, signup_role } = match load::read(&router::keys()) {
+    let load::Loaded { config, source, postgres_schema, api, access, route, signup_role } = match load::read(&router::keys()) {
         Ok(loaded) => loaded,
         Err(errors) => stop(&errors),
     };
@@ -133,12 +133,21 @@ async fn main() {
         }
     }
 
-    // 5. serve
+    // 5. the project's own routes: each statement is read and prepared, so a wrong one stops here
+    let route = match function::route::prepare(&pool, route).await {
+        Ok(route) => route,
+        Err(errors) => stop(&errors),
+    };
+    if !route.is_empty() {
+        println!("electron: the project's own routes are ready: {}", route.len());
+    }
+
+    // 6. serve
     users::prepare();
     let port = port_read();
     let read: std::collections::HashMap<&'static str, read::Tables> = access::READ_ROUTE.iter().map(|(route, users_only)| (*route, access::read_tables(&access, &postgres_schema, route, *users_only))).collect();
     let write = object::writables(&access, &postgres_schema, &access::WRITE_ROUTE);
-    let openapi = response::Kept::new(openapi::document(&router::list(), &api, &openapi::tables(&read, &write), &page_name), "application/json");
+    let openapi = response::Kept::new(openapi::document(&router::list_with(&route), &api, &openapi::tables(&read, &write), &page_name), "application/json");
     let app: App = Arc::new(AppState { config, buffer: buffer::Buffer::new(), shared: postgres::Shared::new(pool.clone()), pool, pgweb: pgweb::Pgweb::new(), api, signup_role, openapi, page, file, rate_limit_counters: middleware::RateLimitCounters::new(), log: log::Buffer::new(), read, users: access::Users::new(&access, &postgres_schema), write, cache: cache::Store::new(constant::CACHE_BYTES_MAX, constant::CACHE_ANSWER_BYTES_MAX), cors, started: std::time::Instant::now(), memory: monitor::MemoryHistory::default() });
     monitor::memory_sample_start(app.clone());
     middleware::rate_limit_cleanup_start(app.clone());
@@ -152,7 +161,7 @@ async fn main() {
     if !app.config.config_is_read_only {
         buffer::flush_start(app.clone());
     }
-    let router = router::create(app.clone());
+    let router = router::create(app.clone(), route);
     let listener = match tokio::net::TcpListener::bind((constant::BIND_ADDRESS, port)).await {
         Ok(listener) => listener,
         Err(error) => stop(&[format!("port {port} cannot be opened: {error}")]),

@@ -13,5 +13,6 @@ pub mod page;
 pub mod pgweb;
 pub mod query;
 pub mod read;
+pub mod route;
 pub mod token;
 pub mod users;

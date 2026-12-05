@@ -24,7 +24,7 @@ use crate::App;
 // `api.json`: one entry per route, keyed "METHOD /path". Every key is mandatory on every entry.
 pub type Api = BTreeMap<String, Entry>;
 
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Entry {
     pub id: u32,

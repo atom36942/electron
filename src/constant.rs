@@ -97,6 +97,16 @@ pub const POSTGRES_COLUMN_FORBIDDEN: [&str; 2] = ["deleted_at", "deleted_by_id"]
 // pages: each at /page/<name>, the ones packed inside the program and the project's own;
 // `config_root_page` names the one `/` serves, or ROOT_PAGE_NONE
 pub const ROOT_PAGE_NONE: &str = "none";
+// a project's own routes (`function/route.rs`): the folder their statements are in, the keys such
+// an entry has beside every entry's, the names Electron gives a statement, the ids they start at
+// (the ones below are Electron's), the paths they may not be under, and how long a statement may be
+pub const ROUTE_FOLDER: &str = "sql";
+pub const ROUTE_KEY: [&str; 3] = ["sql", "input", "is_one_row"];
+pub const ROUTE_CALLER: &str = "caller";
+pub const ROUTE_ROLE: &str = "role";
+pub const ROUTE_ID_MIN: u32 = 1000;
+pub const ROUTE_PATH_TAKEN: [&str; 2] = ["/page/", "/static/"];
+pub const ROUTE_SQL_BYTES_MAX: usize = 64 * 1024;
 // a project's own pages: the folder they are in, the file that makes a folder a page, and what a
 // file may be by its name's ending. All are kept in memory, so they are bounded: one file, all
 // together, how many, and how deep the folders go
