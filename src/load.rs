@@ -622,7 +622,7 @@ mod tests {
         assert_eq!(places("PUT /admin/user-permission-update"), [("id", "bigint", true, Place::Body), ("permissions", "integer[]", true, Place::Body)]);
         assert_eq!((places("POST /admin/object-import-create/{table}"), input("POST /admin/object-import-create/{table}").body), (vec![("table", "text", true, Place::Path), ("file", "file", true, Place::File)], Body::File));
         assert_eq!((input("POST /my/logout").body, input("GET /health").body, input("POST /my/logout").taken.len()), (Body::Json, Body::None, 0));
-        for (key, is_query_open) in [("GET /", true), ("GET /page/{name}", true), ("GET /static/{*path}", true), ("GET /health", false), ("GET /info", false), ("GET /admin/user-read", false)] {
+        for (key, is_query_open) in [("GET /", true), ("GET /page/{name}", true), ("GET /static/{*path}", true), ("GET /health", true), ("GET /info", false), ("GET /admin/user-read", false)] {
             assert_eq!(input(key).is_query_open, is_query_open, "{key}");
         }
     }

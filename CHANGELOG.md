@@ -1,0 +1,132 @@
+# Changelog
+
+Every version of Electron, the newest first: what is new, what a project must change, and what a caller sees differently. `GUIDE.md` (`electron guide`) and `README.md` describe only the present version.
+
+## 4.0.0 (2026-12-05)
+One mechanism for every route, Electron's own and a project's.
+
+**New**
+- **Electron's own routes are declared as a project's route in code is.** Each entry of Electron's `api.json` names its function (`code`) and what it takes (`input`); the server's routes are built from the entries, and `electron core` shows each route's `code` and `input`.
+- **`in` on every input**: each value of `input` says where it is sent, `"path"`, `"query"` or `"body"`. A POST or PUT route may take some values in its query string and others in its body.
+- **An open body**: on a route in code, the input `*` (`{"datatype": "jsonb", "is_required": false, "in": "body"}`) says the JSON body may hold other keys than the ones named, and the function reads them with `Call::rest()`.
+- **One reader and one wording**: one function reads what a caller sent, for every route, and names every problem at once, joined by `; `.
+- **PgWeb says it is a local developer tool** wherever it is not opened on the machine that runs the server.
+
+**Changes a 3.x project must make**
+
+| File | Change |
+|---|---|
+| `api.json` | Every value of the `input` of a route of the project's own gets the key `in`: `"path"` for a name in braces in the route's path, `"body"` for a `file` and for what a POST or PUT route took in its JSON body, `"query"` for every other. The start stops and names each value still written without it |
+| Code | `Call::rest()` is new. Nothing a program used is changed |
+
+**What a caller sees differently**
+
+| Where | Change |
+|---|---|
+| A route of the project's own | It refuses a text in a JSON body that is empty or only spaces (`'<name>' cannot be empty or only spaces`) and a body that holds `\u0000`, as Electron's routes do |
+| Every route | One wording. A project's route says `'<name>' is not accepted` (it said `unknown key '<name>': only ... are accepted`), `'<name>' is sent twice` (`key '<name>' is sent twice`), and every problem at once. A route in code says `'<name>' must be text` for a value of another kind (it said `'<name>' must be text (text)`); the datatype is named only for a value of the kind that does not fit it |
+| Electron's routes | Each value is checked as its datatype: a `role` past 32767 answers `'role' must be a whole number (smallint)`, a `permissions` list that holds something else than whole numbers `'permissions' must be a list (integer[])`, a `limit` that is no number `'limit' must be a whole number` |
+| Electron's routes | They take only what their `input` names. `GET /info` and `GET /openapi.json` refuse a query string (`GET /health` ignores one, for uptime probes; a page, a static file and `/` leave theirs to the page), an export refuses `after` and `relation` as any key it does not take, and a route that takes no body value (`POST /my/logout`, `POST /token-refresh`) refuses a JSON body that holds a key. A body not sent is `{}`: `POST /login` without one answers `'username' is required; ...` |
+| `POST /pgweb` | It reads its body as every route does: `'action' is required`, and a body that is not a JSON object answers `the body must be a JSON object` |
+| PgWeb | It is a developer tool for the machine that runs the server. Anywhere else (a server behind a proxy, a request through one, from another address or under another host name) it answers 403 with one message, `PgWeb is a developer tool: it works only on your own machine. Open it at http://localhost:<port>/page/pgweb on the machine that runs the server.`, with the server's port, and its page shows that line alone |
+
+## 3.1.1 (2026-12-05)
+- The monitor's login page says the role as its number with its word from `/info` (`For role 1 (Admin) accounts`), and each of its four cards has a short line.
+- No change for a project.
+
+## 3.1.0 (2026-12-05)
+- `GET /public/object-group/{table}` and `GET /private/object-group/{table}` ship kept for 10 seconds (`cache`): a group reads every matching row and every caller of the tier is answered alike. A project that needs live counts writes `"cache": null` on the route.
+- The install command names the package, since the repo also holds the example: `cargo install --git https://github.com/atom36942/electron --tag v3.1.0 electron`
+- The README says what Electron is and why: Postgres first, gone deep into.
+
+## 3.0.0 (2026-12-05)
+Electron is now a framework a project can extend fully: routes in SQL, routes and jobs in code, and its own settings, while Electron's own code stays closed and an upgrade stays a version number.
+
+**New**
+- **Routes and jobs in code.** Electron is a library as well as a program: a project adds functions in Rust (`Project`, `Call`, `Answer`, `Job`) for what Postgres cannot do, beside its SQL routes. `example/` is a working project, built and run by the tests.
+- **One shape for every entry of `api.json`**: thirteen keys, whether the route is Electron's, in SQL or in code. Every route has one entry and is checked by it (token, role, permission, rate limit, cache, log) before its work runs.
+- **Inputs**: path values (`/task/{id}/close`), required values, lists and JSON, and one file in the body.
+- **A project's own settings**: `app_` keys, declared and checked at startup. **Tunable constants**: nine of Electron's values may be set with `constant_` keys.
+- **Rows switched off and on in bulk**: `object-deactivate` and `object-activate`. **Sessions ended**: `/my/logout`, `/admin/user-logout`.
+- **`meta.json`** is sent whole by `GET /info`; an index and a unique rule may have a condition (`where`).
+- **Safer defaults**: `users` is an allow list wherever it is shown to others or changed; what Postgres refuses is answered clearly (409, 400), never as a 500.
+- `GUIDE.md` (what `electron guide` prints) explains reads, filters, relations, groups, writes, who may see a row, and a security checklist.
+
+**Changes a 2.5.0 project must make**
+
+| File | Change |
+|---|---|
+| `api.json` | Every route of the project's own writes all thirteen keys: it gets the key `code` (`null`), and each value of its `input` is written `{"datatype": "...", "is_required": false}` in place of the datatype alone |
+| `schema.json` | Every index gets the key `where` (`null`): `{"method": "btree", "on": "status, id", "where": null}`. A unique rule is an object: `["code", "type"]` becomes `{"column": ["code", "type"], "where": null}`. The start stops and names each table still written the old way |
+| `schema.json` | `sql` now runs after the unique rules and indexes, in a transaction of its own |
+| `access.json` | `users` names `allowed_column` under `PUT /my/profile-update`, `PUT /admin/user-update` and `GET /my/object-read/{table}`, where it named `blocked_column`. A project that did not write these entries changes nothing, and a column it added to `users` is no longer taken by the two updates until it is written there |
+
+**What a caller sees differently**
+- A list sent in a query string is a JSON list (`tags=["a","b"]`).
+- A route in SQL answers a rule of a table as Electron's routes do (`already exists: <rule>`, 409), not in Postgres's words.
+- A delete past 100 ids says `'id' holds 1 to 100 values`.
+
+## 2.5.0 (2026-12-05)
+- **`meta.json`** replaces `project.json`: the fourth file, for everything that is not a table (`schema.json`), a route (`api.json`) or an access rule (`access.json`).
+  - `label` (always written, `{}` for none): the words for the codes a column holds.
+  - Any other key is the project's own, any JSON.
+  - `GET /info` sends the whole file as `meta`, so a page reads `meta.label` and `meta.<key>` with no route of the project's own.
+
+**Changes a 2.4.0 project must make**: rename `project.json` to `meta.json` and lift the keys of `info` to the top level; pages read `/info`'s `meta.label` instead of `label`.
+
+## 2.4.0 (2026-12-05)
+- **`project.json`**: a fourth file for everything that is not a table (`schema.json`), a route (`api.json`) or an access rule (`access.json`), so a project never needs one more file. Two keys, both written:
+  - `label`: the words for the codes a column holds. It leaves `schema.json`, where every key now becomes SQL.
+  - `info`: the project's own keys of `GET /info`, any JSON, sent as written. A project extends that answer by adding a key.
+
+**Changes a 2.3.0 project must make**: move `label` out of `schema.json` into a new `project.json` (`{"label": {...}, "info": {}}`).
+
+## 2.3.0 (2026-12-05)
+- **Static files**: a project's folder is `static/` (was `page/`). Every file in it is sent at `/static/<path>`: scripts, styles, images, fonts, `.json`, `.csv`. A page is a static file with a short address: `/page/<name>` is `static/<name>.html`, or the `index.html` of `static/<name>/`. Electron's own pages follow the same rule.
+- **The public object routes ship switched off**: nothing is open to a caller without a token until a project switches the route on in `api.json` and writes its table under it.
+- **Safer project routes**: a statement that uses `:caller` or `:role` needs a token, and a cache per user where it is cached; a path one of Electron's routes already answers is refused. All checked at startup.
+- A refactor pass over the code and the reference.
+
+**Changes a 2.2.0 project must make**: rename its `page/` folder to `static/`; switch on a `/public/object-...` route it uses.
+
+## 2.2.0 (2026-12-05)
+One route, one job, so each has its own permission, rate limit and line in the log.
+
+- **Permissions and role are apart**: `PUT /admin/user-permission-update` and `PUT /admin/user-role-update` replace `/admin/user-access-update`.
+- **The login name is apart from the profile**: `PUT /my/username-update` and `PUT /admin/user-username-update`. The profile routes no longer take `username`. A project that hands out the logins switches `/my/username-update` off in `api.json`.
+- **`GET /info` names the permissions** (`permission`): the id of every route that asks for one, with the route.
+
+**Changes a 2.1.0 project must make**: call the new routes; a project that writes its own `access.json` entry for `PUT /my/profile-update` or `PUT /admin/user-update` adds `username` to its `blocked_column`.
+
+## 2.1.0 (2026-12-05)
+- **A table's parent** (`parent` in `schema.json`): its rows belong to a row of another table. Postgres refuses a key no row has and removes the rows with the row they belong to. Every table writes the key, `[]` for none.
+- **A list column's values counted**: `GET /<tier>/object-group/<table>?group=tags` answers every value in use with how many times.
+- **Deactivated users by filter**: a user-read entry that allows `deactivated_at` answers deactivated users too, and the caller leaves them out with a filter.
+
+**Change a 2.0.0 project must make**: add `"parent": []` to each of its own tables.
+
+## 2.0.0 (2026-12-05)
+Electron is now a framework a project is built on, with files only and no Rust.
+
+- **A project is its own folder**: `.env`, `schema.json`, `api.json`, `access.json`, `sql/`, `page/`. Electron's tables, routes and access rules are inside the program and every project inherits them. An upgrade never touches a project's files.
+- **Own tables, and columns added to Electron's tables** (`extend`), in `schema.json`.
+- **Own routes**: an `api.json` entry and one SQL file, checked like every route (token, role, rate limit, log, cache).
+- **Own pages**: `page/<name>.html` or a folder with `index.html`, files at `/static/<path>`.
+- **`GET /info`**: the version, who may sign up, and the words for the codes columns hold (`label`).
+- **`electron guide`**: the rules for building a project, for the AI agent that builds it. **`electron core`**: what every project inherits.
+- Electron's own tables need no Postgres extension.
+- Faster on a remote database: three shared connection lanes, cold statements in one trip.
+
+**Changes a 1.x deployment must make**: the three root files now hold only what is the project's own (see README, "Start a project").
+
+## 1.0.1 (2026-12-05)
+The source is organised into four folders: `src/router`, `src/function`, `src/postgres` and `src/page`. Files are only moved; nothing a caller sees changes.
+
+## 1.0.0 (2026-12-04)
+The first release: a minimal, Postgres-first server in Rust.
+
+- Four tiers of routes (public, private, my, admin) over your own tables, set in `schema.json`, `api.json` and `access.json`.
+- Users, tokens, messages, CSV export and import, a monitor and a database page.
+- Built for a database that is not beside the server: many requests share one connection, and a call is one trip wherever it can be.
+
+Start with `README.md`; `AGENTS.md` is the full reference.

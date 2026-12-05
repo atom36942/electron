@@ -28,29 +28,29 @@ Start with files only. Add code when a route needs what Postgres cannot do.
 - Postgres first: the data, its types, rules, filters and sums are Postgres's. A project has no other store and no other server.
 - Use what Electron gives before writing anything: login, users, the object routes (read, group, export, create, update, deactivate and activate, delete, import of any table), messages, the log. A route of the project's own is written only when no route of Electron's does the job, in SQL when one statement does it, in code only when it cannot.
 - Every route has exactly one entry in `api.json`, and is checked by it before its work runs (see Routes). This holds for a route in code too.
-- One way to do each thing. Every key of every file is written, even when empty (`null`, `false`, `[]`, `{}`); an unknown or missing key stops the start.
+- One way to do each thing. Every key of every file is written, even when empty (`null`, `false`, `[]`, `{}`); an unknown or missing key stops the start, and so does a key written twice in one object. The four JSON files are always there.
 - A project never changes what Electron holds: its tables' columns, its guards, a route's work, a route's id. What is needed and not there is asked of Electron and comes with a version. Do not work around it.
-- Anything wrong in any file stops the start with a message that names it. Run `electron schema-plan` before a start: it shows what the start would change in the database and changes nothing.
+- Anything wrong in any file stops the start with a message that names it. Run `electron schema-plan` before a start: it shows what the start would change in the database and changes nothing. `schema-plan`, `guide` and `core` are the only commands.
 - A change to any file is seen at the next start.
-- Names (tables, columns, pages) are lowercase letters, digits and `_`, starting with a letter.
+- Names (tables, columns, checks, the entries of `sql`, the files of `sql/`, inputs, `code`, settings, jobs) are lowercase letters, digits and `_`, starting with a letter; a table, column or check name is 63 characters at most.
 - Users are never deleted, only deactivated. `users` and `log_api` are never written through an object route: `users` has its own routes.
 - Never start a project against a real database to try something: use a throwaway local one.
 
 ## Settings (`.env`)
-One `key=value` per line, no quotes. The eight `config_*` keys are all mandatory; the `constant_*` keys below are optional; an `app_*` key is a setting of the project's own, taken only in a project with code that declares it (see Settings of the project's own). With no `.env` file the same keys are read from the process environment (how a host passes them). A key written twice, and a key that is none of these, stops the start.
+One `key=value` per line, no quotes. The eight `config_*` keys are all mandatory, and none is empty. A `constant_*` key is optional, and only one of the names of the second table. An `app_*` key is accepted only when the project's program declares it, and is then mandatory (see Settings of the project's own). Any other key stops the start, and so does a key written twice. With no `.env` file the same keys are read from the process environment (how a host passes them).
 
 | Key | Value |
 |---|---|
 | `config_postgres_url` | `postgres://user:password@host:5432/database`; `?sslmode=require` for a database in the cloud |
 | `config_token_secret_key` | 32 or more characters; signs the login tokens |
 | `config_root_user_password` | 8 or more characters; the password of the user `admin` (id 1, role 1) |
-| `config_is_read_only` | `false`; `true` only on a read replica |
-| `config_signup_role` | The roles anyone may sign up as (`2`, or `2,3`); `none`. Never 1 |
+| `config_is_read_only` | `false`; `true` only on a read replica: nothing is written, and the schema is only checked against the database. `false` on a database that is read-only stops the start |
+| `config_signup_role` | The roles anyone may sign up as (`2`, or `2,3`), each 2 or more and once; `none` |
 | `config_is_behind_proxy` | `true` behind a proxy (Azure, nginx), else `false` |
-| `config_cors_origin` | `none`, `*`, or a list of origins whose pages may call from a browser |
+| `config_cors_origin` | `none`, `*`, or the origins whose pages may call from a browser, comma separated, each once: `http://` or `https://` with its host and no path (`https://app.example.com`) |
 | `config_root_page` | What `/` shows: `none`, `api`, `pgweb`, `monitor`, or a page of the project |
 
-The port is 3000, or the environment variable `PORT`.
+The port is 3000, or the environment variable `PORT` (1 to 65535).
 
 A constant of Electron that a deployer may tune is an optional line. Not written, its default holds. Written, it is a whole number within its range, else the start stops and names it. Write one only when the project needs another value.
 
@@ -121,14 +121,15 @@ At every start the database is made to match the file: what is missing is added,
 ```
 
 - `table`: the project's own tables, each whole. A table of Electron's written here stops the start.
-- `extend`: what is added to a table of Electron's (`users`, `message`, `log_api`, `test`): columns, unique rules, indexes, checks, each a list of only what is added.
+- `extend`: what is added to a table of Electron's (`users`, `message`, `log_api`, `test`): columns, unique rules, indexes, checks, each a list of only what is added (a column Electron has, written again, stops the start).
 - `extension`: Postgres extensions the project's own indexes and rules need (`pg_trgm` for a fast "contains" search, `btree_gist` for an exclusion rule). Electron needs none. On a hosted database an admin may have to allow one first.
 - Datatypes: `text`, `smallint`, `integer`, `bigint`, `numeric`, `double precision`, `boolean`, `date`, `timestamptz`, `jsonb`, `uuid`, `text[]`, `integer[]`, `bigint[]`.
-- `default` is SQL text (`"now()"`, `"1"`) or `null`. `identity` is `"always"`, `"by_default"` or `null`. `old_name` renames a column: write the previous name once.
+- `default` is SQL text (`"now()"`, `"1"`) or `null`. `identity` is `"always"`, `"by_default"` or `null`; an identity column is `smallint`, `integer` or `bigint`, with `is_not_null: true` and `default: null`. `old_name` renames a column: write the previous name once.
 - Columns no caller ever sends, filled by the database or Electron when the table has them: `id`, `created_at`, `created_by_id`, `updated_at`, `updated_by_id`. Give a table the ones it needs, written as in the example (`updated_at` and `updated_by_id` are a nullable `timestamptz` and `bigint`).
 - `deactivated_at` (`timestamptz`) and `deactivated_by_id` (`bigint`): a table whose rows are switched off and on has the first, and the second when who did it is kept. Only the deactivate and activate routes write them. `deleted_at` and `deleted_by_id` are refused: a delete removes the row.
-- A table written through the update, deactivate or delete routes needs a one-column primary key.
-- Refused at the start: a column that exists with another datatype or null rule, and a new `is_not_null` column without a default on a table that has rows.
+- A column of `primary_key` has `is_not_null: true`. A table written through the update, deactivate, activate or delete routes, or an import that updates or deletes, needs a one-column primary key.
+- `is_update_disabled` and `is_delete_disabled`: `true` makes Postgres refuse every update, or every delete, of the table (a log). Such a table is not written under a route that updates, deactivates or activates, or deletes, and one that is never deleted from has no `parent`.
+- Refused at the start: a column that exists with another datatype, null rule or identity; a primary key other than the one the database has; a new `is_not_null` column without a default on a table that has rows; two unique rules or indexes written alike; a `default`, an `on` or a `where` Postgres does not take; a unique rule, a check or a parent that rows already there break; a foreign key of the database that has a parent's name (`<table>_<column>_parent`) and was not made by Electron.
 
 | Rule of a table | Written | What it does |
 |---|---|---|
@@ -172,7 +173,7 @@ What is not a table (`schema.json`), a route (`api.json`) or who reaches what (`
 }
 ```
 
-- `label` is Electron's key, always written (`{}` for none): the word for each code a column holds, by table and column. A code is stored as a number (`smallint`), never as its word, and no page writes the words itself. The column must be there and hold whole numbers (`smallint`, `integer`, `bigint`); it may be a column of Electron's (`users.role`), and a code Electron already names (`users.role` 1 is `Admin`) keeps its word.
+- `label` is Electron's key, always written (`{}` for none): the word for each code a column holds, by table and column. A code is stored as a number (`smallint`), never as its word, and no page writes the words itself. The column must be there and hold whole numbers (`smallint`, `integer`, `bigint`); it may be a column of Electron's (`users.role`), but a code Electron already names (`users.role` 1, `Admin`) is not written again: that stops the start.
 - Every other key is the project's own, any JSON: a list for a dropdown, a limit, a switch. To give a page something new, add a key here. Electron does not read it. The file is 1 MB at most.
 - `GET /info` answers, to anyone, `version`, `signup_role`, `permission` and `meta`: the file as written, its labels laid on Electron's. A page reads `message.meta.label.task.status` and `message.meta.country`. Nothing secret goes in the file.
 - An empty project writes `{"label": {}}`. Nothing here changes the database.
@@ -200,7 +201,7 @@ Under a route, each table has these keys:
 |---|---|---|
 | `blocked_column` | Every table (but `users` where the next key applies). Always written, `[]` for none | A block list: these columns are never answered on a read and refused when sent on a write (400 `'<column>' is not accepted`). Every other column is open, one added later too. A delete, a deactivate and an activate take no column: `[]` |
 | `allowed_column` | Only `users`, under the routes of the next table | An allow list: the only columns answered or taken. A column added to `users` is closed there until it is written |
-| `owner_column` | Every table under a `/my` read, group, export, update, deactivate or delete. Mandatory there, refused elsewhere | The `bigint` columns that hold whose row it is (`["created_by_id", "assigned_to_id"]`). A row is the caller's when the column used holds their id: the first, or the one the caller names with `owner=` |
+| `owner_column` | Every table under a `/my` read, group, export, update, deactivate or delete. Mandatory there with one column or more, refused elsewhere | The `bigint` columns that hold whose row it is (`["created_by_id", "assigned_to_id"]`). A row is the caller's when the column used holds their id: the first, or the one the caller names with `owner=` |
 | `buffer_rows` | Optional, a table under a create route | The table may be created with `mode=buffer`, and this many rows waiting are written at once (1 to 10000). See Buffered create |
 
 `users` is the one table written both ways:
@@ -209,14 +210,15 @@ Under a route, each table has these keys:
 |---|---|---|
 | `GET /public/user-read`, `GET /private/user-read` | `allowed_column` | What others see of a user. As shipped: nothing without a token (the route is off), and `id`, `username`, `name` to a logged-in user |
 | `GET /public/object-read/{table}`, `GET /private/object-read/{table}`, `GET /my/object-read/{table}` | `allowed_column` | What a `relation` shows of another user (a task's maker). Not written: no relation reaches `users` there |
-| `PUT /my/profile-update`, `PUT /admin/user-update` | `allowed_column` | The columns the route takes. As shipped `name`, `email`, `mobile`, and for an admin also `parent_id`. Never `username`, `password`, `role`, `permissions`, `deactivated_at`, `deactivated_by_id`, `deactivated_reason`: each has its own route |
+| `PUT /my/profile-update`, `PUT /admin/user-update` | `allowed_column` | The columns the route takes. As shipped `name`, `email`, `mobile`, and for an admin also `parent_id`. Never `username`, `password`, `role`, `permissions`, `deactivated_at`, `deactivated_by_id`, `deactivated_reason` (each has its own route), nor a column Electron fills (`id`, `created_at`, `created_by_id`, `updated_at`, `updated_by_id`, `password_changed_at`, `session_ended_at`, `last_active_at`) |
 | `GET /my/profile`, `GET /admin/user-read`, `GET /admin/object-read/{table}` | `blocked_column` | The caller's own row, and an admin's reads: every column but the blocked. `password` is always blocked |
 
 - A column added to `users` under `extend` is therefore shown to no other user and changed by nobody, the user themselves included, until the project writes it in a list. Before writing it under `PUT /my/profile-update`, ask whether a user may set it for themselves (a company, a plan, a level: no).
 - Deactivated users are not answered to others, unless `deactivated_at` is among the `allowed_column` of a user read: then every user is answered, and the page leaves the deactivated out with `["deactivated_at", "is null"]` where it wants only the active (a list to pick an assignee from) and keeps them where it shows a name on old work.
 - `users` is never written under an object write, group or export route (it has its own routes), and `log_api` never under an object write.
+- Only a route that reaches a table through this file takes an entry: the object routes, the user reads, `GET /my/profile` and the two updates of `users` (`electron core` shows each). Any other key stops the start, and so does a table or a column `schema.json` does not have, a column listed twice, and another table than `users` under `GET /my/profile` or an update of `users`. `users` is always written under `GET /private/user-read`, `GET /admin/user-read`, `GET /my/profile` and the two updates.
 - The `/public/object-...` routes are switched off as Electron ships them. Switch one on in `api.json` (`{"is_active": true}`) only when anyone without a login must reach a table, and write that table under it here.
-- Switching rows off and on needs the table to have `deactivated_at` (`timestamptz`) and a one-column primary key. There is no `/my/object-activate`: only an admin switches a row on again, as for a user.
+- There is no `/my/object-activate`: only an admin switches a row on again, as for a user.
 
 ### Who may call, and who may see a row
 | Tier | Who may call (`api.json`) | Which rows |
@@ -255,21 +257,21 @@ Every entry has the same thirteen keys. A route of the project's own writes them
 
 | Key | Value |
 |---|---|
-| `id` | The route's number. Electron's cannot be changed; the project's own are 1000 or more |
+| `id` | The route's number, used once. Electron's cannot be changed; the project's own are 1000 to 32767 |
 | `is_active` | `false`: the route answers 404 |
-| `is_token` | `true`: needs `Authorization: Bearer <access token>` |
-| `role` | `null`, or the roles that may call it (`[2, 3]`) |
+| `is_token` | `true`: needs `Authorization: Bearer <access token>`. `false`: `role` and `user_check_mode` are `null` and `is_permission` is `false` |
+| `role` | `null`, or the roles that may call it (`[2, 3]`), never `[]` |
 | `is_permission` | `true`: the route's id must be in the user's `permissions` |
 | `user_check_mode` | `null` without a token; `"token"` (no read; a change reaches the user at their next token); `"postgres"` (the user's row is read on every call; needed with `is_permission`) |
-| `rate_limit` | `null`, or `{"limit": 60, "window_sec": 60}` per caller |
+| `rate_limit` | `null`, or `{"limit": 60, "window_sec": 60}` per caller, each 1 or more |
 | `is_log` | `true`: each call is one row of `log_api` |
-| `cache` | `null`, or `{"ttl_sec": 60, "is_per_user": false}` on a GET; it ends only by its time. `is_per_user` is `true` on a `/my` route |
+| `cache` | `null`, or `{"ttl_sec": 60, "is_per_user": false}` on a GET, `ttl_sec` 1 to 86400; it ends only by its time. `is_per_user` is `true` on a `/my` route, and only where `is_token` is `true` |
 | `sql` | The route's statement: a file of `sql/` without `.sql`. `null` on a route in code |
 | `code` | The route's function: the name it is registered under, a project's by its program. `null` on a route in SQL |
 | `input` | The values a caller may send, and where each is sent (see Inputs); `{}` for none |
 | `is_one_row` | On a route in SQL: `true` answers the first row (404 when none), `false` the list. `null` on a route in code |
 
-- The last four say what the route does and takes. Electron's own routes write them too (`electron core` shows each route's `code` and `input`), and a project may not write them on a route of Electron's: its work is Electron's.
+- The last four say what the route does and takes: a project may not write them on a route of Electron's.
 - A route of the project's own has exactly one of `sql` and `code`.
 - The key is the method (GET, POST, PUT, DELETE), a space and the path. A path part is lowercase letters, digits, `-` and `_`, or the name of a value in braces (`/task/{id}/close`).
 - The path is not under `/page/` or `/static/`, and is not one a route of Electron's could answer (`/my/object-read/task` is Electron's `/my/object-read/{table}`; `/my/{thing}` could be `/my/profile`). One path is written one way: `/task/{id}` and `/task/{task}` are the same path.
@@ -319,10 +321,10 @@ WHERE id = :id AND created_by_id = :caller
 RETURNING id, status, title
 ```
 
-- In the statement `:name` is a value of `input` (null when not sent), `:caller` the caller's id, `:role` their role. A route that uses either needs `is_token: true`, and `is_per_user: true` if it is cached; the start stops otherwise.
+- In the statement `:name` is a value of `input` (null when not sent), `:caller` the caller's id, `:role` their role. A value is never written `$1`, and a `:name` that is not in `input` stops the start. A route that uses `:caller` or `:role` needs `is_token: true`, and `is_per_user: true` if it is cached; the start stops otherwise.
 - `access.json` does not apply to it: the statement itself decides what a caller may see (`WHERE created_by_id = :caller`) and bounds its rows (`LIMIT`).
-- It is prepared at the start, so a statement Postgres does not take stops the start. What Postgres refuses when it runs is answered as Electron's own routes answer it (see What is refused): a rule of a table by its name, a value that is not its datatype and a `RAISE` in Postgres's words.
-- A `.sql` file no route names stops the start.
+- It is one statement that answers rows (a `SELECT`, or a write with `RETURNING`), 64 KB at most. It is prepared at the start, so a statement Postgres does not take stops the start; so does an answered column of a datatype Electron does not write as JSON (a range, an interval): say what it is (`::text`, `::jsonb`). What Postgres refuses when it runs is answered as Electron's own routes answer it (see What is refused): a rule of a table by its name, a value that is not its datatype and a `RAISE` in Postgres's words.
+- A `.sql` file no route names stops the start, and so does a file a route names that is not there.
 - It answers JSON: its rows. An answer that is a file is a route in code.
 
 ### A route in code
@@ -358,7 +360,7 @@ pub async fn import(call: Call) -> Result<Answer, Failure> {
 ```
 
 - The function runs only after Electron has checked the request against the entry, and read and checked the inputs. It does not check the token or the role itself.
-- `code` is the name the program registered the function under (`.route("report_import", route::report::import)`). Every `code` in `api.json` must be registered, and every function registered must be named by exactly one entry: the start stops otherwise. Started by the program `electron`, which has no code, an entry with `code` stops the start.
+- `code` is the name the program registered the function under (`.route("report_import", route::report::import)`). Every `code` in `api.json` must be registered, and every function registered (each name once) must be named by exactly one entry: the start stops otherwise. Started by the program `electron`, which has no code, an entry with `code` stops the start.
 - Which rows the caller may see or change is decided in the function, in each statement (`WHERE created_by_id = $1` with `call.user()`).
 - A value arrives as its `input` says: `call.text`, `call.int`, `call.number`, `call.flag`, or `call.value` for a list or JSON. A value of the wrong kind is refused before the function runs (400 `'month' must be text`). Asking for a name that is not in `input`, or as another kind than its datatype, is a mistake in the program: that call answers 500 and the mistake is printed with its file and line.
 - It answers `Answer::json(...)`, sent as `{"status": 1, "message": ...}`, or `Answer::file(bytes, content_type, Some("report.csv"))`, a download. It fails with `Failure::new(StatusCode::..., "why")`, sent as `{"status": 0, "message": "why"}`.
@@ -375,7 +377,7 @@ The same for every route: a route in SQL, a route in code, and Electron's own. `
 
 | `in` | Where the value is sent | Rule |
 |---|---|---|
-| `"path"` | In the route's path | Exactly the names written in braces in the path (`/task/{id}/close`), each with `is_required: true` |
+| `"path"` | In the route's path | Exactly the names written in braces in the path (`/task/{id}/close`), each once and with `is_required: true` |
 | `"query"` | In the query string | On any route |
 | `"body"` | In a JSON body; a `file` is the body itself, as sent | Only on a POST or PUT route |
 
@@ -433,7 +435,7 @@ fn main() {
 - The folder `example/` of Electron's repo is a whole small project with code: one route in SQL, four in code (one with an open body), one job, one setting.
 
 ### Settings of the project's own
-- A key of `.env` that starts with `app_` (`app_storage_key=...`). The program declares each (`.setting("app_storage_key")`). A declared one that is missing or empty stops the start; so does an `app_` key that was not declared.
+- A key of `.env` that starts with `app_` (`app_storage_key=...`), declared once by the program (`.setting("app_storage_key")`). A declared one that is missing or empty stops the start; so does an `app_` key that was not declared.
 - Read with `call.setting("app_storage_key")` in a route and `job.setting(...)` in a job. Asking for one that was not declared is a mistake in the program, printed.
 - Electron never prints, logs or sends a value: the start prints only the names, and `/info` does not have them. What a page may read goes in `meta.json` and is public.
 - The program `electron` declares none, so any `app_` key stops it.
@@ -452,7 +454,7 @@ pub async fn run(job: Job) -> Result<(), String> {
 }
 ```
 
-- `.job("cleanup", 3600, job::cleanup::run)`: a name, the seconds between the start of one run and the next (1 or more), the function.
+- `.job("cleanup", 3600, job::cleanup::run)`: a name (each once), the seconds between the start of one run and the next (1 or more), the function.
 - A job never runs twice at once. In one server the next run waits for the one in progress. Of several servers on one database one runs it at a time: each run first asks Postgres for the job's lock, and a server that does not get it skips that run. So every server tries at its own times, and a job may run more often than its seconds say when servers start at different times: write it so that running it again is harmless.
 - A run that fails (`Err`) or crashes is printed (`electron: job cleanup: ...`), and the next run still happens.
 - Jobs do not run when `config_is_read_only` is `true`.
@@ -530,15 +532,14 @@ CMD ["myproject"]
 ## Static files and pages (`static/`)
 - To add a static file, put it in `static/`: it is sent at `/static/<its path>` to anyone, with no login, so nothing private goes there. `static/logo.png` is `/static/logo.png`; `static/data/city.csv` is `/static/data/city.csv`.
 - Kinds served: `html`, `css`, `js`, `mjs`, `json`, `map`, `txt`, `csv`, `svg`, `png`, `jpg`, `jpeg`, `gif`, `webp`, `ico`, `woff2`, `woff`, `ttf`. Another kind stops the start.
-- A page is a static file with a short address: `/page/<name>` is `static/<name>.html`, or the `index.html` of a folder `static/<name>/` (the folder's name is the page's). Use the folder form when a page has its own scripts and styles.
+- A page is a static file with a short address: `/page/<name>` is `static/<name>.html`, or the `index.html` of a folder `static/<name>/` (the folder's name is the page's). Use the folder form when a page has its own scripts and styles. A page's name is lowercase letters, digits, `-` and `_`.
 - A page links its own files by their `/static/` address, never by a relative link: `<script src="/static/task/app.js"></script>`.
 - A page loads code, styles, fonts and images only from the server itself (Electron sends every page a `content-security-policy`): put a library's file in `static/`, a link to a CDN is blocked by the browser. Its calls (`fetch`) may go to any address.
-- `config_root_page=<name>` shows it at `/`.
 - A page calls the routes on its own address. It keeps the access and refresh tokens, sends the access token as `Authorization: Bearer ...`, and on a 401 renews with `POST /token-refresh`. To log out it calls `POST /my/logout`, then forgets its tokens, whatever the answer.
-- A page reads from `GET /info` the version, the signup roles, the permissions (`permission`: the id of every route that asks for one, with the route) and `meta`: the words for codes (`meta.label`) and the project's own keys.
+- A page reads `GET /info` first: the version, the signup roles, the permissions and `meta` (see Everything else).
 - What an admin does to a user is one route a job, each with its own permission: `/admin/user-update` (profile), `/admin/user-username-update`, `/admin/user-password-update`, `/admin/user-permission-update` (the whole list of route ids), `/admin/user-role-update`, `/admin/user-deactivate` (with a `reason`), `/admin/user-activate`, `/admin/user-logout` (ends the user's sessions). A role is which set of users someone belongs to and rarely moves; permissions are what they may do inside it. A user's own are apart the same way: `/my/profile-update`, `/my/username-update`, `/my/password-update`. A project that hands out the logins itself switches `/my/username-update` off in `api.json`.
 - A page serves one role and sends it itself at signup and login; the user never types a role.
-- Files are read once at the start and kept in memory: at most 5 MB a file, 64 MB and 2000 files together, folders 8 deep. A name Electron has (`api`, `pgweb`, `monitor`) stops the start.
+- Files are read once at the start and kept in memory: at most 5 MB a file, 64 MB and 2000 files together, folders 8 deep. A page named as one of Electron's (`api`, `pgweb`, `monitor`), a page written both as a file and as a folder, and a link in place of a file each stop the start.
 
 ## Calling the routes
 `/page/api` lists every route, the project's too, with what each takes and a runner to try it. Read it before writing a call.
@@ -694,25 +695,12 @@ What the generic routes do not decide for a project. Go through it before the fi
 - With code: change the `tag` of `electron` in `Cargo.toml`, run `cargo update -p electron`, and build. A new minor or patch version compiles as it is; a major one may change what the program uses, and says so.
 - In both, the project's files change only when a major version says so. Run `schema-plan` first, then read the guide again: it is the new version's.
 
-From 3.x to 4.0.0:
+From 3.x to 4.0.0, what a project must act on:
 
-| File | Change |
+| What | Change |
 |---|---|
 | `api.json` | Every value of the `input` of a route of the project's own gets the key `in`: `"path"` for a name in braces in the route's path, `"body"` for a `file` and for what a POST or PUT route took in its JSON body, `"query"` for every other. The start stops and names each value still written without it |
-| Calls | A route of the project's own refuses a text in a JSON body that is empty or only spaces (`'<name>' cannot be empty or only spaces`) and a body that holds `\u0000`, as Electron's routes do |
-| Calls | One wording on every route. A project's route says `'<name>' is not accepted` (it said `unknown key '<name>': only ... are accepted`), `'<name>' is sent twice` (`key '<name>' is sent twice`), and every problem at once. A route in code says `'<name>' must be text` for a value of another kind (it said `'<name>' must be text (text)`); the datatype is named only for a value of the kind that does not fit it |
-| Calls | Electron's routes check each value as its datatype: a `role` past 32767 answers `'role' must be a whole number (smallint)`, a `permissions` list that holds something else than whole numbers `'permissions' must be a list (integer[])`, a `limit` that is no number `'limit' must be a whole number` |
-| Calls | Electron's routes take only what their `input` names: `GET /health`, `GET /info` and `GET /openapi.json` refuse a query string (a page, a static file and `/` leave theirs to the page), an export refuses `after` and `relation` as any key it does not take, and a route that takes no body value (`POST /my/logout`, `POST /token-refresh`) refuses a JSON body that holds a key. A body not sent is `{}`: `POST /login` without one answers `'username' is required; ...` |
-| Calls | `POST /pgweb` reads its body as every route does: `'action' is required`, and a body that is not a JSON object answers `the body must be a JSON object` |
-| Calls | PgWeb is a developer tool for the machine that runs the server. Anywhere else (a server behind a proxy, a request through one, from another address or under another host name) it answers 403 with one message, `PgWeb is a developer tool: it works only on your own machine. Open it at http://localhost:<port>/page/pgweb on the machine that runs the server.`, with the server's port, and its page shows that line alone |
-| Code | `Call::rest()` is new. Nothing a program used is changed |
+| Calls to a route of the project's own | It refuses a text in a JSON body that is empty or only spaces (`'<name>' cannot be empty or only spaces`), and a body that holds `\u0000` |
+| Its refusals, worded as Electron's | `'<name>' is not accepted` (was `unknown key '<name>': only ... are accepted`), `'<name>' is sent twice` (was `key '<name>' is sent twice`), every problem at once; on a route in code `'<name>' must be text` (was `'<name>' must be text (text)`) |
 
-From 2.x to 3.0.0:
-
-| File | Change |
-|---|---|
-| `api.json` | Every route of the project's own gets the key `code` (`null`), and each value of its `input` is written `{"datatype": "...", "is_required": false}` in place of the datatype alone |
-| `schema.json` | Every index gets the key `where` (`null`): `{"method": "btree", "on": "status, id", "where": null}`. A unique rule is an object: `["code", "type"]` becomes `{"column": ["code", "type"], "where": null}`. The start stops and names each table still written the old way |
-| `schema.json` | `sql` now runs after the unique rules and indexes, in a transaction of its own |
-| `access.json` | `users` names `allowed_column` under `PUT /my/profile-update`, `PUT /admin/user-update` and `GET /my/object-read/{table}`, where it named `blocked_column`. A project that did not write these entries changes nothing, and a column it added to `users` is no longer taken by the two updates until it is written there |
-| Calls | A list sent in a query string is a JSON list (`tags=["a","b"]`). A route in SQL answers a rule of a table as Electron's routes do (`already exists: <rule>`, 409), not in Postgres's words. A delete past 100 ids says `'id' holds 1 to 100 values` |
+Nothing a program used is changed. What a caller of Electron's own routes sees differently, and every earlier version, is in `CHANGELOG.md` of Electron's repo (https://github.com/atom36942/electron/blob/main/CHANGELOG.md).
