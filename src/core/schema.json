@@ -1,6 +1,6 @@
 {
   "control": {
-    "extension": ["pg_trgm"],
+    "extension": [],
     "is_updated_at_set": true,
     "is_truncate_disabled": true,
     "is_root_user_set": true
@@ -134,7 +134,6 @@
         {"method": "btree", "on": "status, type"},
         {"method": "btree", "on": "slug"},
         {"method": "btree", "on": "email"},
-        {"method": "gin", "on": "title gin_trgm_ops"},
         {"method": "gin", "on": "tags"},
         {"method": "gin", "on": "tags_int"},
         {"method": "gin", "on": "tags_bigint"},
