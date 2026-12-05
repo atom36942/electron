@@ -155,6 +155,11 @@ impl Values {
         self.0.get(name).and_then(Value::as_i64).unwrap_or_default()
     }
 
+    // A required list: there, because `read` checked it.
+    pub fn list(&self, name: &str) -> &[Value] {
+        self.0.get(name).and_then(Value::as_array).map_or(&[], Vec::as_slice)
+    }
+
     // What the body gave, key by key as it was sent (a key left out is not there; one sent as
     // null is), without the key that only says which row.
     pub fn object(mut self, without: &str) -> Map<String, Value> {

@@ -201,13 +201,6 @@ a.account-item{box-sizing:border-box;text-decoration:none}
 .modal-body.app-body{padding:var(--card-pad);max-height:none;flex:1;display:flex;flex-direction:column;min-height:0;overflow:hidden}
 .search-row{display:flex;gap:12px;align-items:stretch;flex-wrap:wrap;margin-bottom:var(--card-pad);flex-shrink:0}
 .search-count{align-self:center;font-size:13px;font-weight:600;color:var(--muted);white-space:nowrap}
-/* the group tabs under the search: All, then one per route group, sharing the card's width equally; a group without routes yet is dimmed */
-.catalog-tabs{display:flex;gap:4px;margin:calc(var(--card-pad) * -.5) 0 var(--card-pad);border-bottom:1px solid var(--line);flex-shrink:0}
-.catalog-tabs button{flex:1 1 0;min-width:0;height:34px;padding:0 4px;overflow:hidden;text-overflow:ellipsis;margin-bottom:-1px;border:0;border-bottom:2px solid transparent;border-radius:0;background:none;color:var(--muted);font-weight:600;white-space:nowrap}
-.catalog-tabs button[aria-selected="true"]{color:var(--text);border-bottom-color:var(--primary)}
-.catalog-tabs button:hover:not(:disabled){background:none;color:var(--text)}
-.catalog-tabs button.empty{opacity:.45}
-.catalog-tabs .tab-count{margin-left:6px;font-size:11px;font-weight:500;opacity:.75}
 .header-search{position:relative;display:flex;align-items:center;background:var(--field);border:1px solid var(--line);border-radius:6px;box-sizing:border-box;height:42px;padding:2px 10px;gap:6px;transition:border-color .2s;flex:1 1 320px;min-width:280px}
 .header-search:focus-within{border-color:var(--accent)}
 #catalogSearch{padding:4px 24px 4px 6px;font-size:15px;font-weight:600;color:var(--danger);background:transparent;border:none;flex:1;min-width:60px;height:100%;outline:none;border-radius:0;box-shadow:none}
@@ -506,7 +499,6 @@ select.row-val{padding-right:64px}
         </div>
         <span id="catalogCount" class="search-count" aria-live="polite"></span>
       </div>
-      <div class="catalog-tabs" id="catalogTabs" role="tablist" aria-label="API groups"></div>
       <div class="modal-card app-panel">
         <div class="modal-card-body"><div class="catalog-wrap"><table id="catalogTable"></table></div></div>
       </div>
@@ -643,10 +635,10 @@ const PAGE = { key: "api", title: "API", hasLogin: false, idb: true, permissionN
 /* ==== page: account ==== */
 // The account part of the page: the page sets PAGE just above this block and calls Page.start() last.
 // localStorage[PAGE.key] = {v, token, user, synced_at, tab, settings}; IndexedDB database PAGE.key, store "cache", records {name, user_id, saved_at, data}.
-// Logged in means a valid token object; the user comes from GET /my/profile and is checked on every sync; Sync runs every 3 hours and from the account menu; logout clears everything in every tab.
+// Logged in means a valid token object; the user comes from GET /my/profile and is checked on every sync; Sync runs every 3 hours and from the account menu; logout ends the user's sessions on the server (POST /my/logout) and clears everything in every tab.
 // Without a login the page still works (the routes that need no token); PAGE.login opens its login (the runner of the login route).
 const Page = (() => {
-  const STORAGE_KEY = PAGE.key, STORAGE_VERSION = 1, IDB_STORE = "cache", IDB_VERSION = 2, SYNC_EVERY_MS = 3 * 3600 * 1000;
+  const STORAGE_KEY = PAGE.key, STORAGE_VERSION = 1, IDB_STORE = "cache", IDB_VERSION = 2, SYNC_EVERY_MS = 3 * 3600 * 1000, LOGOUT_WAIT_MS = 5000;
   const EXPIRED = "Your session has expired. Please log in again.";
   const el = id => document.getElementById(id);
   const esc = v => String(v ?? "").replace(/[&<>"']/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c]);
@@ -980,7 +972,16 @@ const Page = (() => {
     try { const token = await api("/my/password-update", { method: "PUT", body: JSON.stringify({ password: value }) }); if (loginValid(token)) save({ token }); profileOpen("login"); toast("Password updated") }
     catch (failure) { dialogError(failure.message); if (el("pwSave")) el("pwSave").disabled = false }
   };
-  const logoutOpen = () => dialog({ title: "Logout?", body: '<p class="confirm-text">Are you sure you want to logout?</p>', actions: '<button type="button" id="logoutCancel">Cancel</button><button type="button" class="primary" id="logoutConfirm">Logout</button>', on: { logoutCancel: dialogClose, logoutConfirm: () => logOut("") } });
+  const logoutOpen = () => dialog({ title: "Logout?", body: '<p class="confirm-text">Are you sure you want to logout?</p>', actions: '<button type="button" id="logoutCancel">Cancel</button><button type="button" class="primary" id="logoutConfirm">Logout</button>', on: { logoutCancel: dialogClose, logoutConfirm: logoutRun } });
+  // the user's own logout: the server is told first (POST /my/logout ends every token made before, so a copied token stops too), then the page forgets its own.
+  // An answer that does not come within LOGOUT_WAIT_MS, or a refusal, never keeps the user logged in here
+  const logoutRun = async () => {
+    const token = read().token;
+    dialogLock(true);
+    if (loginValid(token)) await fetch("/my/logout", { method: "POST", headers: { Authorization: `Bearer ${token.access_token}` }, signal: AbortSignal.timeout(LOGOUT_WAIT_MS) }).catch(() => {});
+    dialogLock(false);
+    logOut("");
+  };
 
   /* -- Settings: one row per setting, each a choice of a few options, applied at once and saved in this page's localStorage key ("settings", removed at logout) -- */
   // Theme: Dark (the default), Light, or System (the computer's mode); Density: Comfortable (the default) or Compact. The theme block applies them.
@@ -1603,25 +1604,11 @@ const getNamespacePrefix = path => {
   return parts.length ? `/${parts[0]}/` : "/";
 };
 const isNamespaceSearch = value => value === "/" || /^\/[^\/]+\/$/.test(value || "");
-// the group tabs: All, Electron's five groups in order, then any other group the list has. The search looks only inside the selected tab; the tab is remembered (localStorage "api".tab)
-const TAB_ALL = "all";
-let catalogTab = TAB_ALL;
-const catalogTabs = () => [TAB_ALL, ...ROUTE_GROUPS, ...[...new Set(COMMANDS.map(c => routeGroup(c.p)))].filter(g => !ROUTE_GROUPS.includes(g))];
-const renderCatalogTabs = () => {
-  const count = g => g === TAB_ALL ? COMMANDS.length : COMMANDS.filter(c => routeGroup(c.p) === g).length;
-  UI("catalogTabs").innerHTML = catalogTabs().map(g => { const n = count(g); return `<button type="button" role="tab" data-tab="${esc(g)}" aria-selected="${g === catalogTab}"${n ? "" : ' class="empty"'}>${esc(g[0].toUpperCase() + g.slice(1))}<span class="tab-count">${n}</span></button>` }).join("");
-};
-const setCatalogTab = tab => {
-  catalogTab = catalogTabs().includes(tab) ? tab : TAB_ALL;
-  Page.save({ tab: catalogTab });
-  renderCatalogTabs();
-  renderCatalog();
-};
+// one list of every route, Electron's and the project's, in the order /openapi.json gives them; the search looks through all of it
 const catalogMatches = () => {
   const query = UI("catalogSearch").value.trim().toLowerCase();
   const special = { "is:query": c => c.q.length > 0, "is:header": c => c.h.length > 0, "is:form": c => c.f.length > 0, "is:body": c => c.j.length > 0 }[query];
   return COMMANDS.reduce((acc, c, i) => {
-    if (catalogTab !== TAB_ALL && routeGroup(c.p) !== catalogTab) return acc;
     let match;
     if (special) match = special(c);
     else if (!query) match = true;
@@ -1654,25 +1641,13 @@ const catalogLayout = () => {
   root.setProperty("--catalog-table-width", "100%");
   root.setProperty("--catalog-shell-width", `${fits ? catalogWidth + scrollbar : room}px`);
 };
-// the table lists routes in Electron's group order, then any other group in the order it comes; a one-segment path (/, /health, /login, /token-refresh, /page/{name}) is index
-const ROUTE_GROUPS = ["index", "my", "public", "private", "admin"];
-const routeGroup = path => {
-  const parts = String(path || "").split("/").filter(Boolean);
-  return parts.length > 1 && !parts[0].includes("{") && parts[0] !== "page" ? parts[0] : "index";
-};
-const orderedIndexes = indexes => {
-  const groups = new Map();
-  indexes.forEach(i => { const g = routeGroup(COMMANDS[i].p); groups.has(g) ? groups.get(g).push(i) : groups.set(g, [i]) });
-  const rank = g => (ROUTE_GROUPS.indexOf(g) + 1 || ROUTE_GROUPS.length + 1);
-  return [...groups].sort((a, b) => rank(a[0]) - rank(b[0])).flatMap(([, items]) => items);
-};
 const renderCatalog = () => {
   const indexes = catalogMatches();
-  UI("catalogCount").textContent = UI("catalogSearch").value.trim() || catalogTab !== TAB_ALL ? `${indexes.length} of ${COMMANDS.length} APIs` : `${COMMANDS.length} APIs`;
-  const rows = orderedIndexes(indexes).map(i => {
+  UI("catalogCount").textContent = UI("catalogSearch").value.trim() ? `${indexes.length} of ${COMMANDS.length} APIs` : `${COMMANDS.length} APIs`;
+  const rows = indexes.map(i => {
     const c = COMMANDS[i];
     return `<tr data-i="${i}"><td class="col-id">${c.id ?? "—"}</td><td class="col-method"><span class="method-badge ${c.m.toLowerCase()}">${c.m}</span></td><td class="col-path" title="${esc(c.p)}">${esc(c.p)}</td><td class="col-access"><span class="access access-${c.kind}">${esc(c.access)}</span></td><td class="col-rate"${c.rateTip ? ` ${tipAttrs(c.rateTip)}` : ""}>${esc(c.rate)}</td><td class="col-cache"${c.cacheTip ? ` ${tipAttrs(c.cacheTip)}` : ""}>${esc(c.cache)}</td><td class="col-run"><button type="button" class="run-btn" data-tip="Run" aria-label="Run ${c.m} ${esc(c.p)}">${ICON.play(16)}</button></td></tr>`;
-  }).join("") || `<tr><td colspan="7" class="table-message">${UI("catalogSearch").value.trim() ? "No matching APIs" : "No APIs in this group yet"}</td></tr>`;
+  }).join("") || `<tr><td colspan="7" class="table-message">${UI("catalogSearch").value.trim() ? "No matching APIs" : "No APIs"}</td></tr>`;
   UI("catalogTable").innerHTML = `<thead><tr><th class="col-id" ${tipAttrs("Route id in api.json (also the permission id)")}>ID</th><th class="col-method">Method</th><th class="col-path">Path</th><th class="col-access" ${tipAttrs("What api.json checks before the route runs")}>Access</th><th class="col-rate" ${tipAttrs("Requests allowed per time window, per caller")}>Rate limit</th><th class="col-cache" ${tipAttrs("How long a response is reused")}>Cache</th><th class="col-run">Run</th></tr></thead><tbody>${rows}</tbody>`;
   catalogLayout();
 };
@@ -2098,7 +2073,6 @@ const setupEventListeners = () => {
   });
   addEventListener("resize", debounce(catalogLayout, 120));
   UI("catalogSearch").addEventListener("input", e => setSearch(e.target.value));
-  UI("catalogTabs").addEventListener("click", e => { const tab = e.target.closest("[data-tab]"); if (tab) setCatalogTab(tab.dataset.tab) });
   UI("catalogTable").addEventListener("click", e => { const tr = e.target.closest("tr[data-i]"); if (tr) openCommand(Number(tr.dataset.i)) });
   UI("pasteCurlToggleBtn").addEventListener("click", openPasteCurlModal);
   const pagesToggle = open => { const isOpen = open ?? UI("pagesMenu").hidden; UI("pagesMenu").hidden = !isOpen; UI("pagesBtn").setAttribute("aria-expanded", String(isOpen)) };
@@ -2273,13 +2247,9 @@ const specApply = spec => {
   }));
   UI("pagesWrap").hidden = !pages.length;
   PAGE.hasLogin = loginIndex() !== -1;
-  if (!specShown) catalogTab = Page.read().tab;
-  if (!catalogTabs().includes(catalogTab)) catalogTab = TAB_ALL;    // a remembered group the list no longer has
-  renderCatalogTabs();
   if (!Page.loggedIn()) UI("loginOpenBtn").hidden = !PAGE.hasLogin;
-  // the card's width is measured on the full list, so that is drawn once before the selected tab
+  // the card's width is measured again on the new list
   catalogWidth = 0;
-  if (catalogTab !== TAB_ALL) { const tab = catalogTab; catalogTab = TAB_ALL; renderCatalog(); catalogTab = tab }
   if (curr && !curr._adhoc) {    // the open command stays open, with its edits, at its new row
     const i = COMMANDS.findIndex(c => routeKey(c) === routeKey(curr));
     if (i !== -1) COMMANDS[i] = curr;
@@ -2290,7 +2260,7 @@ const specApply = spec => {
   const runApi = new URLSearchParams(location.search).get("api");
   const [method, path] = runApi?.includes("|") ? runApi.split("|") : [null, runApi];
   const idx = runApi ? COMMANDS.findIndex(c => c.p === path && (!method || c.m === method.toUpperCase())) : -1;
-  if (idx !== -1) { catalogTab = TAB_ALL; renderCatalogTabs(); setSearch(path); openCommand(idx) }
+  if (idx !== -1) { setSearch(path); openCommand(idx) }
   else { renderCatalog(); load(null) }
 };
 // the sync's download (PAGE.refresh): /openapi.json into the IndexedDB record "openapi", then shown

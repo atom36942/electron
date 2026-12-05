@@ -16,7 +16,7 @@ use axum::http::{HeaderMap, Method, StatusCode};
 use axum::routing::{on, MethodFilter};
 use axum::Router;
 
-use crate::constant::{tuned, OBJECT_MODE_BUFFER, OBJECT_MODE_KEY, OBJECT_MODE_NOW, REQUEST_BODY_BYTES_MAX};
+use crate::constant::{tuned, OBJECT_ID_KEY, OBJECT_MODE_BUFFER, OBJECT_MODE_KEY, OBJECT_MODE_NOW, REQUEST_BODY_BYTES_MAX};
 use crate::router::input::{Body, Field, Input, Kind, Unsent, NONE};
 use crate::router::middleware::{bearer, User};
 use crate::router::openapi::Route;
@@ -57,12 +57,14 @@ fn routes() -> Routes {
         .add(Method::PUT, "/my/username-update", my_username_update, MY_USERNAME_UPDATE)
         .add(Method::PUT, "/my/password-update", my_password_update, MY_PASSWORD_UPDATE)
         .add(Method::PUT, "/my/account-deactivate", my_account_deactivate, MY_ACCOUNT_DEACTIVATE)
+        .add(Method::POST, "/my/logout", my_logout, NONE)
         .add(Method::GET, "/my/api-usage", my_api_usage, API_USAGE)
         .add(Method::GET, "/my/object-read/{table}", my_object_read, MY_OBJECT_READ)
         .add(Method::GET, "/my/object-group/{table}", my_object_group, MY_OBJECT_GROUP)
         .add(Method::GET, "/my/object-export/{table}", my_object_export, MY_OBJECT_EXPORT)
         .add(Method::POST, "/my/object-create/{table}", my_object_create, OBJECT_CREATE)
         .add(Method::PUT, "/my/object-update/{table}", my_object_update, MY_OBJECT_UPDATE)
+        .add(Method::PUT, "/my/object-deactivate/{table}", my_object_deactivate, MY_OBJECT_SWITCH)
         .add(Method::DELETE, "/my/object-delete/{table}", my_object_delete, MY_OBJECT_DELETE)
         // messages between the caller and another user, named `user_id`
         .add(Method::POST, "/my/message-send", my_message_send, MESSAGE_SEND)
@@ -84,6 +86,7 @@ fn routes() -> Routes {
         .add(Method::PUT, "/admin/user-role-update", admin_user_role_update, ADMIN_USER_ROLE_UPDATE)
         .add(Method::PUT, "/admin/user-deactivate", admin_user_deactivate, ADMIN_USER_DEACTIVATE)
         .add(Method::PUT, "/admin/user-activate", admin_user_activate, ADMIN_USER_ACTIVATE)
+        .add(Method::PUT, "/admin/user-logout", admin_user_logout, ADMIN_USER_LOGOUT)
         .add(Method::GET, "/admin/object-read/{table}", admin_object_read, OBJECT_READ)
         // a CSV file's rows, created, changed or removed in one call: the body may be large
         .add_import(Method::POST, "/admin/object-import-create/{table}", admin_object_import_create)
@@ -93,6 +96,8 @@ fn routes() -> Routes {
         .add(Method::GET, "/admin/object-export/{table}", admin_object_export, OBJECT_EXPORT)
         .add(Method::POST, "/admin/object-create/{table}", admin_object_create, OBJECT_CREATE)
         .add(Method::PUT, "/admin/object-update/{table}", admin_object_update, OBJECT_UPDATE)
+        .add(Method::PUT, "/admin/object-deactivate/{table}", admin_object_deactivate, OBJECT_SWITCH)
+        .add(Method::PUT, "/admin/object-activate/{table}", admin_object_activate, OBJECT_SWITCH)
         .add(Method::DELETE, "/admin/object-delete/{table}", admin_object_delete, OBJECT_DELETE)
 }
 
@@ -196,9 +201,13 @@ const OBJECT_CREATE: Input = Input { file: None, path: &[text("table", true)], q
 const OBJECT_UPDATE: Input = Input { file: None, path: &[text("table", true)], query: &[], body: Some(Body { field: &[], is_open: true }), is_bearer: false };
 // Rows removed: their keys in the query string, comma separated (a DELETE has no body a proxy
 // must keep). On /my, `owner` as for a read.
-const OBJECT_DELETE: Input = Input { file: None, path: &[text("table", true)], query: &[text(ID, true)], body: None, is_bearer: false };
-const MY_OBJECT_DELETE: Input = Input { file: None, path: &[text("table", true)], query: &[text(ID, true), OWNER_FIELD], body: None, is_bearer: false };
-const ID: &str = "id";
+const OBJECT_DELETE: Input = Input { file: None, path: &[text("table", true)], query: &[text(OBJECT_ID_KEY, true)], body: None, is_bearer: false };
+const MY_OBJECT_DELETE: Input = Input { file: None, path: &[text("table", true)], query: &[text(OBJECT_ID_KEY, true), OWNER_FIELD], body: None, is_bearer: false };
+// Rows switched off or on: their keys in the body, a list (`{"id": [5, 6, 7]}`), and nothing
+// else. On /my, `owner` as for a read.
+const OBJECT_IDS: Field = Field { name: OBJECT_ID_KEY, kind: Kind::List, is_required: true, default: None, options: &[] };
+const OBJECT_SWITCH: Input = Input { file: None, path: &[text("table", true)], query: &[], body: Some(Body { field: &[OBJECT_IDS], is_open: false }), is_bearer: false };
+const MY_OBJECT_SWITCH: Input = Input { file: None, path: &[text("table", true)], query: &[OWNER_FIELD], body: Some(Body { field: &[OBJECT_IDS], is_open: false }), is_bearer: false };
 const MY_OBJECT_UPDATE: Input = Input { file: None, path: &[text("table", true)], query: &[OWNER_FIELD], body: Some(Body { field: &[], is_open: true }), is_bearer: false };
 const ADMIN_USER_CREATE: Input = body(&[USERNAME, text("password", true), ROLE]);
 // what a user may do, written whole, and which set of users they belong to: a route each
@@ -207,6 +216,7 @@ const ADMIN_USER_ROLE_UPDATE: Input = body(&[USER_ID, ROLE]);
 const MY_ACCOUNT_DEACTIVATE: Input = body(&[text("reason", true)]);
 const ADMIN_USER_DEACTIVATE: Input = body(&[USER_ID, text("reason", true)]);
 const ADMIN_USER_ACTIVATE: Input = body(&[USER_ID]);
+const ADMIN_USER_LOGOUT: Input = body(&[USER_ID]);
 const MY_PASSWORD_UPDATE: Input = body(&[text("password", true)]);
 const MY_USERNAME_UPDATE: Input = body(&[USERNAME]);
 const ADMIN_USER_USERNAME_UPDATE: Input = body(&[USER_ID, USERNAME]);
@@ -537,19 +547,41 @@ async fn admin_object_update(State(app): State<App>, Extension(user): Extension<
     Ok(ok_raw(crate::function::object::update(&app, crate::function::access::ADMIN_OBJECT_UPDATE, &table, &body, user.id, None).await?))
 }
 
+// Rows of a table written under the route in access.json, switched off or on again; answers how
+// many. Only an admin switches a row on again, as for a user.
+
+async fn my_object_deactivate(State(app): State<App>, Extension(user): Extension<User>, Path(table): Path<String>, Query(query): Query<Vec<(String, String)>>, body: String) -> Answer {
+    use crate::function::object::{switch, Switch};
+    let named = owner_only(query)?;
+    let input = MY_OBJECT_SWITCH.read(&body)?;
+    Ok(ok(serde_json::json!({"deactivated": switch(&app, crate::function::access::MY_OBJECT_DEACTIVATE, &table, input.list(OBJECT_ID_KEY), Switch::Off, user.id, Some(named.as_deref())).await?})))
+}
+
+async fn admin_object_deactivate(State(app): State<App>, Extension(user): Extension<User>, Path(table): Path<String>, body: String) -> Answer {
+    use crate::function::object::{switch, Switch};
+    let input = OBJECT_SWITCH.read(&body)?;
+    Ok(ok(serde_json::json!({"deactivated": switch(&app, crate::function::access::ADMIN_OBJECT_DEACTIVATE, &table, input.list(OBJECT_ID_KEY), Switch::Off, user.id, None).await?})))
+}
+
+async fn admin_object_activate(State(app): State<App>, Extension(user): Extension<User>, Path(table): Path<String>, body: String) -> Answer {
+    use crate::function::object::{switch, Switch};
+    let input = OBJECT_SWITCH.read(&body)?;
+    Ok(ok(serde_json::json!({"activated": switch(&app, crate::function::access::ADMIN_OBJECT_ACTIVATE, &table, input.list(OBJECT_ID_KEY), Switch::On, user.id, None).await?})))
+}
+
 // Rows of a table written under the route in access.json, removed; answers how many.
 
 // The query string of a delete: `id` once, on /my also `owner`, and nothing else.
 fn delete_query(mut query: Vec<(String, String)>, is_owned: bool) -> Result<(String, Option<String>), Failure> {
     let refuse = |message: String| Failure::new(StatusCode::BAD_REQUEST, message);
     let named = if is_owned { owner_named(&mut query)? } else { None };
-    if let Some((key, _)) = query.iter().find(|(key, _)| key != ID) {
+    if let Some((key, _)) = query.iter().find(|(key, _)| key != OBJECT_ID_KEY) {
         return Err(refuse(format!("'{key}' is not accepted")));
     }
     match query.len() {
-        0 => Err(refuse(format!("'{ID}' is required"))),
+        0 => Err(refuse(format!("'{OBJECT_ID_KEY}' is required"))),
         1 => Ok((query.remove(0).1, named)),
-        _ => Err(refuse(format!("'{ID}' is sent twice"))),
+        _ => Err(refuse(format!("'{OBJECT_ID_KEY}' is sent twice"))),
     }
 }
 
@@ -638,6 +670,12 @@ async fn my_account_deactivate(State(app): State<App>, Extension(user): Extensio
     let input = MY_ACCOUNT_DEACTIVATE.read(&body)?;
     users::deactivate(&app, user.id, Changer::Owner, input.text("reason")).await?;
     Ok(ok("deactivated"))
+}
+
+// The user's own sessions, ended: every token made before now stops (`users::logout`).
+async fn my_logout(State(app): State<App>, Extension(user): Extension<User>) -> Answer {
+    users::logout(&app, user.id, Changer::Owner).await?;
+    Ok(ok("logged out"))
 }
 
 // admin
@@ -760,6 +798,13 @@ async fn admin_user_activate(State(app): State<App>, Extension(user): Extension<
     let input = ADMIN_USER_ACTIVATE.read(&body)?;
     users::activate(&app, input.int("id"), user.id).await?;
     Ok(ok("activated"))
+}
+
+// Another user's sessions, ended: they log in again.
+async fn admin_user_logout(State(app): State<App>, Extension(user): Extension<User>, body: String) -> Answer {
+    let input = ADMIN_USER_LOGOUT.read(&body)?;
+    users::logout(&app, input.int("id"), Changer::Admin(user.id)).await?;
+    Ok(ok("logged out"))
 }
 
 #[cfg(test)]

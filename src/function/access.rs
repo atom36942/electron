@@ -11,7 +11,7 @@ use std::collections::BTreeMap;
 
 use serde::Deserialize;
 
-use crate::constant::{USERS_DEACTIVATED_AT, OBJECT_BUFFER_ROWS_LIMIT, LOG_TABLE, SCHEMA_FILE, SYSTEM_COLUMN, USERS_ACTIVE_ONLY, USERS_READ_BLOCKED_COLUMN, USERS_SYSTEM_COLUMN, USERS_UPDATE_BLOCKED_COLUMN};
+use crate::constant::{DEACTIVATED_AT_COLUMN, DEACTIVATED_AT_DATATYPE, DEACTIVATED_BY_COLUMN, DEACTIVATED_BY_DATATYPE, OBJECT_BUFFER_ROWS_LIMIT, LOG_TABLE, SCHEMA_FILE, SYSTEM_COLUMN, USERS_ACTIVE_ONLY, USERS_READ_BLOCKED_COLUMN, USERS_SYSTEM_COLUMN, USERS_UPDATE_BLOCKED_COLUMN};
 use crate::postgres::schema::{Schema, TABLE_USERS};
 
 pub const MY_PROFILE: &str = "GET /my/profile";
@@ -43,20 +43,37 @@ pub const ADMIN_OBJECT_IMPORT_CREATE: &str = "POST /admin/object-import-create/{
 pub const ADMIN_OBJECT_IMPORT_UPDATE: &str = "PUT /admin/object-import-update/{table}";
 pub const ADMIN_OBJECT_IMPORT_DELETE: &str = "POST /admin/object-import-delete/{table}";
 pub const ADMIN_OBJECT_DELETE: &str = "DELETE /admin/object-delete/{table}";
+pub const MY_OBJECT_DEACTIVATE: &str = "PUT /my/object-deactivate/{table}";
+pub const ADMIN_OBJECT_DEACTIVATE: &str = "PUT /admin/object-deactivate/{table}";
+pub const ADMIN_OBJECT_ACTIVATE: &str = "PUT /admin/object-activate/{table}";
+
+// What a write route does with the rows of a table.
+#[derive(Clone, Copy, PartialEq)]
+pub enum Write {
+    // new rows, from the columns sent
+    Create,
+    // rows that are there, each named by the table's key, changed or removed
+    Keyed,
+    // rows that are there, named by the table's key alone, switched off or on: no column is sent
+    Switch,
+}
 
 // Each write route with the read route of its tier (the row it answers is the row as that tier
-// reads it) and whether it changes a row that is there, named by the table's key.
-pub const WRITE_ROUTE: [(&str, &str, bool); 10] = [
-    (PUBLIC_OBJECT_CREATE, PUBLIC_OBJECT_READ, false),
-    (MY_OBJECT_CREATE, MY_OBJECT_READ, false),
-    (ADMIN_OBJECT_CREATE, ADMIN_OBJECT_READ, false),
-    (MY_OBJECT_UPDATE, MY_OBJECT_READ, true),
-    (ADMIN_OBJECT_UPDATE, ADMIN_OBJECT_READ, true),
-    (MY_OBJECT_DELETE, MY_OBJECT_READ, true),
-    (ADMIN_OBJECT_DELETE, ADMIN_OBJECT_READ, true),
-    (ADMIN_OBJECT_IMPORT_CREATE, ADMIN_OBJECT_READ, false),
-    (ADMIN_OBJECT_IMPORT_UPDATE, ADMIN_OBJECT_READ, true),
-    (ADMIN_OBJECT_IMPORT_DELETE, ADMIN_OBJECT_READ, true),
+// reads it) and what it does with the rows.
+pub const WRITE_ROUTE: [(&str, &str, Write); 13] = [
+    (PUBLIC_OBJECT_CREATE, PUBLIC_OBJECT_READ, Write::Create),
+    (MY_OBJECT_CREATE, MY_OBJECT_READ, Write::Create),
+    (ADMIN_OBJECT_CREATE, ADMIN_OBJECT_READ, Write::Create),
+    (MY_OBJECT_UPDATE, MY_OBJECT_READ, Write::Keyed),
+    (ADMIN_OBJECT_UPDATE, ADMIN_OBJECT_READ, Write::Keyed),
+    (MY_OBJECT_DEACTIVATE, MY_OBJECT_READ, Write::Switch),
+    (ADMIN_OBJECT_DEACTIVATE, ADMIN_OBJECT_READ, Write::Switch),
+    (ADMIN_OBJECT_ACTIVATE, ADMIN_OBJECT_READ, Write::Switch),
+    (MY_OBJECT_DELETE, MY_OBJECT_READ, Write::Keyed),
+    (ADMIN_OBJECT_DELETE, ADMIN_OBJECT_READ, Write::Keyed),
+    (ADMIN_OBJECT_IMPORT_CREATE, ADMIN_OBJECT_READ, Write::Create),
+    (ADMIN_OBJECT_IMPORT_UPDATE, ADMIN_OBJECT_READ, Write::Keyed),
+    (ADMIN_OBJECT_IMPORT_DELETE, ADMIN_OBJECT_READ, Write::Keyed),
 ];
 
 // A route that takes an entry, and what its entry may hold.
@@ -76,28 +93,35 @@ struct Route {
     is_update: bool,
     // it removes rows: the table has one key column, is not delete disabled, and no column is blocked
     is_delete: bool,
+    // it switches rows off or on: the table has `deactivated_at`, and no column is blocked
+    is_switch: bool,
     // it reads a table with no relations (a file, groups): never `users`, which no object route
     // reads and which only a relation could bring
     is_export: bool,
 }
 
 const fn route(key: &'static str, is_read: bool, is_users_only: bool, is_users_required: bool, is_owned: bool) -> Route {
-    Route { key, is_read, is_users_only, is_users_required, is_owned, is_object_write: false, is_update: false, is_delete: false, is_export: false }
+    Route { key, is_read, is_users_only, is_users_required, is_owned, is_object_write: false, is_update: false, is_delete: false, is_switch: false, is_export: false }
 }
 
 const fn object_write(key: &'static str, is_owned: bool, is_update: bool) -> Route {
-    Route { key, is_read: false, is_users_only: false, is_users_required: false, is_owned, is_object_write: true, is_update, is_delete: false, is_export: false }
+    Route { key, is_read: false, is_users_only: false, is_users_required: false, is_owned, is_object_write: true, is_update, is_delete: false, is_switch: false, is_export: false }
 }
 
 const fn object_export(key: &'static str, is_owned: bool) -> Route {
-    Route { key, is_read: true, is_users_only: false, is_users_required: false, is_owned, is_object_write: false, is_update: false, is_delete: false, is_export: true }
+    Route { key, is_read: true, is_users_only: false, is_users_required: false, is_owned, is_object_write: false, is_update: false, is_delete: false, is_switch: false, is_export: true }
 }
 
 const fn object_delete(key: &'static str, is_owned: bool) -> Route {
-    Route { key, is_read: false, is_users_only: false, is_users_required: false, is_owned, is_object_write: true, is_update: false, is_delete: true, is_export: false }
+    Route { key, is_read: false, is_users_only: false, is_users_required: false, is_owned, is_object_write: true, is_update: false, is_delete: true, is_switch: false, is_export: false }
 }
 
-const ROUTE: [Route; 28] = [
+// (a row switched off or on is a row changed: what an update asks of the table is asked here too)
+const fn object_switch(key: &'static str, is_owned: bool) -> Route {
+    Route { key, is_read: false, is_users_only: false, is_users_required: false, is_owned, is_object_write: true, is_update: true, is_delete: false, is_switch: true, is_export: false }
+}
+
+const ROUTE: [Route; 31] = [
     // (off as shipped, with no table: a project that shows users to everyone writes which columns)
     route(PUBLIC_USER_READ, true, false, false, false),
     route(PUBLIC_OBJECT_READ, true, false, false, false),
@@ -115,6 +139,7 @@ const ROUTE: [Route; 28] = [
     object_export(MY_OBJECT_EXPORT, true),
     object_write(MY_OBJECT_CREATE, false, false),
     object_write(MY_OBJECT_UPDATE, true, true),
+    object_switch(MY_OBJECT_DEACTIVATE, true),
     object_delete(MY_OBJECT_DELETE, true),
     route(ADMIN_USER_READ, true, false, true, false),
     route(ADMIN_USER_UPDATE, false, true, true, false),
@@ -123,6 +148,8 @@ const ROUTE: [Route; 28] = [
     object_export(ADMIN_OBJECT_EXPORT, false),
     object_write(ADMIN_OBJECT_CREATE, false, false),
     object_write(ADMIN_OBJECT_UPDATE, false, true),
+    object_switch(ADMIN_OBJECT_DEACTIVATE, false),
+    object_switch(ADMIN_OBJECT_ACTIVATE, false),
     object_delete(ADMIN_OBJECT_DELETE, false),
     object_write(ADMIN_OBJECT_IMPORT_CREATE, false, false),
     object_write(ADMIN_OBJECT_IMPORT_UPDATE, false, true),
@@ -233,7 +260,7 @@ fn check(access: &Access, schema: &Schema) -> Vec<String> {
     for key in access.keys().filter(|key| !ROUTE.iter().any(|route| route.key == *key)) {
         errors.push(format!("entry '{key}' has no route that takes one ({})", ROUTE.iter().map(|route| route.key).collect::<Vec<_>>().join(", ")));
     }
-    for Route { key, is_read, is_users_only, is_users_required, is_owned, is_object_write, is_update, is_delete, is_export } in ROUTE {
+    for Route { key, is_read, is_users_only, is_users_required, is_owned, is_object_write, is_update, is_delete, is_switch, is_export } in ROUTE {
         let Some(entry) = access.get(key) else {
             errors.push(format!("route '{key}' has no entry"));
             continue;
@@ -256,12 +283,24 @@ fn check(access: &Access, schema: &Schema) -> Vec<String> {
                 errors.push(format!("'{key}': table '{name}' is delete disabled in '{SCHEMA_FILE}'"));
             }
             match rule.buffer_rows {
-                Some(_) if !is_object_write || is_update || is_delete => errors.push(format!("'{key}': table '{name}': buffer_rows is only for a table under an object create route")),
+                Some(_) if !is_object_write || is_update || is_delete || is_switch => errors.push(format!("'{key}': table '{name}': buffer_rows is only for a table under an object create route")),
                 Some(rows) if !(1..=OBJECT_BUFFER_ROWS_LIMIT).contains(&rows) => errors.push(format!("'{key}': table '{name}': buffer_rows is a number from 1 to {OBJECT_BUFFER_ROWS_LIMIT}")),
                 _ => {}
             }
             if is_delete && !rule.blocked_column.is_empty() {
                 errors.push(format!("'{key}': table '{name}': blocked_column is empty for a delete, which takes no column"));
+            }
+            if is_switch {
+                if !rule.blocked_column.is_empty() {
+                    errors.push(format!("'{key}': table '{name}': blocked_column is empty for a deactivate or activate, which takes no column"));
+                }
+                let datatype = |wanted: &str| table.column.iter().find(|column| column.name == wanted).map(|column| column.datatype.as_str());
+                if datatype(DEACTIVATED_AT_COLUMN) != Some(DEACTIVATED_AT_DATATYPE) {
+                    errors.push(format!("'{key}': table '{name}' needs a column '{DEACTIVATED_AT_COLUMN}' of type {DEACTIVATED_AT_DATATYPE}, which says a row is switched off"));
+                }
+                if datatype(DEACTIVATED_BY_COLUMN).is_some_and(|datatype| datatype != DEACTIVATED_BY_DATATYPE) {
+                    errors.push(format!("'{key}': table '{name}': column '{DEACTIVATED_BY_COLUMN}' must be of type {DEACTIVATED_BY_DATATYPE}, the user who switched the row off"));
+                }
             }
             if (is_update || is_delete) && table.primary_key.len() != 1 {
                 errors.push(format!("'{key}': table '{name}' needs a primary key of one column, which names the row"));
@@ -348,7 +387,7 @@ pub fn read_tables(access: &Access, schema: &Schema, route: &str, users_only: Op
         let column: Vec<(String, String)> = table.column.iter().filter(|column| !rule.blocked_column.contains(&column.name)).map(|column| (column.name.clone(), column.datatype.clone())).collect();
         // a user route that lets `deactivated_at` be read answers deactivated users too: the caller
         // sees who they are and leaves them out with a filter when it wants only the active
-        let is_deactivated_shown = [PUBLIC_USER_READ, PRIVATE_USER_READ].contains(&route) && column.iter().any(|(name, _)| name == USERS_DEACTIVATED_AT);
+        let is_deactivated_shown = [PUBLIC_USER_READ, PRIVATE_USER_READ].contains(&route) && column.iter().any(|(name, _)| name == DEACTIVATED_AT_COLUMN);
         let key = match table.primary_key.as_slice() {
             [key] => Some(key.clone()),
             _ => None,
@@ -463,7 +502,7 @@ mod tests {
     fn every_problem_of_the_file_is_named() {
         assert!(refused("[]")[0].starts_with("not a valid access file"));
         assert_eq!(refused(r#"{"GET /my/profile": {"users": {"blocked": []}}}"#), ["'GET /my/profile': unknown field `blocked`, expected one of `blocked_column`, `allowed_column`, `owner_column`, `buffer_rows`"]);
-        let entry = |read: &str| format!(r#"{{"GET /my/profile": {read}, "PUT /my/profile-update": {{"users": {{"blocked_column": ["username", "password", "role", "permissions", "deactivated_at", "deactivated_by_id", "deactivated_reason"]}}}}, "GET /admin/user-read": {{"users": {{"blocked_column": ["password"]}}}}, "GET /public/user-read": {{"users": {{"allowed_column": ["id"]}}}}, "GET /private/user-read": {{"users": {{"allowed_column": ["id"]}}}}, "GET /public/object-read/{{table}}": {{}}, "GET /private/object-read/{{table}}": {{"users": {{"allowed_column": ["id", "password"]}}}}, "GET /my/object-read/{{table}}": {{}}, "GET /admin/object-read/{{table}}": {{}}, "POST /public/object-create/{{table}}": {{"users": {{"blocked_column": []}}, "log_api": {{"blocked_column": []}}}}, "POST /my/object-create/{{table}}": {{}}, "POST /admin/object-create/{{table}}": {{}}, "PUT /my/object-update/{{table}}": {{}}, "PUT /admin/object-update/{{table}}": {{}}, "DELETE /my/object-delete/{{table}}": {{}}, "DELETE /admin/object-delete/{{table}}": {{}}, "GET /public/object-export/{{table}}": {{}}, "GET /private/object-export/{{table}}": {{}}, "GET /my/object-export/{{table}}": {{}}, "GET /admin/object-export/{{table}}": {{"users": {{"blocked_column": ["password"]}}}}, "GET /public/object-group/{{table}}": {{}}, "GET /private/object-group/{{table}}": {{}}, "GET /my/object-group/{{table}}": {{}}, "GET /admin/object-group/{{table}}": {{}}, "POST /admin/object-import-create/{{table}}": {{}}, "PUT /admin/object-import-update/{{table}}": {{}}, "POST /admin/object-import-delete/{{table}}": {{}}}}"#);
+        let entry = |read: &str| format!(r#"{{"GET /my/profile": {read}, "PUT /my/profile-update": {{"users": {{"blocked_column": ["username", "password", "role", "permissions", "deactivated_at", "deactivated_by_id", "deactivated_reason"]}}}}, "GET /admin/user-read": {{"users": {{"blocked_column": ["password"]}}}}, "GET /public/user-read": {{"users": {{"allowed_column": ["id"]}}}}, "GET /private/user-read": {{"users": {{"allowed_column": ["id"]}}}}, "GET /public/object-read/{{table}}": {{}}, "GET /private/object-read/{{table}}": {{"users": {{"allowed_column": ["id", "password"]}}}}, "GET /my/object-read/{{table}}": {{}}, "GET /admin/object-read/{{table}}": {{}}, "POST /public/object-create/{{table}}": {{"users": {{"blocked_column": []}}, "log_api": {{"blocked_column": []}}}}, "POST /my/object-create/{{table}}": {{}}, "POST /admin/object-create/{{table}}": {{}}, "PUT /my/object-update/{{table}}": {{}}, "PUT /admin/object-update/{{table}}": {{}}, "PUT /my/object-deactivate/{{table}}": {{}}, "PUT /admin/object-deactivate/{{table}}": {{}}, "PUT /admin/object-activate/{{table}}": {{}}, "DELETE /my/object-delete/{{table}}": {{}}, "DELETE /admin/object-delete/{{table}}": {{}}, "GET /public/object-export/{{table}}": {{}}, "GET /private/object-export/{{table}}": {{}}, "GET /my/object-export/{{table}}": {{}}, "GET /admin/object-export/{{table}}": {{"users": {{"blocked_column": ["password"]}}}}, "GET /public/object-group/{{table}}": {{}}, "GET /private/object-group/{{table}}": {{}}, "GET /my/object-group/{{table}}": {{}}, "GET /admin/object-group/{{table}}": {{}}, "POST /admin/object-import-create/{{table}}": {{}}, "PUT /admin/object-import-update/{{table}}": {{}}, "POST /admin/object-import-delete/{{table}}": {{}}}}"#);
         assert_eq!(
             refused(&entry(r#"{"users": {"blocked_column": ["nothing", "name", "name"]}, "test": {"blocked_column": []}, "none": {"blocked_column": []}}"#).replace(r#""role", "#, "")),
             [
@@ -480,7 +519,7 @@ mod tests {
                 "'GET /admin/object-export/{table}': table 'users' is not read through this route (it has its own routes)",
             ]
         );
-        assert_eq!(refused(&crate::core::repo_access().replace(r#""GET /my/profile":{"users":{"blocked_column":["password"]}}"#, r#""GET /my/profile": {}, "GET /health": {}"#)), ["entry 'GET /health' has no route that takes one (GET /public/user-read, GET /public/object-read/{table}, GET /public/object-group/{table}, GET /public/object-export/{table}, POST /public/object-create/{table}, GET /private/user-read, GET /private/object-read/{table}, GET /private/object-group/{table}, GET /private/object-export/{table}, GET /my/profile, PUT /my/profile-update, GET /my/object-read/{table}, GET /my/object-group/{table}, GET /my/object-export/{table}, POST /my/object-create/{table}, PUT /my/object-update/{table}, DELETE /my/object-delete/{table}, GET /admin/user-read, PUT /admin/user-update, GET /admin/object-read/{table}, GET /admin/object-group/{table}, GET /admin/object-export/{table}, POST /admin/object-create/{table}, PUT /admin/object-update/{table}, DELETE /admin/object-delete/{table}, POST /admin/object-import-create/{table}, PUT /admin/object-import-update/{table}, POST /admin/object-import-delete/{table})", "'GET /my/profile': table 'users' has no entry"]);
+        assert_eq!(refused(&crate::core::repo_access().replace(r#""GET /my/profile":{"users":{"blocked_column":["password"]}}"#, r#""GET /my/profile": {}, "GET /health": {}"#)), ["entry 'GET /health' has no route that takes one (GET /public/user-read, GET /public/object-read/{table}, GET /public/object-group/{table}, GET /public/object-export/{table}, POST /public/object-create/{table}, GET /private/user-read, GET /private/object-read/{table}, GET /private/object-group/{table}, GET /private/object-export/{table}, GET /my/profile, PUT /my/profile-update, GET /my/object-read/{table}, GET /my/object-group/{table}, GET /my/object-export/{table}, POST /my/object-create/{table}, PUT /my/object-update/{table}, PUT /my/object-deactivate/{table}, DELETE /my/object-delete/{table}, GET /admin/user-read, PUT /admin/user-update, GET /admin/object-read/{table}, GET /admin/object-group/{table}, GET /admin/object-export/{table}, POST /admin/object-create/{table}, PUT /admin/object-update/{table}, PUT /admin/object-deactivate/{table}, PUT /admin/object-activate/{table}, DELETE /admin/object-delete/{table}, POST /admin/object-import-create/{table}, PUT /admin/object-import-update/{table}, POST /admin/object-import-delete/{table})", "'GET /my/profile': table 'users' has no entry"]);
     }
 
     // A schema with no `users` table: every entry is there and empty.
@@ -524,5 +563,43 @@ mod tests {
         assert_eq!(refused(ADMIN_OBJECT_UPDATE, r#"{"frozen": {"blocked_column": []}, "pair": {"blocked_column": []}}"#), ["'PUT /admin/object-update/{table}': table 'frozen' is update disabled in 'schema.json'", "'PUT /admin/object-update/{table}': table 'pair' needs a primary key of one column, which names the row"]);
     }
 
-    const EMPTY: &str = r#"{"GET /public/object-export/{table}": {}, "GET /private/object-export/{table}": {}, "POST /admin/object-import-create/{table}": {}, "PUT /admin/object-import-update/{table}": {}, "POST /admin/object-import-delete/{table}": {}, "GET /public/object-group/{table}": {}, "GET /private/object-group/{table}": {}, "GET /my/object-group/{table}": {}, "GET /admin/object-group/{table}": {}, "GET /my/object-export/{table}": {}, "GET /admin/object-export/{table}": {}, "DELETE /my/object-delete/{table}": {}, "DELETE /admin/object-delete/{table}": {}, "PUT /my/object-update/{table}": {}, "PUT /admin/object-update/{table}": {}, "POST /public/object-create/{table}": {}, "POST /my/object-create/{table}": {}, "POST /admin/object-create/{table}": {}, "GET /public/object-read/{table}": {}, "GET /private/object-read/{table}": {}, "GET /my/object-read/{table}": {}, "GET /admin/object-read/{table}": {}, "GET /public/user-read": {}, "GET /private/user-read": {}, "GET /my/profile": {}, "PUT /my/profile-update": {}, "GET /admin/user-read": {}, "PUT /admin/user-update": {}}"#;
+    // A table is switched off and on only where it can be: it has `deactivated_at` as a time and
+    // one key column, takes updates, blocks no column, and on /my names whose row it is.
+    #[test]
+    fn a_table_is_switched_off_only_where_it_has_the_column() {
+        let column = |name: &str, datatype: &str| format!(r#"{{"name": "{name}", "datatype": "{datatype}", "is_not_null": {}, "default": null, "identity": null, "old_name": null}}"#, ["id", "a", "b"].contains(&name));
+        let table = |columns: &[String], key: &str, is_update_disabled: bool| format!(r#"{{"column": [{}], "primary_key": [{key}], "unique": [], "index": [], "check": [], "parent": [], "is_update_disabled": {is_update_disabled}, "is_delete_disabled": false}}"#, columns.join(", "));
+        let task = table(&[column("id", "bigint"), column("user_id", "bigint"), column("deactivated_at", "timestamptz"), column("deactivated_by_id", "bigint")], r#""id""#, false);
+        let plain = table(&[column("id", "bigint"), column("user_id", "bigint")], r#""id""#, false);
+        let dated = table(&[column("id", "bigint"), column("deactivated_at", "date"), column("deactivated_by_id", "text")], r#""id""#, false);
+        let frozen = table(&[column("id", "bigint"), column("deactivated_at", "timestamptz")], r#""id""#, true);
+        let pair = table(&[column("a", "bigint"), column("b", "bigint"), column("deactivated_at", "timestamptz")], r#""a", "b""#, false);
+        let schema = crate::postgres::schema::read(&format!(r#"{{"control": {{"extension": [], "is_updated_at_set": false, "is_truncate_disabled": false, "is_root_user_set": false}}, "table": {{"task": {task}, "plain": {plain}, "dated": {dated}, "frozen": {frozen}, "pair": {pair}}}, "sql": {{}}}}"#)).expect("the schema is accepted");
+        let with = |route: &str, entry: &str| EMPTY.replace(&format!(r#""{route}": {{}}"#), &format!(r#""{route}": {entry}"#));
+        let refused = |route: &str, entry: &str| parse(&with(route, entry), &schema).err().expect("the access file is refused");
+        for route in [ADMIN_OBJECT_DEACTIVATE, ADMIN_OBJECT_ACTIVATE] {
+            assert!(parse(&with(route, r#"{"task": {"blocked_column": []}}"#), &schema).is_ok(), "{route}");
+            assert_eq!(refused(route, r#"{"plain": {"blocked_column": []}, "dated": {"blocked_column": []}, "frozen": {"blocked_column": []}, "pair": {"blocked_column": []}, "task": {"blocked_column": ["user_id"], "owner_column": ["user_id"]}}"#), [
+                format!("'{route}': table 'dated' needs a column 'deactivated_at' of type timestamptz, which says a row is switched off"),
+                format!("'{route}': table 'dated': column 'deactivated_by_id' must be of type bigint, the user who switched the row off"),
+                format!("'{route}': table 'frozen' is update disabled in 'schema.json'"),
+                format!("'{route}': table 'pair' needs a primary key of one column, which names the row"),
+                format!("'{route}': table 'plain' needs a column 'deactivated_at' of type timestamptz, which says a row is switched off"),
+                format!("'{route}': table 'task': blocked_column is empty for a deactivate or activate, which takes no column"),
+                format!("'{route}': table 'task': owner_column is only for a table under a /my object route"),
+            ]);
+        }
+        assert!(parse(&with(MY_OBJECT_DEACTIVATE, r#"{"task": {"blocked_column": [], "owner_column": ["user_id"]}}"#), &schema).is_ok());
+        assert_eq!(refused(MY_OBJECT_DEACTIVATE, r#"{"task": {"blocked_column": [], "buffer_rows": 5}}"#), ["'PUT /my/object-deactivate/{table}': table 'task': buffer_rows is only for a table under an object create route", "'PUT /my/object-deactivate/{table}': table 'task' needs owner_column, the columns that make a row the caller's"]);
+        // `users` and the log are never written here; the repo's file ships the table `test` under each
+        let (schema, access) = (self::schema(), parse(&crate::core::repo_access(), &self::schema()).expect("the repo's access.json is accepted"));
+        for route in [MY_OBJECT_DEACTIVATE, ADMIN_OBJECT_DEACTIVATE, ADMIN_OBJECT_ACTIVATE] {
+            assert_eq!(access[route].keys().collect::<Vec<_>>(), ["test"], "{route}");
+            let text = crate::core::repo_access().replace(&format!(r#""{route}":{{"test":"#), &format!(r#""{route}":{{"users":{{"blocked_column":[]}},"log_api":{{"blocked_column":[]}},"message":{{"blocked_column":[]}},"test":"#));
+            let errors = parse(&text, &schema).err().expect("the access file is refused");
+            assert!(errors.contains(&format!("'{route}': table 'users' is never written through an object route")) && errors.contains(&format!("'{route}': table 'log_api' is never written through an object route")) && errors.contains(&format!("'{route}': table 'message' needs a column 'deactivated_at' of type timestamptz, which says a row is switched off")), "{errors:?}");
+        }
+    }
+
+    const EMPTY: &str = r#"{"GET /public/object-export/{table}": {}, "GET /private/object-export/{table}": {}, "POST /admin/object-import-create/{table}": {}, "PUT /admin/object-import-update/{table}": {}, "POST /admin/object-import-delete/{table}": {}, "GET /public/object-group/{table}": {}, "GET /private/object-group/{table}": {}, "GET /my/object-group/{table}": {}, "GET /admin/object-group/{table}": {}, "GET /my/object-export/{table}": {}, "GET /admin/object-export/{table}": {}, "DELETE /my/object-delete/{table}": {}, "DELETE /admin/object-delete/{table}": {}, "PUT /my/object-update/{table}": {}, "PUT /admin/object-update/{table}": {}, "PUT /my/object-deactivate/{table}": {}, "PUT /admin/object-deactivate/{table}": {}, "PUT /admin/object-activate/{table}": {}, "POST /public/object-create/{table}": {}, "POST /my/object-create/{table}": {}, "POST /admin/object-create/{table}": {}, "GET /public/object-read/{table}": {}, "GET /private/object-read/{table}": {}, "GET /my/object-read/{table}": {}, "GET /admin/object-read/{table}": {}, "GET /public/user-read": {}, "GET /private/user-read": {}, "GET /my/profile": {}, "PUT /my/profile-update": {}, "GET /admin/user-read": {}, "PUT /admin/user-update": {}}"#;
 }

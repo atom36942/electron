@@ -19,6 +19,7 @@
         {"name": "username", "datatype": "text", "is_not_null": true, "default": null, "identity": null, "old_name": null},
         {"name": "password", "datatype": "text", "is_not_null": true, "default": null, "identity": null, "old_name": null},
         {"name": "password_changed_at", "datatype": "timestamptz", "is_not_null": false, "default": null, "identity": null, "old_name": null},
+        {"name": "session_ended_at", "datatype": "timestamptz", "is_not_null": false, "default": null, "identity": null, "old_name": null},
         {"name": "role", "datatype": "smallint", "is_not_null": true, "default": null, "identity": null, "old_name": null},
         {"name": "permissions", "datatype": "integer[]", "is_not_null": true, "default": "'{}'", "identity": null, "old_name": null},
         {"name": "last_active_at", "datatype": "timestamptz", "is_not_null": false, "default": null, "identity": null, "old_name": null},

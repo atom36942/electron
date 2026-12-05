@@ -9,7 +9,7 @@ use deadpool_postgres::Pool;
 use tokio_postgres::error::SqlState;
 use tokio_postgres::types::Type;
 
-use crate::constant::{PASSWORD_HASH_CONCURRENT_MAX, PASSWORD_HASH_ITERATIONS, PASSWORD_HASH_MEMORY_KB, PASSWORD_HASH_PARALLELISM, PASSWORD_LENGTH_MAX, PASSWORD_LENGTH_MIN, ROOT_USER_ID, ROOT_USER_ROLE, ROOT_USER_USERNAME, TOKEN_CLOCK_TOLERANCE_SEC, USERS_LAST_ACTIVE_SEC};
+use crate::constant::{PASSWORD_HASH_CONCURRENT_MAX, PASSWORD_HASH_ITERATIONS, PASSWORD_HASH_MEMORY_KB, PASSWORD_HASH_PARALLELISM, PASSWORD_LENGTH_MAX, PASSWORD_LENGTH_MIN, ROOT_USER_ID, ROOT_USER_ROLE, ROOT_USER_USERNAME, USERS_LAST_ACTIVE_SEC};
 use crate::router::response::Failure;
 use crate::function::token::{self, Pair};
 use crate::AppState;
@@ -189,11 +189,12 @@ pub async fn login(app: &AppState, username: &str, password: &str, role: i64) ->
 }
 
 // `POST /token-refresh`: a refresh token for a new pair, with the user's role and permissions
-// as they are now. Refused once the user is deactivated or has changed their password since.
+// as they are now. Refused once the user is deactivated, or has changed their password or been
+// logged out since the token was made (`token::ended`).
 pub async fn token_refresh(app: &AppState, refresh_token: &str) -> Result<Pair, Failure> {
     let claims = token::decode(&app.config.config_token_secret_key, refresh_token, token::Kind::Refresh, token::now_sec()).map_err(|message| Failure::new(StatusCode::UNAUTHORIZED, message))?;
     let client = client(app, crate::postgres::Lane::Keyed).await?;
-    let row = crate::postgres::rows(&client, "SELECT role, permissions, deactivated_at IS NOT NULL, COALESCE(extract(epoch FROM password_changed_at)::bigint, 0) FROM users WHERE id = $1", &[(&claims.id, Type::INT8)])
+    let row = crate::postgres::rows(&client, &format!("SELECT role, permissions, deactivated_at IS NOT NULL, {} FROM users WHERE id = $1", token::ENDED_SQL), &[(&claims.id, Type::INT8)])
         .await
         .map_err(refused)?
         .into_iter()
@@ -202,8 +203,8 @@ pub async fn token_refresh(app: &AppState, refresh_token: &str) -> Result<Pair, 
     if row.get::<_, bool>(2) {
         return Err(Failure::new(StatusCode::FORBIDDEN, "account deactivated"));
     }
-    if u64::try_from(row.get::<_, i64>(3)).unwrap_or(0) > claims.iat + TOKEN_CLOCK_TOLERANCE_SEC {
-        return Err(Failure::new(StatusCode::UNAUTHORIZED, "password changed: log in again"));
+    if let Some(message) = token::ended(claims.iat, row.get(3), row.get(4)) {
+        return Err(Failure::new(StatusCode::UNAUTHORIZED, message));
     }
     Ok(pair_for(app, claims.id, row.get(0), &row.get::<_, Vec<i32>>(1)))
 }
@@ -332,6 +333,20 @@ pub async fn activate(app: &AppState, id: i64, admin: i64) -> Result<(), Failure
             Some(_) => Err(Failure::new(StatusCode::CONFLICT, "user is not deactivated")),
             None => Err(Failure::new(StatusCode::NOT_FOUND, "user not found")),
         },
+        _ => Ok(()),
+    }
+}
+
+// `POST /my/logout` and `PUT /admin/user-logout`: the user's sessions are ended. Nothing is
+// stored of a token, so the moment is written (`session_ended_at`) and every token made before it
+// stops counting (`token::ended`): a refresh token at `/token-refresh`, an access token at once on
+// a route that reads the user (`user_check_mode` `postgres`), and when it ends on any other. Any
+// user, the root user too: they log in again, so nobody is locked out by it.
+pub async fn logout(app: &AppState, id: i64, changer: Changer) -> Result<(), Failure> {
+    let client = client(app, crate::postgres::Lane::Write).await?;
+    match (client.execute(&kept(&client, "UPDATE users SET session_ended_at = now() WHERE id = $1").await?, &[&id]).await.map_err(refused)?, changer) {
+        (0, Changer::Owner) => Err(Failure::new(StatusCode::UNAUTHORIZED, "token invalid")),
+        (0, Changer::Admin(_)) => Err(Failure::new(StatusCode::NOT_FOUND, "user not found")),
         _ => Ok(()),
     }
 }

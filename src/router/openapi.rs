@@ -59,6 +59,11 @@ pub fn tables(read: &std::collections::HashMap<&'static str, crate::function::re
         let named: std::collections::BTreeMap<&str, Value> = found
             .iter()
             .map(|(name, table)| {
+                // a route that takes no column of the table (it names rows by their key alone)
+                // says only whose rows they are: the page then keeps the body the route declares
+                if table.fields().is_empty() {
+                    return (name.as_str(), json!({"owner_column": table.owner()}));
+                }
                 let properties: Map<String, Value> = table.fields().iter().map(|field| (field.name.to_string(), if field.kind == Kind::Json { json!({"type": "object"}) } else { kind(field.kind) })).collect();
                 let required: Vec<&str> = table.fields().iter().filter(|field| field.is_required).map(|field| field.name).collect();
                 (name.as_str(), json!({"properties": properties, "required": required, "owner_column": table.owner()}))

@@ -26,7 +26,7 @@ Start with files only. Add code when a route needs what Postgres cannot do.
 
 ## Rules
 - Postgres first: the data, its types, rules, filters and sums are Postgres's. A project has no other store and no other server.
-- Use what Electron gives before writing anything: login, users, the object routes (read, group, export, create, update, delete, import of any table), messages, the log. A route of the project's own is written only when no route of Electron's does the job, in SQL when one statement does it, in code only when it cannot.
+- Use what Electron gives before writing anything: login, users, the object routes (read, group, export, create, update, deactivate and activate, delete, import of any table), messages, the log. A route of the project's own is written only when no route of Electron's does the job, in SQL when one statement does it, in code only when it cannot.
 - Every route has exactly one entry in `api.json`, and is checked by it before its work runs (see Routes). This holds for a route in code too.
 - One way to do each thing. Every key of every file is written, even when empty (`null`, `false`, `[]`, `{}`); an unknown or missing key stops the start.
 - A project never changes what Electron holds: its tables' columns, its guards, a route's work, a route's id. What is needed and not there is asked of Electron and comes with a version. Do not work around it.
@@ -81,6 +81,8 @@ At every start the database is made to match the file: what is missing is added,
         {"name": "id", "datatype": "bigint", "is_not_null": true, "default": null, "identity": "always", "old_name": null},
         {"name": "created_at", "datatype": "timestamptz", "is_not_null": true, "default": "now()", "identity": null, "old_name": null},
         {"name": "created_by_id", "datatype": "bigint", "is_not_null": false, "default": null, "identity": null, "old_name": null},
+        {"name": "deactivated_at", "datatype": "timestamptz", "is_not_null": false, "default": null, "identity": null, "old_name": null},
+        {"name": "deactivated_by_id", "datatype": "bigint", "is_not_null": false, "default": null, "identity": null, "old_name": null},
         {"name": "status", "datatype": "smallint", "is_not_null": true, "default": "1", "identity": null, "old_name": null},
         {"name": "title", "datatype": "text", "is_not_null": true, "default": null, "identity": null, "old_name": null}
       ],
@@ -121,6 +123,7 @@ At every start the database is made to match the file: what is missing is added,
 - `table`: the project's own tables, each whole. A table of Electron's written here stops the start.
 - `extend`: what is added to a table of Electron's (`users`, `message`, `log_api`, `test`): columns, unique rules, indexes, checks, each a list of only what is added.
 - `parent`: the rows belong to a row of another table (a comment to its task): the column holds that row's key, a key no row has is refused (400 `no such parent row`), and the rows are removed with the row they belong to. Never write a trigger or a second call to delete children. The column needs a btree index that starts with it, and the other table a one-column primary key of the same datatype.
+- `deactivated_at` (`timestamptz`) and `deactivated_by_id` (`bigint`): a table whose rows are switched off and on has the first, and the second when who did it is kept. Only the deactivate and activate routes write them (see Who reaches what). There is no `deleted_at`: a delete removes the row.
 - `extension`: Postgres extensions the project's own indexes need (`pg_trgm` for a fast "contains" search). Electron needs none. On a hosted database an admin may have to allow one first.
 - `sql`: name → a statement run at every start, inside the same transaction, so it must be safe to run again. For what the keys above cannot say.
 - Datatypes: `text`, `smallint`, `integer`, `bigint`, `numeric`, `double precision`, `boolean`, `date`, `timestamptz`, `jsonb`, `uuid`, `text[]`, `integer[]`, `bigint[]`.
@@ -159,13 +162,18 @@ A table is reached only by the routes it is written under. A route written here 
   "GET /my/object-read/{table}":      {"task": {"blocked_column": [], "owner_column": ["created_by_id"]}},
   "POST /my/object-create/{table}":   {"task": {"blocked_column": ["status"]}},
   "PUT /my/object-update/{table}":    {"task": {"blocked_column": [], "owner_column": ["created_by_id"]}},
+  "PUT /my/object-deactivate/{table}": {"task": {"blocked_column": [], "owner_column": ["created_by_id"]}},
+  "PUT /admin/object-activate/{table}": {"task": {"blocked_column": []}},
   "DELETE /my/object-delete/{table}": {"task": {"blocked_column": [], "owner_column": ["created_by_id"]}},
   "GET /private/user-read":           {"users": {"allowed_column": ["id", "username", "name", "city"]}}
 }
 ```
 
-- `blocked_column`: never answered on a read, refused when sent on a write. Always written, `[]` for none (a delete takes none).
-- `owner_column`: on a `/my` read, group, export, update or delete, the bigint columns that hold whose row it is. Mandatory there, refused elsewhere.
+- `blocked_column`: never answered on a read, refused when sent on a write. Always written, `[]` for none (a delete, a deactivate and an activate take no column, so theirs is always `[]`).
+- `owner_column`: on a `/my` read, group, export, update, deactivate or delete, the bigint columns that hold whose row it is. Mandatory there, refused elsewhere.
+- Switching rows off and on: `PUT /my/object-deactivate/{table}` (the caller's own rows), `PUT /admin/object-deactivate/{table}` and `PUT /admin/object-activate/{table}`. A table is written under one only when it has `deactivated_at` (`timestamptz`) and a one-column primary key; the start stops otherwise. There is no `/my/object-activate`: only an admin switches a row on again, as for a user.
+- No create, update or import takes `deactivated_at` or `deactivated_by_id`, on any table (400 `'deactivated_at' is not accepted`): the deactivate and activate routes are the one way to write them.
+- A read is not changed by it: a row that is switched off is still answered, with its `deactivated_at`. A page that wants only the rows that are on sends the filter `["deactivated_at", "is null"]`.
 - `users` under a `/public` or `/private` read names `allowed_column` instead: only those are answered, so a column added to `users` is shown to nobody until it is written there. `password` is never readable.
 - Deactivated users are not answered there, unless `deactivated_at` is among the `allowed_column`: then every user is answered, and the page leaves the deactivated out with `["deactivated_at", "is null"]` where it wants only the active (a list to pick an assignee from) and keeps them where it shows a name on old work.
 - The `/public/object-...` routes are switched off as Electron ships them. Switch one on in `api.json` (`{"is_active": true}`) only when anyone without a login must reach a table, and write that table under it here.
@@ -464,15 +472,16 @@ CMD ["myproject"]
 - A page links its own files by their `/static/` address, never by a relative link: `<script src="/static/task/app.js"></script>`.
 - A page loads code, styles, fonts and images only from the server itself (Electron sends every page a `content-security-policy`): put a library's file in `static/`, a link to a CDN is blocked by the browser. Its calls (`fetch`) may go to any address.
 - `config_root_page=<name>` shows it at `/`.
-- A page calls the routes on its own address. It keeps the access and refresh tokens, sends the access token as `Authorization: Bearer ...`, and on a 401 renews with `POST /token-refresh`.
+- A page calls the routes on its own address. It keeps the access and refresh tokens, sends the access token as `Authorization: Bearer ...`, and on a 401 renews with `POST /token-refresh`. To log out it calls `POST /my/logout`, then forgets its tokens, whatever the answer.
 - A page reads from `GET /info` the version, the signup roles, the permissions (`permission`: the id of every route that asks for one, with the route) and `meta`: the words for codes (`meta.label`) and the project's own keys.
-- What an admin does to a user is one route a job, each with its own permission: `/admin/user-update` (profile), `/admin/user-username-update`, `/admin/user-password-update`, `/admin/user-permission-update` (the whole list of route ids), `/admin/user-role-update`, `/admin/user-deactivate` (with a `reason`), `/admin/user-activate`. A role is which set of users someone belongs to and rarely moves; permissions are what they may do inside it. A user's own are apart the same way: `/my/profile-update`, `/my/username-update`, `/my/password-update`. A project that hands out the logins itself switches `/my/username-update` off in `api.json`.
+- What an admin does to a user is one route a job, each with its own permission: `/admin/user-update` (profile), `/admin/user-username-update`, `/admin/user-password-update`, `/admin/user-permission-update` (the whole list of route ids), `/admin/user-role-update`, `/admin/user-deactivate` (with a `reason`), `/admin/user-activate`, `/admin/user-logout` (ends the user's sessions). A role is which set of users someone belongs to and rarely moves; permissions are what they may do inside it. A user's own are apart the same way: `/my/profile-update`, `/my/username-update`, `/my/password-update`. A project that hands out the logins itself switches `/my/username-update` off in `api.json`.
 - A page serves one role and sends it itself at signup and login; the user never types a role.
 - Files are read once at the start and kept in memory: at most 5 MB a file, 64 MB and 2000 files together, folders 8 deep. A name Electron has (`api`, `pgweb`, `monitor`) stops the start.
 
 ## Calling the routes
 - Every answer is `{"status": 1, "message": ...}` when it worked and `{"status": 0, "message": "<why>"}` when not, with the HTTP code (400 a bad request, 401 no valid token, 403 not allowed, 404 not found, 409 already exists, 429 too many calls).
 - `POST /signup` and `POST /login` take `username`, `password`, `role` and answer an access token (1 hour) and a refresh token (30 days).
+- `POST /my/logout` ends the caller's sessions and answers `"logged out"`: every refresh token made before it is refused at `/token-refresh` (401 `logged out: log in again`), as after a password change (401 `password changed: log in again`). An access token made before it is refused at once on a route with `user_check_mode` `postgres`, and lives until it ends (1 hour at most) on a route with `token`. A token made up to 5 seconds before the logout still passes (the server's clock and the database's differ). `PUT /admin/user-logout` (`{"id": 7}`) does the same to another user.
 - A read of a table takes `column`, `filter`, `order`, `limit`, `after` in its query string, and answers `{"rows": [...], "after": "..."}`; send `after` back for the next page. `relation` brings rows or counts of another table into each row.
 
 ```
@@ -480,6 +489,7 @@ GET /my/object-read/task?column=id,title,status&filter=[["status","in",[1,2]],["
 ```
 
 - A create or update body is one row (`{"title": "Pay"}`; an update also names `id`) or up to 100 (`{"obj_list": [{...}, {...}]}`), all or none.
+- Rows are switched off and on by their own routes, 1 to 100 ids a call, each once, all or none: `PUT /my/object-deactivate/task` with `{"id": [5, 6, 7]}` answers `{"deactivated": 3}`, and `PUT /admin/object-activate/task` answers `{"activated": 3}`. When one row is not there, is not the caller's on `/my`, or is already in that state, nothing is changed (404 `1 of 3 rows not found or already deactivated: nothing is changed`). It writes `deactivated_at`, and `deactivated_by_id` where the table has it; activating clears both.
 - `GET /<tier>/object-group/<table>?group=status` counts the rows by a column's values (a dashboard, a filter's choices); `group` takes up to 3 columns. A list column is counted by the values its lists hold: `group=tags` answers every tag in use with how many times.
 - A board with one column a status is one read a status, all sent together (`filter=[["status","=",1]]`, each with its own `after`).
 - `/page/api` lists every route, the project's too, with what each takes and a runner to try it. Read it before writing a call.

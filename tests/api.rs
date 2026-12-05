@@ -1587,6 +1587,7 @@ fn a_cached_route_answers_from_memory_until_its_time_ends() {
     api["GET /public/object-read/{table}"]["cache"] = json!({"ttl_sec": 2, "is_per_user": false});
     api["GET /public/object-read/{table}"]["rate_limit"] = Value::Null;
     api["GET /my/object-read/{table}"]["cache"] = json!({"ttl_sec": 60, "is_per_user": true});
+    api["GET /my/object-export/{table}"]["cache"] = json!({"ttl_sec": 60, "is_per_user": true});
     deployment.api(&api.to_string());
     let _server = deployment.serve(PORT);
     let mark = format!("electron_test_cache_{}", std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos());
@@ -1623,6 +1624,20 @@ fn a_cached_route_answers_from_memory_until_its_time_ends() {
     assert_eq!((count(&mine, Some(&first)), count(&mine, Some(&second))), (Some(2), Some(0)));
     assert_eq!(refused(PORT, "GET", &mine, None, Value::Null), (401, "token missing".to_string()));
     assert_eq!(refused(PORT, "GET", &mine, Some("not-a-token"), Value::Null).0, 401);
+
+    // a download is never kept, also on a route that is cached: the cache keeps a body and its
+    // type, so a kept export would be served again without its file name. Each call is the file,
+    // named, with the rows as they are now
+    let export = with_query("/my/object-export/test", &[("column", "id")]);
+    let bearer = format!("Bearer {second}");
+    let exported = || {
+        let head = head_of(PORT, &export, &[("Authorization", &bearer)]).to_lowercase();
+        assert!(head.starts_with("http/1.1 200") && head.contains("content-disposition: attachment; filename=\"test.csv\"") && head.contains("content-type: text/csv; charset=utf-8") && head.contains("cache-control: no-store") && !head.contains("x-cache"), "{head}");
+        send(PORT, "GET", &export, &[("Authorization", &bearer)], "").1.lines().count()
+    };
+    assert_eq!(exported(), 2);
+    make(&second);
+    assert_eq!(exported(), 3);
 
     // when an answer's time has ended, the requests that ask for it together make it once: one
     // runs the route, the others wait and are sent what it made
@@ -2974,4 +2989,186 @@ fn the_example_project_runs_its_routes_in_code_and_its_job() {
     drop(_server);
     sql("DROP TABLE example_note, example_stat");
     sql(&format!("BEGIN; ALTER TABLE users DISABLE TRIGGER electron_delete_disabled; DELETE FROM users WHERE id = {user_id}; ALTER TABLE users ENABLE TRIGGER electron_delete_disabled; COMMIT"));
+}
+
+// The deactivate and activate routes: rows named by their key in the body, switched off and on
+// again where access.json writes the table under the route. On /my they must all be the caller's;
+// all or nothing; no other object write takes the two columns.
+#[test]
+fn rows_are_switched_off_and_on_only_by_their_own_routes() {
+    const PORT: u16 = 8087;
+    let deployment = Deployment::new("object_switch");
+    deployment.schema(include_str!("../schema.json"));
+    // a table takes part only when it has `deactivated_at`: startup refuses another, named
+    deployment.access(r#"{"PUT /admin/object-deactivate/{table}": {"message": {"blocked_column": []}}, "PUT /my/object-deactivate/{table}": {"test": {"blocked_column": ["title"]}}}"#);
+    let (code, stderr) = deployment.stops(&postgres_url());
+    assert_eq!(code, Some(1), "{stderr}");
+    for problem in ["'PUT /admin/object-deactivate/{table}': table 'message' needs a column 'deactivated_at' of type timestamptz, which says a row is switched off", "'PUT /my/object-deactivate/{table}': table 'test': blocked_column is empty for a deactivate or activate, which takes no column", "'PUT /my/object-deactivate/{table}': table 'test' needs owner_column, the columns that make a row the caller's"] {
+        assert!(stderr.contains(problem), "{problem} in {stderr}");
+    }
+    deployment.access(include_str!("../access.json"));
+    let mut api: Value = serde_json::from_str(&api_unlogged()).unwrap();
+    api["PUT /my/object-deactivate/{table}"]["rate_limit"] = Value::Null;
+    deployment.api(&api.to_string());
+    let _server = deployment.serve(PORT);
+    // the API list: the body is the keys alone, whatever the table; the table box lists the tables
+    let document: Value = serde_json::from_str(&request(PORT, "GET", "/openapi.json").1).expect("the API list is JSON");
+    let listed = &document["paths"]["/my/object-deactivate/{table}"]["put"];
+    assert_eq!(listed["x-tables"], json!({"test": {"owner_column": ["created_by_id"]}}));
+    assert_eq!(listed["requestBody"]["content"]["application/json"]["schema"], json!({"type": "object", "properties": {"id": {"type": "array"}}, "required": ["id"], "additionalProperties": false}));
+    assert!(document["paths"].get("/my/object-activate/{table}").is_none());
+    let mark = format!("electron_test_switch_{}", std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos());
+    let signup = |name: &str| {
+        let (code, pair) = call(PORT, "POST", "/signup", None, json!({"username": format!("{mark}_{name}"), "password": "password-1", "role": 2}));
+        assert_eq!(code, 200, "{pair}");
+        let token = pair["message"]["access_token"].as_str().unwrap().to_string();
+        let id = call(PORT, "GET", "/my/profile", Some(&token), Value::Null).1["message"]["id"].as_i64().unwrap();
+        (token, id)
+    };
+    let ((first, first_id), (second, second_id)) = (signup("a"), signup("b"));
+    let admin = root_token(PORT);
+    let make = |token: &str| call(PORT, "POST", "/my/object-create/test", Some(token), json!({"title": mark})).1["message"]["id"].as_i64().expect("the row is created");
+    let (one, two, three, other) = (make(&first), make(&first), make(&first), make(&second));
+    let off = || sql(&format!("SELECT count(*) FROM test WHERE title = '{mark}' AND deactivated_at IS NOT NULL"))[0].clone();
+    let state = |id: i64| sql(&format!("SELECT (deactivated_at IS NOT NULL)::text || ' ' || coalesce(deactivated_by_id::text, 'none') || ' ' || coalesce(updated_by_id::text, 'none') FROM test WHERE id = {id}"))[0].clone();
+    let mine = |token: Option<&str>, body: Value| call(PORT, "PUT", "/my/object-deactivate/test", token, body);
+    let refuse = |body: Value| refused(PORT, "PUT", "/my/object-deactivate/test", Some(&first), body);
+
+    // what is refused, each named; nothing is changed by any of it
+    assert_eq!(refuse(json!({})), (400, "'id' is required".to_string()));
+    assert_eq!(refuse(json!({"id": one})), (400, "'id' must be a list".to_string()));
+    assert_eq!(refuse(json!({"id": []})), (400, "'id' holds 1 to 100 values".to_string()));
+    assert_eq!(refuse(json!({"id": (1..=101).collect::<Vec<i64>>()})), (400, "'id' holds 1 to 100 values".to_string()));
+    assert_eq!(refuse(json!({"id": ["one"]})), (400, "'id' is a list of whole numbers".to_string()));
+    assert_eq!(refuse(json!({"id": [one, two, one]})), (400, format!("'id' names {one} twice")));
+    assert_eq!(refuse(json!({"id": [one], "reason": "old"})), (400, "'reason' is not accepted".to_string()));
+    assert_eq!(refused(PORT, "PUT", "/my/object-deactivate/test?limit=5", Some(&first), json!({"id": [one]})), (400, "'limit' is not accepted".to_string()));
+    assert_eq!(refused(PORT, "PUT", "/my/object-deactivate/test?owner=updated_by_id", Some(&first), json!({"id": [one]})), (400, "owner is one of created_by_id".to_string()));
+    assert_eq!(refused(PORT, "PUT", "/my/object-deactivate/test", None, json!({"id": [one]})), (401, "token missing".to_string()));
+    for table in ["message", "users", "log_api"] {
+        assert_eq!(refused(PORT, "PUT", &format!("/my/object-deactivate/{table}"), Some(&first), json!({"id": [1]})), (400, format!("table '{table}' cannot be deactivated")));
+        assert_eq!(refused(PORT, "PUT", &format!("/admin/object-activate/{table}"), Some(&admin), json!({"id": [1]})), (400, format!("table '{table}' cannot be activated")));
+    }
+    // an admin route is by permission, each its own; a user switches no row on again
+    for action in ["deactivate", "activate"] {
+        assert_eq!(refused(PORT, "PUT", &format!("/admin/object-{action}/test"), Some(&first), json!({"id": [one]})), (403, "permission missing".to_string()));
+    }
+    assert_eq!(refused(PORT, "PUT", "/my/object-activate/test", Some(&first), json!({"id": [one]})), (404, "route not found".to_string()));
+    // another user's row answers like a row that is not there; one such row among several stops them all
+    assert_eq!(refuse(json!({"id": [other]})), (404, "row not found or already deactivated".to_string()));
+    assert_eq!(refuse(json!({"id": [999_999_999_999_i64]})), (404, "row not found or already deactivated".to_string()));
+    assert_eq!(refuse(json!({"id": [one, other, two]})), (404, "1 of 3 rows not found or already deactivated: nothing is changed".to_string()));
+    assert_eq!(off(), "0");
+
+    // the owner switches two rows off in one call: when, and by whom, are written
+    assert_eq!(mine(Some(&first), json!({"id": [one, two]})), (200, json!({"status": 1, "message": {"deactivated": 2}})));
+    assert_eq!((state(one), state(two), state(three)), (format!("true {first_id} {first_id}"), format!("true {first_id} {first_id}"), "false none none".to_string()));
+    // a row already off among the ones named stops them all
+    assert_eq!(refuse(json!({"id": [three, one]})), (404, "1 of 2 rows not found or already deactivated: nothing is changed".to_string()));
+    assert_eq!(refuse(json!({"id": [one]})), (404, "row not found or already deactivated".to_string()));
+    assert_eq!((off(), state(three)), ("2".to_string(), "false none none".to_string()));
+
+    // a read is unchanged: a row that is off is answered with its `deactivated_at`, and the caller leaves it out with a filter
+    let read = |filter: &str| call(PORT, "GET", &with_query("/my/object-read/test", &[("column", "id,deactivated_at"), ("order", "id"), ("filter", filter)]), Some(&first), Value::Null).1["message"]["rows"].clone();
+    let rows = read(&format!(r#"[["title","=","{mark}"]]"#));
+    assert!(rows.as_array().unwrap().len() == 3 && rows[0]["id"] == json!(one) && rows[0]["deactivated_at"].is_string() && rows[2]["deactivated_at"].is_null(), "{rows}");
+    assert_eq!(read(&format!(r#"[["title","=","{mark}"],["deactivated_at","is null"]]"#)), json!([{"id": three, "deactivated_at": null}]));
+
+    // one way: no create, update or import takes the two columns, on any tier
+    for column in ["deactivated_at", "deactivated_by_id"] {
+        let not_accepted = (400, format!("'{column}' is not accepted"));
+        assert_eq!(refused(PORT, "PUT", "/my/object-update/test", Some(&first), json!({"id": one, column: null})), not_accepted);
+        assert_eq!(refused(PORT, "PUT", "/admin/object-update/test", Some(&admin), json!({"id": one, column: null})), not_accepted);
+        assert_eq!(refused(PORT, "POST", "/my/object-create/test", Some(&first), json!({"title": mark, column: null})), not_accepted);
+        let (code, text) = send(PORT, "PUT", "/admin/object-import-update/test", &[("Authorization", &format!("Bearer {admin}")), ("Content-Type", "text/csv")], &format!("id,{column}\n{one},\n"));
+        assert_eq!((code, serde_json::from_str::<Value>(&text).unwrap()["message"].clone()), (400, json!(format!("'{column}' is not accepted"))));
+    }
+    assert_eq!(off(), "2");
+
+    // an admin switches rows on again: both columns are cleared; all or nothing here too
+    let admin_call = |action: &str, body: Value| call(PORT, "PUT", &format!("/admin/object-{action}/test"), Some(&admin), body);
+    assert_eq!(admin_call("activate", json!({"id": [one, three]})), (404, json!({"status": 0, "message": "1 of 2 rows not found or not deactivated: nothing is changed"})));
+    assert_eq!(admin_call("activate", json!({"id": [three]})), (404, json!({"status": 0, "message": "row not found or not deactivated"})));
+    assert_eq!(off(), "2");
+    assert_eq!(admin_call("activate", json!({"id": [two, one]})), (200, json!({"status": 1, "message": {"activated": 2}})));
+    assert_eq!((state(one), state(two), off()), ("false none 1".to_string(), "false none 1".to_string(), "0".to_string()));
+    // and off, any row, whoever made it
+    assert_eq!(admin_call("deactivate", json!({"id": [other, three]})), (200, json!({"status": 1, "message": {"deactivated": 2}})));
+    assert_eq!((state(other), state(three)), ("true 1 1".to_string(), "true 1 1".to_string()));
+
+    sql(&format!("DELETE FROM test WHERE title = '{mark}'"));
+    sql(&format!("BEGIN; ALTER TABLE users DISABLE TRIGGER electron_delete_disabled; DELETE FROM users WHERE id IN ({first_id}, {second_id}); ALTER TABLE users ENABLE TRIGGER electron_delete_disabled; COMMIT"));
+}
+
+// Logout: nothing is stored of a token, so the moment is written and every token made before it
+// stops: a refresh token, and an access token at once where the route reads the user.
+#[test]
+fn a_logout_ends_the_tokens_made_before_it() {
+    const PORT: u16 = 8088;
+    // a token is dated by the server and a logout by the database, so one made within the
+    // tolerance of the two clocks (TOKEN_CLOCK_TOLERANCE_SEC, 5) before a logout still passes:
+    // the test waits past it
+    const PAST_TOLERANCE_SEC: u64 = 7;
+    let deployment = Deployment::new("logout");
+    deployment.schema(include_str!("../schema.json"));
+    // one route of any logged-in user reads the user on every request; /my/profile stays by its token
+    let mut api: Value = serde_json::from_str(&api_unlogged()).unwrap();
+    api["GET /private/user-read"]["user_check_mode"] = json!("postgres");
+    deployment.api(&api.to_string());
+    let _server = deployment.serve(PORT);
+    let mark = format!("electron_test_logout_{}", std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos());
+    let tokens = |pair: &Value| (pair["message"]["access_token"].as_str().unwrap_or_else(|| panic!("no token: {pair}")).to_string(), pair["message"]["refresh_token"].as_str().unwrap().to_string());
+    let signup = |name: &str| {
+        let (code, pair) = call(PORT, "POST", "/signup", None, json!({"username": format!("{mark}_{name}"), "password": "password-1", "role": 2}));
+        assert_eq!(code, 200, "{pair}");
+        let (access, refresh) = tokens(&pair);
+        let id = call(PORT, "GET", "/my/profile", Some(&access), Value::Null).1["message"]["id"].as_i64().unwrap();
+        (access, refresh, id)
+    };
+    let ((access, refresh, id), (other_access, other_refresh, other_id), (third_access, _, third_id)) = (signup("a"), signup("b"), signup("c"));
+    let admin = root_token(PORT);
+    let read_by_row = |token: &str| call(PORT, "GET", "/private/user-read?limit=1", Some(token), Value::Null).0;
+    assert_eq!((read_by_row(&access), read_by_row(&other_access), read_by_row(&third_access)), (200, 200, 200));
+    assert_eq!(sql(&format!("SELECT (session_ended_at IS NULL)::text FROM users WHERE id = {id}")), ["true"]);
+    std::thread::sleep(Duration::from_secs(PAST_TOLERANCE_SEC));
+
+    // the user logs out: the refresh token made before is refused, and the access token at once
+    // where the user's row is read; where only the token is read it lives until it ends
+    assert_eq!(refused(PORT, "POST", "/my/logout", None, Value::Null), (401, "token missing".to_string()));
+    assert_eq!(call(PORT, "POST", "/my/logout", Some(&access), Value::Null), (200, json!({"status": 1, "message": "logged out"})));
+    let logged_out = (401, "logged out: log in again".to_string());
+    assert_eq!(refused(PORT, "POST", "/token-refresh", Some(&refresh), Value::Null), logged_out);
+    assert_eq!(refused(PORT, "GET", "/private/user-read?limit=1", Some(&access), Value::Null), logged_out);
+    assert_eq!(call(PORT, "GET", "/my/profile", Some(&access), Value::Null).0, 200);
+    // it is the user's own row alone, never a column a caller writes or another user reads
+    assert_eq!(refused(PORT, "PUT", "/my/profile-update", Some(&access), json!({"session_ended_at": null})), (400, "'session_ended_at' is not accepted".to_string()));
+    assert_eq!(refused(PORT, "PUT", "/admin/user-update", Some(&admin), json!({"id": id, "session_ended_at": null})), (400, "'session_ended_at' is not accepted".to_string()));
+    assert_eq!(refused(PORT, "GET", "/private/user-read?column=session_ended_at", Some(&other_access), Value::Null), (400, "column 'session_ended_at' cannot be read".to_string()));
+    // another user is not touched
+    assert_eq!((read_by_row(&other_access), call(PORT, "POST", "/token-refresh", Some(&other_refresh), Value::Null).0), (200, 200));
+    // logging in again gives tokens made after it, which work everywhere
+    let (code, pair) = call(PORT, "POST", "/login", None, json!({"username": format!("{mark}_a"), "password": "password-1", "role": 2}));
+    assert_eq!(code, 200, "{pair}");
+    let (access, refresh) = tokens(&pair);
+    assert_eq!((read_by_row(&access), call(PORT, "POST", "/token-refresh", Some(&refresh), Value::Null).0), (200, 200));
+
+    // an admin logs another user out, by its own permission
+    assert_eq!(refused(PORT, "PUT", "/admin/user-logout", Some(&access), json!({"id": other_id})), (403, "permission missing".to_string()));
+    assert_eq!(refused(PORT, "PUT", "/admin/user-logout", Some(&admin), json!({})), (400, "'id' is required".to_string()));
+    assert_eq!(refused(PORT, "PUT", "/admin/user-logout", Some(&admin), json!({"id": 999_999_999_999_i64})), (404, "user not found".to_string()));
+    assert_eq!(call(PORT, "PUT", "/admin/user-logout", Some(&admin), json!({"id": other_id})), (200, json!({"status": 1, "message": "logged out"})));
+    assert_eq!(refused(PORT, "POST", "/token-refresh", Some(&other_refresh), Value::Null), logged_out);
+    assert_eq!(refused(PORT, "GET", "/private/user-read?limit=1", Some(&other_access), Value::Null), logged_out);
+    assert_eq!(call(PORT, "GET", "/my/profile", Some(&other_access), Value::Null).0, 200);
+    assert_eq!(call(PORT, "POST", "/login", None, json!({"username": format!("{mark}_b"), "password": "password-1", "role": 2})).0, 200);
+    // the permission is the root user's from the start, like every route's that asks for one
+    let permission = api["PUT /admin/user-logout"]["id"].as_i64().unwrap();
+    assert_eq!(sql(&format!("SELECT (permissions @> ARRAY[{permission}]::int[])::text FROM users WHERE id = 1")), ["true"]);
+
+    // a changed password ends the access token the same way, where the user's row is read
+    assert_eq!(call(PORT, "PUT", "/admin/user-password-update", Some(&admin), json!({"id": third_id, "password": "password-2"})).0, 200);
+    assert_eq!(refused(PORT, "GET", "/private/user-read?limit=1", Some(&third_access), Value::Null), (401, "password changed: log in again".to_string()));
+    assert_eq!(call(PORT, "GET", "/my/profile", Some(&third_access), Value::Null).0, 200);
+
+    sql(&format!("BEGIN; ALTER TABLE users DISABLE TRIGGER electron_delete_disabled; DELETE FROM users WHERE id IN ({id}, {other_id}, {third_id}); ALTER TABLE users ENABLE TRIGGER electron_delete_disabled; COMMIT"));
 }

@@ -287,20 +287,34 @@ pub const OBJECT_BUFFER_STATEMENT_ROWS: usize = 1000;
 pub const OBJECT_BUFFER_ROWS_MAX: usize = 100_000;
 pub const OBJECT_BUFFER_STOP_TRIES: u32 = 3;
 pub const OBJECT_BUFFER_STOP_PAUSE_MS: u64 = 1000;
-// how many rows one call of an object delete route may name: enough for a page of selected rows,
-// and never a table (100 of the longest ids are about 2,000 characters of a query string)
-pub const OBJECT_DELETE_ID_MAX: usize = 100;
-// The same for `users`: written when the password changes, and when the user opens their profile.
+// how many rows one call of an object delete, deactivate or activate route may name: enough for a
+// page of selected rows, and never a table (100 of the longest ids are about 2,000 characters of
+// a delete's query string)
+pub const OBJECT_ID_MAX: usize = 100;
+// the key they are named under: in a delete's query string, in a deactivate's or activate's body
+pub const OBJECT_ID_KEY: &str = "id";
+// The two columns that say a row is switched off, and by whom. Only the routes that switch a row
+// off and on write them (object-deactivate, object-activate; for `users` its own routes), so no
+// object create, update or import takes either from a caller, on any table.
+pub const DEACTIVATED_AT_COLUMN: &str = "deactivated_at";
+pub const DEACTIVATED_BY_COLUMN: &str = "deactivated_by_id";
+pub const DEACTIVATED_COLUMN: [&str; 2] = [DEACTIVATED_AT_COLUMN, DEACTIVATED_BY_COLUMN];
+// the datatype each must have on a table written under an object-deactivate or object-activate route
+pub const DEACTIVATED_AT_DATATYPE: &str = "timestamptz";
+pub const DEACTIVATED_BY_DATATYPE: &str = "bigint";
+// The same for `users`: written when the password changes, when the user's sessions are ended
+// (logout), and when the user opens their profile.
 // `last_active_at` is written when the profile is opened, at most once in this long: opening it again sooner only reads
 pub const USERS_LAST_ACTIVE_SEC: i32 = 60;
-pub const USERS_SYSTEM_COLUMN: [&str; 2] = ["password_changed_at", "last_active_at"];
+pub const USERS_SYSTEM_COLUMN: [&str; 3] = ["password_changed_at", "session_ended_at", "last_active_at"];
 // What `access.json` must block on `users` for the two update routes (/my/profile-update,
 // /admin/user-update): each has its own route (the login name, the password, the role, the
 // permissions, deactivating and activating), so the server does not start when one is missing there.
 pub const USERS_UPDATE_BLOCKED_COLUMN: [&str; 7] = ["username", "password", "role", "permissions", "deactivated_at", "deactivated_by_id", "deactivated_reason"];
 
 // token (how long each lives is tunable: ACCESS_TOKEN_EXPIRE_SEC, REFRESH_TOKEN_EXPIRE_SEC)
-// a refresh token made up to this long before a password change still works: the two clocks differ
+// a token made up to this long before a password change or a logout still works: the two clocks
+// (the server's, which dates a token, and the database's, which dates the change) differ
 pub const TOKEN_CLOCK_TOLERANCE_SEC: u64 = 5;
 
 // log: the lines of `log_api`, held in memory and written together. Set for speed: a few big
@@ -376,8 +390,6 @@ pub const USERS_READ_BLOCKED_COLUMN: [&str; 1] = ["password"];
 // what /public/user-read and /private/user-read read of `users`: never a deactivated user
 // (`{t}` is the table's name in the statement)
 pub const USERS_ACTIVE_ONLY: &str = "{t}.\"deactivated_at\" IS NULL";
-// the column that says a user is deactivated: a user route that lets it be read answers them too
-pub const USERS_DEACTIVATED_AT: &str = "deactivated_at";
 
 // api
 pub const API_TITLE: &str = "Electron";

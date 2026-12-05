@@ -255,10 +255,6 @@ impl Failure {
     }
 }
 
-// an answer with this is one caller's file, with its name: the cache keeps only a body and its type
-#[derive(Clone)]
-pub(crate) struct Unkept;
-
 /// What a route in code answers.
 pub struct Answer(Result<axum::response::Response, String>);
 
@@ -279,7 +275,6 @@ impl Answer {
             let Some(named) = named else { return Answer(Err(format!("'{name}' is not a file name (plain letters, digits and signs, no quote or slash)"))) };
             response.headers_mut().insert(header::CONTENT_DISPOSITION, named);
             response.headers_mut().insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
-            response.extensions_mut().insert(Unkept);
         }
         Answer(Ok(response))
     }

@@ -341,11 +341,12 @@ async fn answer(app: &App, entry: &Entry, address: IpAddr, mut request: Request,
     }
 
     // 5. the route; its answer is kept when it is a plain 200 (one the route compressed itself
-    // fits only the callers that asked for it, so it is not kept; nor is a file a project's code
-    // names, since only a body and its type are kept). A JSON answer is compressed
-    // here, once, and every caller that reads gzip is sent that
+    // fits only the callers that asked for it, so it is not kept; nor is a download, an export or
+    // a file a project's code names: only a body and its type are kept, so it would be served
+    // again without its file name, and an export is passed on as it arrives, never held). A JSON
+    // answer is compressed here, once, and every caller that reads gzip is sent that
     let response = caught(next.run(request)).await;
-    if response.status() != StatusCode::OK || response.headers().contains_key(header::CONTENT_ENCODING) || response.extensions().get::<crate::project::Unkept>().is_some() {
+    if !is_kept(&response) {
         return response;
     }
     let (parts, body) = response.into_parts();
@@ -361,6 +362,11 @@ async fn answer(app: &App, entry: &Entry, address: IpAddr, mut request: Request,
         }
         Err(_) => Failure::new(StatusCode::INTERNAL_SERVER_ERROR, "something went wrong").into_response(),
     }
+}
+
+// Whether a route's answer may be kept by the cache: a plain 200 that is not a download.
+fn is_kept(response: &Response) -> bool {
+    response.status() == StatusCode::OK && !response.headers().contains_key(header::CONTENT_ENCODING) && !response.headers().contains_key(header::CONTENT_DISPOSITION)
 }
 
 // The address of whoever made the request. Directly reached, it is the connecting address, and
@@ -396,6 +402,7 @@ async fn caught(route: impl std::future::Future<Output = Response>) -> Response 
 // Every user is checked the same way; nobody skips a check.
 async fn user_check(app: &App, entry: &Entry, headers: &HeaderMap) -> Result<User, Failure> {
     let claims = token::decode(&app.config.config_token_secret_key, bearer(headers)?, token::Kind::Access, token::now_sec()).map_err(|message| Failure::new(StatusCode::UNAUTHORIZED, message))?;
+    let made_at = claims.iat;
     let mut user = User { id: claims.id, role: claims.role, permissions: claims.permissions };
     if entry.user_check_mode == Some(UserCheckMode::Postgres) {
         let failed = |error: String| {
@@ -403,10 +410,14 @@ async fn user_check(app: &App, entry: &Entry, headers: &HeaderMap) -> Result<Use
             Failure::new(StatusCode::SERVICE_UNAVAILABLE, "postgres cannot be reached")
         };
         let client = app.shared.get(crate::postgres::Lane::Keyed).await.map_err(failed)?;
-        let found = crate::postgres::rows(&client, "SELECT role, permissions, deactivated_at IS NOT NULL FROM users WHERE id = $1", &[(&user.id, tokio_postgres::types::Type::INT8)]).await.map_err(|error| failed(error.to_string()))?;
+        let found = crate::postgres::rows(&client, &format!("SELECT role, permissions, deactivated_at IS NOT NULL, {} FROM users WHERE id = $1", token::ENDED_SQL), &[(&user.id, tokio_postgres::types::Type::INT8)]).await.map_err(|error| failed(error.to_string()))?;
         let row = found.first().ok_or_else(|| Failure::new(StatusCode::UNAUTHORIZED, "token invalid"))?;
         if row.get::<_, bool>(2) {
             return Err(Failure::new(StatusCode::FORBIDDEN, "account deactivated"));
+        }
+        // the row is read anyway, so a token ended by a password change or a logout stops here at once
+        if let Some(message) = token::ended(made_at, row.get(3), row.get(4)) {
+            return Err(Failure::new(StatusCode::UNAUTHORIZED, message));
         }
         (user.role, user.permissions) = (row.get(0), row.get(1));
     }
@@ -576,6 +587,18 @@ mod tests {
         assert_eq!(answered.status(), StatusCode::OK);
         let crashed = caught(async { panic!("a crash inside a route") }).await;
         assert_eq!(crashed.status(), StatusCode::INTERNAL_SERVER_ERROR);
+    }
+
+    // The cache keeps a body and its type only, so an answer that is more than that is not kept:
+    // a download (its file name is a header), one already compressed, one that failed.
+    #[test]
+    fn a_download_is_never_kept_by_the_cache() {
+        let plain = ([(header::CONTENT_TYPE, "text/csv; charset=utf-8")], "id\n1\n").into_response();
+        assert!(is_kept(&plain));
+        let download = ([(header::CONTENT_TYPE, "text/csv; charset=utf-8"), (header::CONTENT_DISPOSITION, "attachment; filename=\"test.csv\"")], "id\n1\n").into_response();
+        assert!(!is_kept(&download));
+        assert!(!is_kept(&([(header::CONTENT_ENCODING, "gzip")], "x").into_response()));
+        assert!(!is_kept(&StatusCode::NOT_FOUND.into_response()));
     }
 
     #[test]

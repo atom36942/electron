@@ -7,7 +7,7 @@ use hmac::{Hmac, KeyInit, Mac};
 use serde::{Deserialize, Serialize};
 use sha2::Sha256;
 
-use crate::constant::tuned;
+use crate::constant::{tuned, TOKEN_CLOCK_TOLERANCE_SEC};
 
 // {"alg":"HS256","typ":"JWT"}
 const HEAD: &str = "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9";
@@ -82,6 +82,22 @@ pub fn decode(secret: &str, token: &str, kind: Kind, now: u64) -> Result<Claims,
     Ok(claims)
 }
 
+// When a user's tokens were last ended, as two columns of a statement that reads `users`: the
+// password change and the logout, each in seconds, 0 for never.
+pub const ENDED_SQL: &str = "COALESCE(extract(epoch FROM password_changed_at)::bigint, 0), COALESCE(extract(epoch FROM session_ended_at)::bigint, 0)";
+
+// Nothing is stored, so a token is ended by its date: one made (`iat`) before the user's last
+// password change or logout no longer counts, and this says which, for the 401. The token is
+// dated by the server's clock and the change by the database's, so a token up to
+// TOKEN_CLOCK_TOLERANCE_SEC older than the change still passes.
+pub fn ended(iat: u64, password_changed: i64, session_ended: i64) -> Option<&'static str> {
+    let is_before = |changed: i64| u64::try_from(changed).unwrap_or(0) > iat + TOKEN_CLOCK_TOLERANCE_SEC;
+    if is_before(password_changed) {
+        return Some("password changed: log in again");
+    }
+    is_before(session_ended).then_some("logged out: log in again")
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -102,5 +118,20 @@ mod tests {
         assert_eq!(decode(SECRET, &forged, Kind::Access, 1001), Err("token invalid"));
         assert_eq!(decode(SECRET, "nothing", Kind::Access, 1001), Err("token invalid"));
         assert_eq!(decode(SECRET, &pair.access_token, Kind::Access, pair.access_token_expires_at), Err("token expired"));
+    }
+
+    // A token is ended by a password change or a logout dated after it, past the clocks' tolerance.
+    #[test]
+    fn a_token_made_before_a_password_change_or_a_logout_is_ended() {
+        let past = i64::try_from(1000 + TOKEN_CLOCK_TOLERANCE_SEC).unwrap();
+        assert_eq!(ended(1000, 0, 0), None);
+        assert_eq!(ended(1000, 999, 990), None);
+        // within the tolerance the token still passes; one second past it, it does not
+        assert_eq!(ended(1000, past, past), None);
+        assert_eq!(ended(1000, past + 1, 0), Some("password changed: log in again"));
+        assert_eq!(ended(1000, 0, past + 1), Some("logged out: log in again"));
+        assert_eq!(ended(1000, past + 1, past + 1), Some("password changed: log in again"));
+        // a token made after both is not ended
+        assert_eq!(ended(2000, past + 1, past + 1), None);
     }
 }

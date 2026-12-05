@@ -8,8 +8,8 @@ use axum::http::StatusCode;
 use tokio_postgres::error::SqlState;
 use tokio_postgres::types::{ToSql, Type};
 
-use crate::function::access::Access;
-use crate::constant::{OBJECT_BUFFERED, CREATOR_COLUMN, OBJECT_LIST_KEY, OBJECT_LIST_MAX, IMPORT_ROW_MAX, IMPORT_TABLE, OBJECT_DELETE_ID_MAX, SYSTEM_COLUMN, UPDATER_COLUMN};
+use crate::function::access::{Access, Write};
+use crate::constant::{OBJECT_BUFFERED, CREATOR_COLUMN, DEACTIVATED_AT_COLUMN, DEACTIVATED_BY_COLUMN, DEACTIVATED_COLUMN, OBJECT_ID_KEY, OBJECT_LIST_KEY, OBJECT_LIST_MAX, IMPORT_ROW_MAX, IMPORT_TABLE, OBJECT_ID_MAX, SYSTEM_COLUMN, UPDATER_COLUMN};
 use crate::router::input::{Body, Field, Input, Kind};
 use crate::router::response::Failure;
 use crate::postgres::schema::Schema;
@@ -17,8 +17,10 @@ use crate::AppState;
 
 // A table as a write route takes it, made once at startup.
 pub struct Writable {
-    // the body: every column of the table but the ones Electron fills itself and the blocked
-    // ones; for an update also the table's key, which says which row
+    // the body: every column of the table but the ones Electron fills itself, the two that say
+    // a row is switched off (`DEACTIVATED_COLUMN`: their own routes write them) and the blocked
+    // ones; for an update also the table's key, which says which row. None where the route
+    // switches rows off or on: it takes their keys alone
     input: Input,
     // the row answered, as the tier reads the table
     row: String,
@@ -30,6 +32,8 @@ pub struct Writable {
     // the table has `created_by_id`, `updated_by_id`: set to the caller, where there is one
     is_creator_set: bool,
     is_updater_set: bool,
+    // the table has `deactivated_by_id`: set to the caller who switches a row off
+    is_deactivator_set: bool,
     // the table's `buffer_rows` under a create route: it may be written later, this many at once
     buffer_rows: Option<usize>,
 }
@@ -49,22 +53,25 @@ impl Writable {
 pub type Writables = HashMap<&'static str, HashMap<String, Writable>>;
 
 // `routes`: each write route with the read route of its tier (whose blocked columns the answer
-// leaves out; a table the tier does not read answers only its key) and whether it changes a row
-// that is there, named by the table's key.
-pub fn writables(access: &Access, schema: &Schema, routes: &[(&'static str, &'static str, bool)]) -> Writables {
+// leaves out; a table the tier does not read answers only its key) and what it does with the
+// rows: anything but a create names rows that are there by the table's key.
+pub fn writables(access: &Access, schema: &Schema, routes: &[(&'static str, &'static str, Write)]) -> Writables {
     let mut all = Writables::new();
-    for (route, read, is_keyed) in routes {
+    for (route, read, write) in routes {
         let mut tables = HashMap::new();
         for (name, rule) in access.get(*route).into_iter().flatten() {
             let Some(table) = schema.table.get(name.as_str()) else { continue };
             let key = match table.primary_key.as_slice() {
-                [key] if *is_keyed => Some(key.clone()),
+                [key] if *write != Write::Create => Some(key.clone()),
                 _ => None,
             };
             // kept for as long as the server runs, like the routes themselves
             let field = |name: &str, datatype: &str, is_required: bool| Field { name: Box::leak(name.to_string().into_boxed_str()), kind: Kind::of(datatype), is_required, default: None, options: &[] };
             let mut fields: Vec<Field> = table.column.iter().filter(|column| key.as_ref() == Some(&column.name)).map(|column| field(&column.name, &column.datatype, true)).collect();
-            fields.extend(table.column.iter().filter(|column| !SYSTEM_COLUMN.contains(&column.name.as_str()) && !rule.blocked_column.contains(&column.name) && key.as_ref() != Some(&column.name)).map(|column| field(&column.name, &column.datatype, false)));
+            fields.extend(table.column.iter().filter(|column| !SYSTEM_COLUMN.contains(&column.name.as_str()) && !DEACTIVATED_COLUMN.contains(&column.name.as_str()) && !rule.blocked_column.contains(&column.name) && key.as_ref() != Some(&column.name)).map(|column| field(&column.name, &column.datatype, false)));
+            if *write == Write::Switch {
+                fields.clear();
+            }
             let hidden: Vec<String> = match access.get(*read).and_then(|entry| entry.get(name)) {
                 Some(readable) => readable.blocked_column.clone(),
                 None => table.column.iter().map(|column| column.name.clone()).filter(|column| !table.primary_key.contains(column)).collect(),
@@ -81,6 +88,7 @@ pub fn writables(access: &Access, schema: &Schema, routes: &[(&'static str, &'st
                     owner: rule.owner_column.clone().unwrap_or_default(),
                     is_creator_set: has(CREATOR_COLUMN),
                     is_updater_set: has(UPDATER_COLUMN),
+                    is_deactivator_set: has(DEACTIVATED_BY_COLUMN),
                     buffer_rows: rule.buffer_rows,
                 },
             );
@@ -268,15 +276,15 @@ pub async fn update(app: &AppState, route: &str, table: &str, body: &str, caller
 }
 
 // The rows named by the table's key, removed: `ids` is the keys, comma separated, at most
-// `OBJECT_DELETE_ID_MAX`. All or nothing: when one is not there, or on a /my route is not the
+// `OBJECT_ID_MAX`. All or nothing: when one is not there, or on a /my route is not the
 // caller's (`owner`, as for an update), nothing is removed. Answers how many were.
 pub async fn delete(app: &AppState, route: &str, table: &str, ids: &str, caller: i64, owner: Option<Option<&str>>) -> Result<usize, Failure> {
     let writable = writable(app, route, table, "deleted from")?;
     let key = writable.key.as_deref().ok_or_else(|| refuse(format!("table '{table}' cannot be deleted from")))?;
     let owner = owner.map(|named| owner_of(&writable.owner, named)).transpose()?;
     let keys: Vec<&str> = ids.split(',').map(str::trim).collect();
-    if keys.len() > OBJECT_DELETE_ID_MAX {
-        return Err(refuse(format!("'{key}' holds at most {OBJECT_DELETE_ID_MAX} values")));
+    if keys.len() > OBJECT_ID_MAX {
+        return Err(refuse(format!("'{key}' holds at most {OBJECT_ID_MAX} values")));
     }
     let is_number = Kind::of(&writable.key_datatype) == Kind::Int;
     for (position, value) in keys.iter().enumerate() {
@@ -310,6 +318,86 @@ pub async fn delete(app: &AppState, route: &str, table: &str, ids: &str, caller:
         return Err(Failure::new(StatusCode::NOT_FOUND, message));
     }
     Ok(removed)
+}
+
+// What a switch does to the rows it names.
+#[derive(Clone, Copy, PartialEq)]
+pub enum Switch {
+    Off,
+    On,
+}
+
+// The keys a switch's body names (`{"id": [5, 6, 7]}`), each as text for Postgres to turn into
+// the key's type: 1 to `OBJECT_ID_MAX`, each a value of the key's kind, each once.
+fn keys_given(ids: &[serde_json::Value], is_number: bool) -> Result<Vec<String>, Failure> {
+    if ids.is_empty() || ids.len() > OBJECT_ID_MAX {
+        return Err(refuse(format!("'{OBJECT_ID_KEY}' holds 1 to {OBJECT_ID_MAX} values")));
+    }
+    let mut keys: Vec<String> = Vec::with_capacity(ids.len());
+    for value in ids {
+        let key = match value {
+            serde_json::Value::Number(number) if number.is_i64() || number.is_u64() => number.to_string(),
+            serde_json::Value::String(text) if !is_number && !text.trim().is_empty() => text.clone(),
+            _ => return Err(refuse(format!("'{OBJECT_ID_KEY}' is a list of {}", if is_number { "whole numbers" } else { "values" }))),
+        };
+        if keys.contains(&key) {
+            return Err(refuse(format!("'{OBJECT_ID_KEY}' names {key} twice")));
+        }
+        keys.push(key);
+    }
+    Ok(keys)
+}
+
+// The rows named by the table's key, switched off (`deactivated_at` is now, `deactivated_by_id`
+// the caller where the table has it) or on again (both cleared). All or nothing: when one is not
+// there, on a /my route is not the caller's (`owner`, as for an update), or is already as wanted,
+// nothing is changed. `updated_by_id` is the caller, as for an update. Answers how many were.
+pub async fn switch(app: &AppState, route: &str, table: &str, ids: &[serde_json::Value], to: Switch, caller: i64, owner: Option<Option<&str>>) -> Result<usize, Failure> {
+    let (action, already) = match to {
+        Switch::Off => ("deactivated", "already deactivated"),
+        Switch::On => ("activated", "not deactivated"),
+    };
+    let writable = writable(app, route, table, action)?;
+    let key = writable.key.as_deref().ok_or_else(|| refuse(format!("table '{table}' cannot be {action}")))?;
+    let owner = owner.map(|named| owner_of(&writable.owner, named)).transpose()?;
+    let keys = keys_given(ids, Kind::of(&writable.key_datatype) == Kind::Int)?;
+    let (now, by, state) = match to {
+        Switch::Off => ("now()", "$3::bigint", "IS NULL"),
+        Switch::On => ("NULL", "NULL", "IS NOT NULL"),
+    };
+    let mut sets = vec![format!("\"{DEACTIVATED_AT_COLUMN}\" = {now}")];
+    if writable.is_deactivator_set {
+        sets.push(format!("\"{DEACTIVATED_BY_COLUMN}\" = {by}"));
+    }
+    if writable.is_updater_set {
+        sets.push(format!("\"{UPDATER_COLUMN}\" = $3::bigint"));
+    }
+    // one statement, so all or nothing: the rows are changed only when every key named is found
+    // in the state it is to leave (and, on /my, is the caller's)
+    let found = |alias: &str| format!("{alias}.\"{key}\" = ANY(($1::text[])::{}[]) AND {alias}.\"{DEACTIVATED_AT_COLUMN}\" {state}{}", writable.key_datatype, owner.map(|column| format!(" AND {alias}.\"{column}\" = $3::bigint")).unwrap_or_default());
+    // (counted as they are locked, so one that another request changes at the same moment makes
+    // the count fall short and nothing is changed)
+    let statement = format!("UPDATE \"{table}\" AS t SET {} WHERE {} AND (SELECT count(*) FROM (SELECT 1 FROM \"{table}\" c WHERE {} FOR UPDATE) locked) = $2::bigint RETURNING 1", sets.join(", "), found("t"), found("c"));
+    let named = i64::try_from(keys.len()).unwrap_or(i64::MAX);
+    // the caller is a value only of a statement that names them
+    let is_caller_named = statement.contains("$3::bigint");
+    let client = client(app).await?;
+    let values: &[(&(dyn ToSql + Sync), Type)] = if is_caller_named { &[(&keys, Type::TEXT_ARRAY), (&named, Type::INT8), (&caller, Type::INT8)] } else { &[(&keys, Type::TEXT_ARRAY), (&named, Type::INT8)] };
+    let changed = crate::postgres::rows(&client, &statement, values).await.map_err(refused)?.len();
+    if changed != keys.len() {
+        // a row that is not the caller's answers like a row that is not there: nothing is told of
+        // it. Of several, how many were not found is counted only now, when the call has failed.
+        let message = if keys.len() == 1 {
+            format!("row not found or {already}")
+        } else {
+            // the same values as the update, so each is named here too though it decides nothing
+            let unused = if is_caller_named { " AND $3::bigint IS NOT NULL" } else { "" };
+            let there: i64 = crate::postgres::rows(&client, &format!("SELECT count(*) FROM \"{table}\" c WHERE {} AND $2::bigint IS NOT NULL{unused}", found("c")), values).await.map_err(refused)?.first().map_or(0, |row| row.get(0));
+            format!("{} of {} rows not found or {already}: nothing is changed", named - there, keys.len())
+        };
+        return Err(Failure::new(StatusCode::NOT_FOUND, message));
+    }
+    Ok(changed)
 }
 
 // What an import does with the rows of its file.
@@ -432,5 +520,50 @@ fn refused_line(error: tokio_postgres::Error) -> Failure {
     match line {
         Some(line) => refuse(format!("line {line}: {}", database.message())),
         None => refuse(database.message().to_string()),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::function::access::{ADMIN_OBJECT_ACTIVATE, ADMIN_OBJECT_DEACTIVATE, MY_OBJECT_DEACTIVATE, WRITE_ROUTE};
+
+    // The two columns that say a row is switched off are written by their own routes alone: no
+    // create, update or import takes them, on any table, and a switch takes no column at all.
+    #[test]
+    fn no_object_write_takes_the_columns_that_switch_a_row_off() {
+        let schema = crate::postgres::schema::read(&crate::core::repo_schema()).expect("the repo's schema.json is accepted");
+        let access = crate::function::access::parse(&crate::core::repo_access(), &schema).expect("the repo's access.json is accepted");
+        let all = writables(&access, &schema, &WRITE_ROUTE);
+        assert!(DEACTIVATED_COLUMN.iter().all(|name| schema.table["test"].column.iter().any(|column| column.name == *name)));
+        for (route, _, write) in WRITE_ROUTE {
+            let table = &all[route]["test"];
+            let names: Vec<&str> = table.fields().iter().map(|field| field.name).collect();
+            assert!(!names.iter().any(|name| DEACTIVATED_COLUMN.contains(name)), "{route}: {names:?}");
+            assert_eq!(names.contains(&"title"), write != Write::Switch, "{route}");
+            assert_eq!(table.key.as_deref(), (write != Write::Create).then_some("id"), "{route}");
+        }
+        for route in [MY_OBJECT_DEACTIVATE, ADMIN_OBJECT_DEACTIVATE, ADMIN_OBJECT_ACTIVATE] {
+            let table = &all[route]["test"];
+            assert!(table.fields().is_empty() && table.is_deactivator_set && table.is_updater_set, "{route}");
+            assert_eq!(table.owner().len(), usize::from(route == MY_OBJECT_DEACTIVATE), "{route}");
+        }
+    }
+
+    // The keys a switch names: 1 to OBJECT_ID_MAX, each of the key's kind, each once.
+    #[test]
+    fn the_keys_a_switch_names_are_checked() {
+        let given = |ids: serde_json::Value, is_number: bool| keys_given(ids.as_array().expect("a list"), is_number).map_err(|failure| failure.1);
+        assert_eq!(given(serde_json::json!([5, 6, 7]), true), Ok(vec!["5".to_string(), "6".to_string(), "7".to_string()]));
+        assert_eq!(given(serde_json::json!(["a-1", 2]), false), Ok(vec!["a-1".to_string(), "2".to_string()]));
+        let most = format!("'id' holds 1 to {OBJECT_ID_MAX} values");
+        assert_eq!(given(serde_json::json!([]), true), Err(most.clone()));
+        assert_eq!(given(serde_json::Value::Array((0..=OBJECT_ID_MAX).map(serde_json::Value::from).collect()), true), Err(most));
+        assert!(given(serde_json::Value::Array((1..=OBJECT_ID_MAX).map(serde_json::Value::from).collect()), true).is_ok());
+        for wrong in [serde_json::json!(["5"]), serde_json::json!([5.5]), serde_json::json!([null]), serde_json::json!([[5]])] {
+            assert_eq!(given(wrong, true), Err("'id' is a list of whole numbers".to_string()));
+        }
+        assert_eq!(given(serde_json::json!([" "]), false), Err("'id' is a list of values".to_string()));
+        assert_eq!(given(serde_json::json!([5, 6, 5]), true), Err("'id' names 5 twice".to_string()));
     }
 }

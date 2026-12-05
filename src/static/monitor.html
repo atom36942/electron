@@ -402,10 +402,10 @@ const PAGE = { key: "monitor", title: "Monitor", hasLogin: true, idb: false,
 /* ==== page: account ==== */
 // The account part of the page: the page sets PAGE just above this block and calls Page.start() last.
 // localStorage[PAGE.key] = {v, token, user, synced_at, tab, settings}; IndexedDB database PAGE.key, store "cache", records {name, user_id, saved_at, data}.
-// Logged in means a valid token object; the user comes from GET /my/profile and is checked on every sync; Sync runs every 3 hours and from the account menu; logout clears everything in every tab.
+// Logged in means a valid token object; the user comes from GET /my/profile and is checked on every sync; Sync runs every 3 hours and from the account menu; logout ends the user's sessions on the server (POST /my/logout) and clears everything in every tab.
 // Without a login the page still works (the routes that need no token); PAGE.login opens its login (the runner of the login route).
 const Page = (() => {
-  const STORAGE_KEY = PAGE.key, STORAGE_VERSION = 1, IDB_STORE = "cache", IDB_VERSION = 2, SYNC_EVERY_MS = 3 * 3600 * 1000;
+  const STORAGE_KEY = PAGE.key, STORAGE_VERSION = 1, IDB_STORE = "cache", IDB_VERSION = 2, SYNC_EVERY_MS = 3 * 3600 * 1000, LOGOUT_WAIT_MS = 5000;
   const EXPIRED = "Your session has expired. Please log in again.";
   const el = id => document.getElementById(id);
   const esc = v => String(v ?? "").replace(/[&<>"']/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c]);
@@ -739,7 +739,16 @@ const Page = (() => {
     try { const token = await api("/my/password-update", { method: "PUT", body: JSON.stringify({ password: value }) }); if (loginValid(token)) save({ token }); profileOpen("login"); toast("Password updated") }
     catch (failure) { dialogError(failure.message); if (el("pwSave")) el("pwSave").disabled = false }
   };
-  const logoutOpen = () => dialog({ title: "Logout?", body: '<p class="confirm-text">Are you sure you want to logout?</p>', actions: '<button type="button" id="logoutCancel">Cancel</button><button type="button" class="primary" id="logoutConfirm">Logout</button>', on: { logoutCancel: dialogClose, logoutConfirm: () => logOut("") } });
+  const logoutOpen = () => dialog({ title: "Logout?", body: '<p class="confirm-text">Are you sure you want to logout?</p>', actions: '<button type="button" id="logoutCancel">Cancel</button><button type="button" class="primary" id="logoutConfirm">Logout</button>', on: { logoutCancel: dialogClose, logoutConfirm: logoutRun } });
+  // the user's own logout: the server is told first (POST /my/logout ends every token made before, so a copied token stops too), then the page forgets its own.
+  // An answer that does not come within LOGOUT_WAIT_MS, or a refusal, never keeps the user logged in here
+  const logoutRun = async () => {
+    const token = read().token;
+    dialogLock(true);
+    if (loginValid(token)) await fetch("/my/logout", { method: "POST", headers: { Authorization: `Bearer ${token.access_token}` }, signal: AbortSignal.timeout(LOGOUT_WAIT_MS) }).catch(() => {});
+    dialogLock(false);
+    logOut("");
+  };
 
   /* -- Settings: one row per setting, each a choice of a few options, applied at once and saved in this page's localStorage key ("settings", removed at logout) -- */
   // Theme: Dark (the default), Light, or System (the computer's mode); Density: Comfortable (the default) or Compact. The theme block applies them.
