@@ -12,7 +12,8 @@ pub const API: &str = include_str!("api.json");
 pub const ACCESS: &str = include_str!("access.json");
 
 // the keys of a project's schema.json, and what it may add to a table of Electron's
-const SCHEMA_KEY: [&str; 4] = ["extension", "table", "extend", "sql"];
+const SCHEMA_KEY: [&str; 5] = ["extension", "table", "extend", "label", "sql"];
+const LABEL_DATATYPE: [&str; 3] = ["smallint", "integer", "bigint"];
 const EXTEND_KEY: [&str; 4] = ["column", "unique", "index", "check"];
 const ID_KEY: &str = "id";
 
@@ -107,6 +108,49 @@ pub fn schema(project: &str) -> Result<String, Vec<String>> {
     Ok(Value::Object(whole).to_string())
 }
 
+// The words for the codes a column holds (`"task": {"status": {"1": "To do"}}`), Electron's and the
+// project's together: what `GET /info` gives a page, so no page writes them itself. They are not
+// SQL: nothing in the database changes with them. A column named must be there and hold whole
+// numbers; a code Electron already names keeps its word.
+pub fn label(project: &str, schema: &crate::postgres::schema::Schema) -> Result<Value, Vec<String>> {
+    let mut whole = match own(SCHEMA).remove("label") {
+        Some(Value::Object(label)) => label,
+        _ => Map::new(),
+    };
+    let Some(Value::Object(tables)) = written(project, "schema")?.remove("label") else { return Err(vec!["'label' must be an object of tables".to_string()]) };
+    let mut errors = Vec::new();
+    for (table, columns) in tables {
+        let Value::Object(columns) = columns else {
+            errors.push(format!("label '{table}' must be an object of columns"));
+            continue;
+        };
+        for (column, codes) in columns {
+            let datatype = schema.table.get(&table).and_then(|found| found.column.iter().find(|other| other.name == column)).map(|found| found.datatype.as_str());
+            let Value::Object(codes) = codes else {
+                errors.push(format!("label '{table}.{column}' must be an object of codes and their words"));
+                continue;
+            };
+            match datatype {
+                None => errors.push(format!("label '{table}.{column}': the table has no such column")),
+                Some(datatype) if !LABEL_DATATYPE.contains(&datatype) => errors.push(format!("label '{table}.{column}': a column with labels holds whole numbers ({}), not {datatype}", LABEL_DATATYPE.join(", "))),
+                Some(_) => {}
+            }
+            let held = whole.entry(table.clone()).or_insert_with(|| Value::Object(Map::new())).as_object_mut().and_then(|held| held.entry(column.clone()).or_insert_with(|| Value::Object(Map::new())).as_object_mut());
+            let Some(held) = held else { continue };
+            for (code, word) in codes {
+                if code.parse::<i64>().is_err() || !word.as_str().is_some_and(|word| !word.trim().is_empty()) {
+                    errors.push(format!("label '{table}.{column}': '{code}' must be a whole number with its word as text"));
+                } else if held.contains_key(&code) {
+                    errors.push(format!("label '{table}.{column}': code {code} is Electron's own ({})", held[&code]));
+                } else {
+                    held.insert(code, word);
+                }
+            }
+        }
+    }
+    if errors.is_empty() { Ok(Value::Object(whole)) } else { Err(errors) }
+}
+
 // `api.json`. A project writes a route of Electron's only to change it, with only the keys it
 // changes (`{"is_active": false}`); the route's id is Electron's and stays. Any other key is a
 // route of the project's own, written whole.
@@ -166,7 +210,7 @@ pub fn repo_access() -> String {
 mod tests {
     use super::*;
 
-    const PLAIN: &str = r#"{"extension": [], "table": {}, "extend": {}, "sql": {}}"#;
+    const PLAIN: &str = r#"{"extension": [], "table": {}, "extend": {}, "label": {}, "sql": {}}"#;
 
     fn with(key: &str, value: &str) -> String {
         let mut file: Value = serde_json::from_str(PLAIN).unwrap();
@@ -200,11 +244,21 @@ mod tests {
         assert!(refused(&with("extend", r#"{"users": {"column": [{"name": "password"}], "unique": [], "index": [], "check": []}}"#)).contains(r#"extend 'users': column "password" is Electron's own"#));
         assert!(refused(&with("extend", r#"{"users": {"column": [], "primary_key": []}}"#)).contains("extend 'users': unknown key 'primary_key'"));
         assert!(refused(&with("extend", r#"{"users": {"column": []}}"#)).contains("extend 'users': missing list 'index'"));
-        assert!(refused(r#"{"extension": [], "table": {}, "sql": {}, "control": {}}"#).contains("missing key 'extend'; unknown key 'control'"));
+        assert!(refused(r#"{"extension": [], "table": {}, "label": {}, "sql": {}, "control": {}}"#).contains("missing key 'extend'; unknown key 'control'"));
         // an extension a project names is added, and what holds for the whole database stays Electron's
         let whole: Value = serde_json::from_str(&schema(&with("extension", r#"["pg_trgm"]"#)).unwrap()).unwrap();
         assert_eq!(whole["control"], serde_json::json!({"extension": ["pg_trgm"], "is_updated_at_set": true, "is_truncate_disabled": true, "is_root_user_set": true}));
         assert!(refused("[]").contains("not a valid schema: expected an object"));
+    }
+
+    #[test]
+    fn the_words_for_codes_are_electrons_and_the_projects_together() {
+        let schema = crate::postgres::schema::read(&schema(PLAIN).unwrap()).unwrap();
+        assert_eq!(label(PLAIN, &schema).unwrap(), serde_json::json!({"users": {"role": {"1": "Admin"}}}));
+        assert_eq!(label(&with("label", r#"{"users": {"role": {"2": "General"}}}"#), &schema).unwrap(), serde_json::json!({"users": {"role": {"1": "Admin", "2": "General"}}}));
+        let refused = |text: &str| label(&with("label", text), &schema).unwrap_err().join("; ");
+        assert!(refused(r#"{"users": {"role": {"1": "Boss"}}}"#).contains(r#"label 'users.role': code 1 is Electron's own ("Admin")"#));
+        assert!(refused(r#"{"users": {"city": {"1": "a"}, "username": {"1": "a"}, "role": {"x": "a", "3": ""}}}"#).contains("label 'users.city': the table has no such column; label 'users.username': a column with labels holds whole numbers (smallint, integer, bigint), not text; label 'users.role': 'x' must be a whole number with its word as text; label 'users.role': '3' must be a whole number"));
     }
 
     #[test]

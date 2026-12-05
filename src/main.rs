@@ -24,6 +24,8 @@ pub struct AppState {
     pub api: middleware::Api,
     pub signup_role: Vec<i16>,
     pub openapi: response::Kept,
+    // what `GET /info` answers: the same for every caller until the next start
+    pub info: response::Kept,
     // every page by its name, and every file of the project's `page` folder by its path
     pub page: std::collections::HashMap<String, response::Kept>,
     pub file: std::collections::HashMap<String, response::Kept>,
@@ -60,7 +62,7 @@ async fn main() {
         Some(other) => stop(&[format!("'{other}' is not a command: start with no word to serve, with '{}' to see what a start would change in the database, or with '{}' to see what every project inherits", constant::COMMAND_SCHEMA_PLAN, constant::COMMAND_CORE)]),
     };
     // 1. the settings
-    let load::Loaded { config, source, postgres_schema, api, access, route, signup_role } = match load::read(&router::keys()) {
+    let load::Loaded { config, source, postgres_schema, label, api, access, route, signup_role } = match load::read(&router::keys()) {
         Ok(loaded) => loaded,
         Err(errors) => stop(&errors),
     };
@@ -147,8 +149,9 @@ async fn main() {
     let port = port_read();
     let read: std::collections::HashMap<&'static str, read::Tables> = access::READ_ROUTE.iter().map(|(route, users_only)| (*route, access::read_tables(&access, &postgres_schema, route, *users_only))).collect();
     let write = object::writables(&access, &postgres_schema, &access::WRITE_ROUTE);
+    let info = response::Kept::new(serde_json::json!({"status": 1, "message": {"version": env!("CARGO_PKG_VERSION"), "signup_role": signup_role, "label": label}}).to_string(), "application/json");
     let openapi = response::Kept::new(openapi::document(&router::list_with(&route), &api, &openapi::tables(&read, &write), &page_name), "application/json");
-    let app: App = Arc::new(AppState { config, buffer: buffer::Buffer::new(), shared: postgres::Shared::new(pool.clone()), pool, pgweb: pgweb::Pgweb::new(), api, signup_role, openapi, page, file, rate_limit_counters: middleware::RateLimitCounters::new(), log: log::Buffer::new(), read, users: access::Users::new(&access, &postgres_schema), write, cache: cache::Store::new(constant::CACHE_BYTES_MAX, constant::CACHE_ANSWER_BYTES_MAX), cors, started: std::time::Instant::now(), memory: monitor::MemoryHistory::default() });
+    let app: App = Arc::new(AppState { config, buffer: buffer::Buffer::new(), shared: postgres::Shared::new(pool.clone()), pool, pgweb: pgweb::Pgweb::new(), api, signup_role, openapi, info, page, file, rate_limit_counters: middleware::RateLimitCounters::new(), log: log::Buffer::new(), read, users: access::Users::new(&access, &postgres_schema), write, cache: cache::Store::new(constant::CACHE_BYTES_MAX, constant::CACHE_ANSWER_BYTES_MAX), cors, started: std::time::Instant::now(), memory: monitor::MemoryHistory::default() });
     monitor::memory_sample_start(app.clone());
     middleware::rate_limit_cleanup_start(app.clone());
     // the log is written and cleaned only where the database can be written

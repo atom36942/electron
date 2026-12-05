@@ -137,7 +137,7 @@ fn table(columns: Vec<Value>) -> Value {
 }
 
 fn schema(tables: Value) -> Value {
-    json!({"extension": [], "table": tables, "extend": {}, "sql": {}})
+    json!({"extension": [], "table": tables, "extend": {}, "label": {}, "sql": {}})
 }
 
 // One table with one text column and no rule or guard.
@@ -254,6 +254,9 @@ fn routes_answer() {
     // what `/` holds is the project's own choice (config_root_page): "ok", or a page
     assert_eq!(request(PORT, "GET", "/").0, 200);
     assert_eq!(request(PORT, "GET", "/health"), (200, r#"{"status":1,"message":"ok"}"#.to_string()));
+    // what a page reads first: the version, who may sign up, and the words for codes (Electron's and the repo's own)
+    let (code, info) = call(PORT, "GET", "/info", None, Value::Null);
+    assert_eq!((code, info["message"].clone()), (200, json!({"version": env!("CARGO_PKG_VERSION"), "signup_role": [2], "label": {"users": {"role": {"1": "Admin"}}, "test": {"status": {"1": "Active", "2": "Closed"}}}})));
     // Every failure has the same shape.
     assert_eq!(request(PORT, "GET", "/nothing"), (404, r#"{"status":0,"message":"route not found"}"#.to_string()));
     assert_eq!(request(PORT, "POST", "/health"), (405, r#"{"status":0,"message":"method not allowed"}"#.to_string()));
@@ -298,6 +301,12 @@ fn schema_file_problems_stop_startup() {
     let (code, message) = deployment.stops(&postgres_url());
     assert_eq!(code, Some(1));
     assert!(message.contains("datatype 'varchar' must be one of"), "got: {message}");
+    // a label names a column that is there and holds whole numbers
+    let mut labelled = schema(json!({"electron_test_none": table(vec![column("name", "text", true, None)])}));
+    labelled["label"] = json!({"electron_test_none": {"name": {"1": "One"}, "other": {"1": "One"}}});
+    deployment.schema(&labelled.to_string());
+    let named = deployment.stops(&postgres_url()).1;
+    assert!(named.contains("'schema.json': label 'electron_test_none.name': a column with labels holds whole numbers") && named.contains("'schema.json': label 'electron_test_none.other': the table has no such column"), "got: {named}");
     assert!(message.contains("column 'deleted_at' is not allowed"), "got: {message}");
     assert_eq!(sql("SELECT to_regclass('electron_test_none')::text IS NULL"), ["t"]);
 }

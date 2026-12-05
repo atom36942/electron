@@ -32,6 +32,8 @@ pub struct Loaded {
     pub postgres_schema: Schema,
     pub api: Api,
     pub access: crate::function::access::Access,
+    // the words for the codes columns hold, Electron's and the project's (`core::label`)
+    pub label: serde_json::Value,
     // the project's own routes, as its api.json writes them
     pub route: Vec<crate::function::route::Written>,
     // the roles of `config_signup_role`; empty: no signup
@@ -46,10 +48,10 @@ pub fn read(route_keys: &[String]) -> Result<Loaded, Vec<String>> {
         Err(error) => return Err(vec![format!("{ENV_FILE} cannot be read: {error}")]),
     };
     let (config, signup_role) = check(pairs)?;
-    let postgres_schema = schema_read(SCHEMA_FILE)?;
+    let (postgres_schema, label) = schema_read(SCHEMA_FILE)?;
     let (api, route) = api_read(API_FILE, route_keys)?;
     let access = access_read(crate::constant::ACCESS_FILE, &postgres_schema)?;
-    Ok(Loaded { config, source, postgres_schema, api, access, route, signup_role })
+    Ok(Loaded { config, source, postgres_schema, label, api, access, route, signup_role })
 }
 
 // Blank lines and lines starting with `#` are skipped. The value is everything after the first
@@ -169,9 +171,11 @@ pub fn written<'de, D: serde::Deserializer<'de>, T: serde::Deserialize<'de>>(des
     <Option<T> as serde::Deserialize>::deserialize(deserializer)
 }
 
-fn schema_read(path: &str) -> Result<Schema, Vec<String>> {
+fn schema_read(path: &str) -> Result<(Schema, serde_json::Value), Vec<String>> {
     let text = std::fs::read_to_string(path).map_err(|error| vec![format!("'{path}' cannot be read: {error}")])?;
-    crate::core::schema(&text).and_then(|whole| schema::read(&whole)).map_err(|errors| named(path, errors))
+    let schema = crate::core::schema(&text).and_then(|whole| schema::read(&whole)).map_err(|errors| named(path, errors))?;
+    let label = crate::core::label(&text, &schema).map_err(|errors| named(path, errors))?;
+    Ok((schema, label))
 }
 
 fn access_read(path: &str, schema: &Schema) -> Result<crate::function::access::Access, Vec<String>> {

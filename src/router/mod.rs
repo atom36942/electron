@@ -30,6 +30,7 @@ fn routes() -> Routes {
         // index
         .add(Method::GET, "/", index, NONE)
         .add(Method::GET, "/health", health, NONE)
+        .add(Method::GET, "/info", info, NONE)
         .add(Method::GET, "/openapi.json", openapi_document, NONE)
         .add(Method::POST, "/signup", signup, SIGNUP)
         .add(Method::POST, "/login", login, LOGIN)
@@ -317,6 +318,12 @@ async fn health(State(app): State<App>) -> Answer {
         return Err(Failure::new(StatusCode::SERVICE_UNAVAILABLE, "postgres cannot be reached"));
     }
     Ok(ok("ok"))
+}
+
+// What a page needs to know of the server before it shows anything: its version, the roles
+// anyone may sign up as, and the words for the codes columns hold (`core::label`).
+async fn info(State(app): State<App>, headers: HeaderMap) -> Answer {
+    Ok(app.info.answer(&headers))
 }
 
 // The API list, in the OpenAPI format: what the API page and other tools read.

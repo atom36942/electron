@@ -5,6 +5,9 @@
     "is_truncate_disabled": true,
     "is_root_user_set": true
   },
+  "label": {
+    "users": {"role": {"1": "Admin"}}
+  },
   "table": {
     "users": {
       "column": [
