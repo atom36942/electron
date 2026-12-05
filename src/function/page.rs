@@ -1,14 +1,14 @@
-// A project's own pages: the folder `page` beside its three files. A page is `page/<name>.html`,
-// or a folder `page/<name>/` holding `index.html` (a long page split into files: the folder's
-// name is the page's). It opens at `/page/<name>`, like the three pages packed inside the
-// program; every file of the folder is sent at `/static/<path>`, which is how a page links its
-// own files (`/static/<name>/app.js`). All are read once at start and kept in memory, so a page
-// is as fast as Electron's own and a change is seen at the next start.
+// Static files: what is sent as it is written. Electron's own are its three pages (`src/static/`,
+// packed in the program); a project's are the folder `static` beside its three files, any file of
+// a kind Electron serves (`STATIC_KIND`). Every file is sent at `/static/<path>`. A page is a
+// static file with a short address: `/page/<name>` is `static/<name>.html`, or the `index.html`
+// of a folder `static/<name>/` (a long page split into files: the folder's name is the page's).
+// All are read once at start and kept in memory, so a change is seen at the next start.
 
 use std::collections::HashMap;
 use std::path::Path;
 
-use crate::constant::{PAGE_BYTES_MAX, PAGE_DEPTH_MAX, PAGE_FILE_BYTES_MAX, PAGE_FILES_MAX, PAGE_FOLDER, PAGE_INDEX, PAGE_KIND};
+use crate::constant::{STATIC_BYTES_MAX, STATIC_DEPTH_MAX, STATIC_FILE_BYTES_MAX, STATIC_FILES_MAX, STATIC_FOLDER, PAGE_INDEX, STATIC_KIND};
 use crate::router::response::Kept;
 
 pub struct Pages {
@@ -23,31 +23,31 @@ pub struct Pages {
 // What a file is, by its name's ending; one Electron does not know is not served.
 fn kind(path: &str) -> Option<&'static str> {
     let (_, ending) = path.rsplit_once('.')?;
-    PAGE_KIND.iter().find(|(known, _)| *known == ending).map(|(_, kind)| *kind)
+    STATIC_KIND.iter().find(|(known, _)| *known == ending).map(|(_, kind)| *kind)
 }
 
 // Every file under the folder, with its path inside it. A name starting with `.` is skipped (what
 // a system leaves behind); a link is refused, so only what is written in the folder is sent.
 fn files(folder: &Path, inside: &str, depth: usize, found: &mut Vec<(String, Vec<u8>)>, errors: &mut Vec<String>) {
-    let shown = |name: &str| format!("{PAGE_FOLDER}/{inside}{name}");
+    let shown = |name: &str| format!("{STATIC_FOLDER}/{inside}{name}");
     let mut entries: Vec<std::fs::DirEntry> = match std::fs::read_dir(folder) {
         Ok(entries) => entries.filter_map(Result::ok).collect(),
-        Err(error) => return errors.push(format!("'{PAGE_FOLDER}/{inside}' cannot be read: {error}")),
+        Err(error) => return errors.push(format!("'{STATIC_FOLDER}/{inside}' cannot be read: {error}")),
     };
     entries.sort_by_key(std::fs::DirEntry::file_name);
     for entry in entries {
         let Ok(name) = entry.file_name().into_string() else {
-            errors.push(format!("'{PAGE_FOLDER}/{inside}': a file name is not text"));
+            errors.push(format!("'{STATIC_FOLDER}/{inside}': a file name is not text"));
             continue;
         };
         if name.starts_with('.') {
             continue;
         }
         match entry.file_type() {
-            Ok(kind) if kind.is_dir() && depth < PAGE_DEPTH_MAX => files(&entry.path(), &format!("{inside}{name}/"), depth + 1, found, errors),
-            Ok(kind) if kind.is_dir() => errors.push(format!("'{}': folders go {PAGE_DEPTH_MAX} deep at most", shown(&name))),
+            Ok(kind) if kind.is_dir() && depth < STATIC_DEPTH_MAX => files(&entry.path(), &format!("{inside}{name}/"), depth + 1, found, errors),
+            Ok(kind) if kind.is_dir() => errors.push(format!("'{}': folders go {STATIC_DEPTH_MAX} deep at most", shown(&name))),
             Ok(kind) if kind.is_file() => match std::fs::read(entry.path()) {
-                Ok(body) if body.len() > PAGE_FILE_BYTES_MAX => errors.push(format!("'{}' is {} bytes: a file is {PAGE_FILE_BYTES_MAX} at most", shown(&name), body.len())),
+                Ok(body) if body.len() > STATIC_FILE_BYTES_MAX => errors.push(format!("'{}' is {} bytes: a file is {STATIC_FILE_BYTES_MAX} at most", shown(&name), body.len())),
                 Ok(body) => found.push((format!("{inside}{name}"), body)),
                 Err(error) => errors.push(format!("'{}' cannot be read: {error}", shown(&name))),
             },
@@ -64,24 +64,25 @@ fn name_is_valid(name: &str) -> bool {
 // `electron`: the pages packed inside the program. No folder: the project has no page of its own.
 pub fn read(folder: &Path, electron: Vec<(&'static str, Kept)>) -> Result<Pages, Vec<String>> {
     let mut name: Vec<String> = electron.iter().map(|(name, _)| (*name).to_string()).collect();
+    // Electron's own pages are static files like a project's: each is also sent at /static/<name>.html
+    let mut file: HashMap<String, Kept> = electron.iter().map(|(name, kept)| (format!("{name}.html"), kept.clone())).collect();
     let mut page: HashMap<String, Kept> = electron.into_iter().map(|(name, kept)| (name.to_string(), kept)).collect();
-    let mut file = HashMap::new();
     if !folder.exists() {
         return Ok(Pages { page, file, name });
     }
     let (mut found, mut errors) = (Vec::new(), Vec::new());
     files(folder, "", 1, &mut found, &mut errors);
-    if found.len() > PAGE_FILES_MAX {
-        errors.push(format!("'{PAGE_FOLDER}' holds {} files: {PAGE_FILES_MAX} at most", found.len()));
+    if found.len() > STATIC_FILES_MAX {
+        errors.push(format!("'{STATIC_FOLDER}' holds {} files: {STATIC_FILES_MAX} at most", found.len()));
     }
     let bytes: usize = found.iter().map(|(_, body)| body.len()).sum();
-    if bytes > PAGE_BYTES_MAX {
-        errors.push(format!("'{PAGE_FOLDER}' holds {bytes} bytes: {PAGE_BYTES_MAX} at most (they are kept in memory)"));
+    if bytes > STATIC_BYTES_MAX {
+        errors.push(format!("'{STATIC_FOLDER}' holds {bytes} bytes: {STATIC_BYTES_MAX} at most (they are kept in memory)"));
     }
     let mut own = Vec::new();
     for (path, body) in found {
         let Some(kind) = kind(&path) else {
-            errors.push(format!("'{PAGE_FOLDER}/{path}': a file of this kind is not served (only {})", PAGE_KIND.iter().map(|(ending, _)| *ending).collect::<Vec<_>>().join(", ")));
+            errors.push(format!("'{STATIC_FOLDER}/{path}': a file of this kind is not served (only {})", STATIC_KIND.iter().map(|(ending, _)| *ending).collect::<Vec<_>>().join(", ")));
             continue;
         };
         // a page: an .html file of the folder itself, or the index.html of a folder in it
@@ -92,11 +93,11 @@ pub fn read(folder: &Path, electron: Vec<(&'static str, Kept)>) -> Result<Pages,
         };
         if let Some(named) = named {
             if !name_is_valid(named) {
-                errors.push(format!("'{PAGE_FOLDER}/{path}': a page's name is lowercase letters, digits, - and _ (it is in its address)"));
+                errors.push(format!("'{STATIC_FOLDER}/{path}': a page's name is lowercase letters, digits, - and _ (it is in its address)"));
             } else if name.iter().any(|other| other == named) {
-                errors.push(format!("'{PAGE_FOLDER}/{path}': page '{named}' is Electron's own, choose another name"));
+                errors.push(format!("'{STATIC_FOLDER}/{path}': page '{named}' is Electron's own, choose another name"));
             } else if own.iter().any(|other| other == named) {
-                errors.push(format!("'{PAGE_FOLDER}/{path}': page '{named}' is written twice, as a file and as a folder"));
+                errors.push(format!("'{STATIC_FOLDER}/{path}': page '{named}' is written twice, as a file and as a folder"));
             } else {
                 own.push(named.to_string());
                 page.insert(named.to_string(), Kept::new(body.clone(), kind));
@@ -140,7 +141,7 @@ mod tests {
         // every file is sent by its path, the pages' own too; what a system leaves is not
         let mut paths: Vec<&String> = pages.file.keys().collect();
         paths.sort();
-        assert_eq!(paths, ["home.html", "panel/index.html", "panel/js/app.js", "panel/part.html"]);
+        assert_eq!(paths, ["api.html", "home.html", "panel/index.html", "panel/js/app.js", "panel/part.html"]);
         // no folder: only Electron's
         assert_eq!(read(&folder.join("nothing"), electron()).unwrap().name, ["api"]);
         let _ = std::fs::remove_dir_all(folder);
@@ -150,7 +151,7 @@ mod tests {
     fn every_problem_of_the_folder_is_named() {
         let folder = folder("bad", &[("api.html", ""), ("Home.html", ""), ("task.html", ""), ("task/index.html", ""), ("task/run.exe", "")]);
         let errors = read(&folder, electron()).err().unwrap().join("; ");
-        for problem in ["'page/api.html': page 'api' is Electron's own", "'page/Home.html': a page's name is lowercase letters", "'page/task.html': page 'task' is written twice", "'page/task/run.exe': a file of this kind is not served"] {
+        for problem in ["'static/api.html': page 'api' is Electron's own", "'static/Home.html': a page's name is lowercase letters", "'static/task.html': page 'task' is written twice", "'static/task/run.exe': a file of this kind is not served"] {
             assert!(errors.contains(problem), "{problem} in {errors}");
         }
         let _ = std::fs::remove_dir_all(folder);

@@ -112,13 +112,13 @@ pub const ROUTE_SQL_BYTES_MAX: usize = 64 * 1024;
 // a project's own pages: the folder they are in, the file that makes a folder a page, and what a
 // file may be by its name's ending. All are kept in memory, so they are bounded: one file, all
 // together, how many, and how deep the folders go
-pub const PAGE_FOLDER: &str = "page";
+pub const STATIC_FOLDER: &str = "static";
 pub const PAGE_INDEX: &str = "index.html";
-pub const PAGE_KIND: [(&str, &str); 17] = [("html", "text/html; charset=utf-8"), ("css", "text/css; charset=utf-8"), ("js", "text/javascript; charset=utf-8"), ("mjs", "text/javascript; charset=utf-8"), ("json", "application/json"), ("map", "application/json"), ("txt", "text/plain; charset=utf-8"), ("svg", "image/svg+xml"), ("png", "image/png"), ("jpg", "image/jpeg"), ("jpeg", "image/jpeg"), ("gif", "image/gif"), ("webp", "image/webp"), ("ico", "image/x-icon"), ("woff2", "font/woff2"), ("woff", "font/woff"), ("ttf", "font/ttf")];
-pub const PAGE_FILE_BYTES_MAX: usize = 5 * 1024 * 1024;
-pub const PAGE_BYTES_MAX: usize = 64 * 1024 * 1024;
-pub const PAGE_FILES_MAX: usize = 2000;
-pub const PAGE_DEPTH_MAX: usize = 8;
+pub const STATIC_KIND: [(&str, &str); 18] = [("html", "text/html; charset=utf-8"), ("css", "text/css; charset=utf-8"), ("js", "text/javascript; charset=utf-8"), ("mjs", "text/javascript; charset=utf-8"), ("json", "application/json"), ("map", "application/json"), ("txt", "text/plain; charset=utf-8"), ("csv", "text/csv; charset=utf-8"), ("svg", "image/svg+xml"), ("png", "image/png"), ("jpg", "image/jpeg"), ("jpeg", "image/jpeg"), ("gif", "image/gif"), ("webp", "image/webp"), ("ico", "image/x-icon"), ("woff2", "font/woff2"), ("woff", "font/woff"), ("ttf", "font/ttf")];
+pub const STATIC_FILE_BYTES_MAX: usize = 5 * 1024 * 1024;
+pub const STATIC_BYTES_MAX: usize = 64 * 1024 * 1024;
+pub const STATIC_FILES_MAX: usize = 2000;
+pub const STATIC_DEPTH_MAX: usize = 8;
 
 // users
 pub const ROOT_USER_ID: i64 = 1;

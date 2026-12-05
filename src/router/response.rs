@@ -33,6 +33,7 @@ pub fn ok_raw(message: Vec<u8>) -> Response {
 // An answer that is the same for every caller until the server starts again: a page, the API
 // list. It is made once, compressed once, and a browser that already holds it is told so (304)
 // and gets no body.
+#[derive(Clone)]
 pub struct Kept {
     body: Bytes,
     // the same body compressed, kept only when that is smaller; sent to a caller that accepts it

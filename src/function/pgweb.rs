@@ -28,7 +28,7 @@ use crate::router::response::{ok_raw, Answer, Failure};
 use crate::function::encode::{self, Style, Writer};
 
 pub const PAGE_NAME: &str = "pgweb";
-pub const PAGE: &str = include_str!("../page/pgweb.html");
+pub const PAGE: &str = include_str!("../static/pgweb.html");
 
 // The catalog and detail queries: what PgWeb lists of a database, and the details of one object.
 static SQL: LazyLock<Value> = LazyLock::new(|| serde_json::from_str(include_str!("pgweb/sql.json")).expect("pgweb/sql.json is valid JSON"));

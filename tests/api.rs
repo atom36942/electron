@@ -450,11 +450,11 @@ fn pgweb_page_and_first_actions() {
     // The page is served as it is in the repo; no other page exists.
     let (code, page) = request(PORT, "GET", "/page/pgweb");
     assert_eq!(code, 200);
-    assert_eq!(page, include_str!("../src/page/pgweb.html"));
+    assert_eq!(page, include_str!("../src/static/pgweb.html"));
     assert_eq!(request(PORT, "GET", "/page/nothing"), (404, r#"{"status":0,"message":"page not found"}"#.to_string()));
 
     // The API page and the list it reads: every route of api.json, with its id and what it takes.
-    assert_eq!(request(PORT, "GET", "/page/api"), (200, include_str!("../src/page/api.html").to_string()));
+    assert_eq!(request(PORT, "GET", "/page/api"), (200, include_str!("../src/static/api.html").to_string()));
     let (code, text) = request(PORT, "GET", "/openapi.json");
     assert_eq!(code, 200);
     let document: Value = serde_json::from_str(&text).expect("the API list is JSON");
@@ -2467,7 +2467,7 @@ fn a_project_serves_its_own_pages() {
     let mut deployment = Deployment::new("pages");
     deployment.schema(include_str!("../schema.json"));
     let write = |path: &str, text: &str| {
-        let path = deployment.folder.join("page").join(path);
+        let path = deployment.folder.join("static").join(path);
         std::fs::create_dir_all(path.parent().unwrap()).unwrap();
         std::fs::write(path, text).unwrap();
     };
@@ -2475,10 +2475,11 @@ fn a_project_serves_its_own_pages() {
     write("panel/index.html", r#"<script src="/static/panel/js/app.js"></script>"#);
     write("panel/js/app.js", "let panel = 1;");
     write("panel/css/panel.css", "body { margin: 0 }");
+    write("data/city.csv", "id,name\n1,Pune\n");
     // a problem in the folder stops startup, named; and the root page must be one there is
     write("api.html", "");
-    assert!(deployment.stops(&postgres_url()).1.contains("'page/api.html': page 'api' is Electron's own, choose another name"));
-    std::fs::remove_file(deployment.folder.join("page/api.html")).unwrap();
+    assert!(deployment.stops(&postgres_url()).1.contains("'static/api.html': page 'api' is Electron's own, choose another name"));
+    std::fs::remove_file(deployment.folder.join("static/api.html")).unwrap();
     deployment.root_page = "nothing".to_string();
     assert!(deployment.stops(&postgres_url()).1.contains("'config_root_page' must be none or a page (api, pgweb, monitor, hello, panel); got 'nothing'"));
 
@@ -2489,9 +2490,15 @@ fn a_project_serves_its_own_pages() {
     assert_eq!(request(PORT, "GET", "/"), index);
     assert_eq!(request(PORT, "GET", "/page/hello"), (200, "<p>hello</p>".to_string()));
     assert_eq!(request(PORT, "GET", "/static/panel/js/app.js"), (200, "let panel = 1;".to_string()));
+    // any static file, not only a page's: a file of data, and a page itself under its file name;
+    // Electron's own pages are static files the same way
+    assert_eq!(request(PORT, "GET", "/static/data/city.csv"), (200, "id,name\n1,Pune\n".to_string()));
+    assert_eq!(request(PORT, "GET", "/static/hello.html"), (200, "<p>hello</p>".to_string()));
+    assert_eq!(request(PORT, "GET", "/static/panel/index.html"), index);
+    assert_eq!(request(PORT, "GET", "/static/api.html"), request(PORT, "GET", "/page/api"));
     // each file is sent as what it is, and a page says what it may load
     let head = |path: &str| head_of(PORT, path, &[]).to_lowercase();
-    assert!(head("/static/panel/js/app.js").contains("content-type: text/javascript") && head("/static/panel/css/panel.css").contains("content-type: text/css"));
+    assert!(head("/static/panel/js/app.js").contains("content-type: text/javascript") && head("/static/panel/css/panel.css").contains("content-type: text/css") && head("/static/data/city.csv").contains("content-type: text/csv"));
     assert!(head("/page/panel").contains("content-security-policy") && head("/page/panel").contains("etag"));
     // what is not there, and what is outside the folder
     assert_eq!(request(PORT, "GET", "/static/panel/js/none.js").0, 404);

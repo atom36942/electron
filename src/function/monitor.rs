@@ -20,7 +20,7 @@ use crate::router::response::Failure;
 use crate::AppState;
 
 pub const PAGE_NAME: &str = "monitor";
-pub const PAGE: &str = include_str!("../page/monitor.html");
+pub const PAGE: &str = include_str!("../static/monitor.html");
 
 fn refuse(message: impl Into<String>) -> Failure {
     Failure::new(StatusCode::BAD_REQUEST, message.into())

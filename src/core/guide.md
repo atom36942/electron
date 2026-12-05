@@ -12,7 +12,7 @@ A folder of files and no code. Electron (the program `electron`) is installed ap
 | `api.json` | A route of Electron's it changes; a route of its own | `{}` |
 | `access.json` | Which tables each route reaches, and which columns | `{}` |
 | `sql/` | One file per route of its own | no folder |
-| `page/` | Its pages | no folder |
+| `static/` | Its pages and every other static file | no folder |
 | `AGENTS.md` | "Run `electron guide` and follow it", then the project's own notes | |
 
 ## Rules
@@ -182,9 +182,11 @@ LIMIT 100
 - It is prepared at the start, so a statement Postgres does not take stops the start. What Postgres refuses when it runs (a rule of a table, a `RAISE`) is answered 400 with its words.
 - Not there: a file upload, a path value, a job on a timer, a call to another service. Ask Electron.
 
-## Pages (`page/`)
-- A page is `page/<name>.html`, or a folder `page/<name>/` with an `index.html`; the folder's name is the page's. It opens at `/page/<name>`.
-- Every file of `page/` is sent at `/static/<path>`. A page links its own files that way, never by a relative link: `<script src="/static/task/app.js"></script>`.
+## Static files and pages (`static/`)
+- To add a static file, put it in `static/`: it is sent at `/static/<its path>` to anyone, with no login, so nothing private goes there. `static/logo.png` is `/static/logo.png`; `static/data/city.csv` is `/static/data/city.csv`.
+- Kinds served: `html`, `css`, `js`, `mjs`, `json`, `map`, `txt`, `csv`, `svg`, `png`, `jpg`, `jpeg`, `gif`, `webp`, `ico`, `woff2`, `woff`, `ttf`. Another kind stops the start.
+- A page is a static file with a short address: `/page/<name>` is `static/<name>.html`, or the `index.html` of a folder `static/<name>/` (the folder's name is the page's). Use the folder form when a page has its own scripts and styles.
+- A page links its own files by their `/static/` address, never by a relative link: `<script src="/static/task/app.js"></script>`.
 - `config_root_page=<name>` shows it at `/`.
 - A page calls the routes on its own address. It keeps the access and refresh tokens, sends the access token as `Authorization: Bearer ...`, and on a 401 renews with `POST /token-refresh`.
 - A page reads the words for codes, the version, the signup roles and the permissions (`permission`: the id of every route that asks for one, with the route) from `GET /info`.

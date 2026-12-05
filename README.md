@@ -24,7 +24,7 @@ cargo install --git https://github.com/atom36942/electron --tag v2.3.0
 | `schema.json` | Your tables, what you add to Electron's tables, the words for your codes |
 | `api.json` | `{}` to start. A route of Electron's you want to change, or a route of your own |
 | `access.json` | `{}` to start. Which of your tables each route reaches, and which columns it leaves out |
-| `page/` | Your pages (optional) |
+| `static/` | Your pages and any other static file (optional) |
 | `sql/` | The statements of your own routes (optional) |
 | `AGENTS.md` | One line for your AI agent (see below) |
 
@@ -172,15 +172,17 @@ GROUP BY status ORDER BY status
 - The route is checked like every route (token, role, rate limit, log, cache) and appears on the API page.
 - Ids from 1000 are yours. The statement decides what a caller may see, so write that into it.
 
-## Pages
+## Static files and pages
 
-A page is `page/<name>.html`, or a folder `page/<name>/` with an `index.html`. It opens at `/page/<name>`. Every file of the folder is sent at `/static/<path>`, so a page links its own files like this:
+Every file in the folder `static/` is sent at `/static/<path>`: a script, a style, an image, a font, a `.json` or `.csv` file. A page is a static file with a short address: `/page/<name>` is `static/<name>.html`, or the `index.html` of a folder `static/<name>/`. A page links its own files like this:
 
 ```html
 <script src="/static/task/js/app.js"></script>
 ```
 
 Set `config_root_page` to a page's name to show it at `/`.
+
+Static files are public (no login), read once at start (a change shows after a restart), and limited to 5 MB a file and 64 MB together. Files that users upload are not part of this.
 
 ## Users
 

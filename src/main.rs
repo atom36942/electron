@@ -75,7 +75,7 @@ async fn main() {
     // the pages: the three packed inside, and the project's own beside its files
     const HTML: &str = "text/html; charset=utf-8";
     let electron = vec![(openapi::PAGE_NAME, response::Kept::new(openapi::PAGE, HTML)), (pgweb::PAGE_NAME, response::Kept::new(pgweb::PAGE, HTML)), (monitor::PAGE_NAME, response::Kept::new(monitor::PAGE, HTML))];
-    let page::Pages { page, file, name: page_name } = match page::read(std::path::Path::new(constant::PAGE_FOLDER), electron) {
+    let page::Pages { page, file, name: page_name } = match page::read(std::path::Path::new(constant::STATIC_FOLDER), electron) {
         Ok(pages) => pages,
         Err(errors) => stop(&errors),
     };
