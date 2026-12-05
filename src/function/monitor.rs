@@ -203,7 +203,7 @@ fn pool(app: &AppState) -> Value {
 // (Linux); elsewhere those numbers are null and no history is kept.
 fn memory(app: &AppState) -> Vec<u8> {
     let (cache_count, cache_bytes) = app.cache.held();
-    let kept: usize = app.openapi.bytes() + app.page.iter().map(|(_, page)| page.bytes()).sum::<usize>();
+    let kept: usize = app.openapi.bytes() + app.page.values().chain(app.file.values()).map(crate::router::response::Kept::bytes).sum::<usize>();
     let history: Vec<(u64, u64)> = app.memory.lock().map(|history| history.iter().copied().collect()).unwrap_or_default();
     let machine = proc_values("/proc/meminfo", &["MemTotal:", "MemAvailable:"]).map(|found| json!({"total_bytes": found[0], "available_bytes": found[1], "used_percent": (found[1] * 100).checked_div(found[0]).map_or(0, |free| 100 - free.min(100))}));
     let process = proc_values("/proc/self/status", &["VmRSS:", "VmHWM:"]);
@@ -214,7 +214,7 @@ fn memory(app: &AppState) -> Vec<u8> {
         "history": history,
         "held": [
             {"name": "cache", "kind": "cache", "what": "answers of the routes with cache in api.json", "entries": cache_count, "bytes": cache_bytes, "bytes_max": crate::constant::CACHE_BYTES_MAX},
-            {"name": "pages", "kind": "cache", "what": "the pages and the API list, plain and compressed", "entries": app.page.len() + 1, "bytes": kept, "bytes_max": null},
+            {"name": "pages", "kind": "cache", "what": "the pages, their files and the API list, plain and compressed", "entries": app.page.len() + app.file.len() + 1, "bytes": kept, "bytes_max": null},
             {"name": "log", "kind": "buffer", "what": "log lines waiting to be written", "entries": app.log.waiting(), "bytes": null, "bytes_max": null},
             {"name": "create", "kind": "buffer", "what": "rows of creates written later (mode=buffer) waiting to be written", "entries": app.buffer.waiting(), "bytes": null, "bytes_max": null},
             {"name": "rate_limit", "kind": "other", "what": "callers counted in their current window", "entries": app.rate_limit_counters.len(), "bytes": null, "bytes_max": null},

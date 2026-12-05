@@ -1,0 +1,158 @@
+// A project's own pages: the folder `page` beside its three files. A page is `page/<name>.html`,
+// or a folder `page/<name>/` holding `index.html` (a long page split into files: the folder's
+// name is the page's). It opens at `/page/<name>`, like the three pages packed inside the
+// program; every file of the folder is sent at `/static/<path>`, which is how a page links its
+// own files (`/static/<name>/app.js`). All are read once at start and kept in memory, so a page
+// is as fast as Electron's own and a change is seen at the next start.
+
+use std::collections::HashMap;
+use std::path::Path;
+
+use crate::constant::{PAGE_BYTES_MAX, PAGE_DEPTH_MAX, PAGE_FILE_BYTES_MAX, PAGE_FILES_MAX, PAGE_FOLDER, PAGE_INDEX, PAGE_KIND};
+use crate::router::response::Kept;
+
+pub struct Pages {
+    // by name: Electron's own and the project's
+    pub page: HashMap<String, Kept>,
+    // by path inside the folder, with `/` between its parts
+    pub file: HashMap<String, Kept>,
+    // every page's name: Electron's first, then the project's by name
+    pub name: Vec<String>,
+}
+
+// What a file is, by its name's ending; one Electron does not know is not served.
+fn kind(path: &str) -> Option<&'static str> {
+    let (_, ending) = path.rsplit_once('.')?;
+    PAGE_KIND.iter().find(|(known, _)| *known == ending).map(|(_, kind)| *kind)
+}
+
+// Every file under the folder, with its path inside it. A name starting with `.` is skipped (what
+// a system leaves behind); a link is refused, so only what is written in the folder is sent.
+fn files(folder: &Path, inside: &str, depth: usize, found: &mut Vec<(String, Vec<u8>)>, errors: &mut Vec<String>) {
+    let shown = |name: &str| format!("{PAGE_FOLDER}/{inside}{name}");
+    let mut entries: Vec<std::fs::DirEntry> = match std::fs::read_dir(folder) {
+        Ok(entries) => entries.filter_map(Result::ok).collect(),
+        Err(error) => return errors.push(format!("'{PAGE_FOLDER}/{inside}' cannot be read: {error}")),
+    };
+    entries.sort_by_key(std::fs::DirEntry::file_name);
+    for entry in entries {
+        let Ok(name) = entry.file_name().into_string() else {
+            errors.push(format!("'{PAGE_FOLDER}/{inside}': a file name is not text"));
+            continue;
+        };
+        if name.starts_with('.') {
+            continue;
+        }
+        match entry.file_type() {
+            Ok(kind) if kind.is_dir() && depth < PAGE_DEPTH_MAX => files(&entry.path(), &format!("{inside}{name}/"), depth + 1, found, errors),
+            Ok(kind) if kind.is_dir() => errors.push(format!("'{}': folders go {PAGE_DEPTH_MAX} deep at most", shown(&name))),
+            Ok(kind) if kind.is_file() => match std::fs::read(entry.path()) {
+                Ok(body) if body.len() > PAGE_FILE_BYTES_MAX => errors.push(format!("'{}' is {} bytes: a file is {PAGE_FILE_BYTES_MAX} at most", shown(&name), body.len())),
+                Ok(body) => found.push((format!("{inside}{name}"), body)),
+                Err(error) => errors.push(format!("'{}' cannot be read: {error}", shown(&name))),
+            },
+            _ => errors.push(format!("'{}' is a link: only a file written in the folder is sent", shown(&name))),
+        }
+    }
+}
+
+// A page's name is part of its address.
+fn name_is_valid(name: &str) -> bool {
+    !name.is_empty() && name.chars().all(|letter| letter.is_ascii_lowercase() || letter.is_ascii_digit() || letter == '-' || letter == '_')
+}
+
+// `electron`: the pages packed inside the program. No folder: the project has no page of its own.
+pub fn read(folder: &Path, electron: Vec<(&'static str, Kept)>) -> Result<Pages, Vec<String>> {
+    let mut name: Vec<String> = electron.iter().map(|(name, _)| (*name).to_string()).collect();
+    let mut page: HashMap<String, Kept> = electron.into_iter().map(|(name, kept)| (name.to_string(), kept)).collect();
+    let mut file = HashMap::new();
+    if !folder.exists() {
+        return Ok(Pages { page, file, name });
+    }
+    let (mut found, mut errors) = (Vec::new(), Vec::new());
+    files(folder, "", 1, &mut found, &mut errors);
+    if found.len() > PAGE_FILES_MAX {
+        errors.push(format!("'{PAGE_FOLDER}' holds {} files: {PAGE_FILES_MAX} at most", found.len()));
+    }
+    let bytes: usize = found.iter().map(|(_, body)| body.len()).sum();
+    if bytes > PAGE_BYTES_MAX {
+        errors.push(format!("'{PAGE_FOLDER}' holds {bytes} bytes: {PAGE_BYTES_MAX} at most (they are kept in memory)"));
+    }
+    let mut own = Vec::new();
+    for (path, body) in found {
+        let Some(kind) = kind(&path) else {
+            errors.push(format!("'{PAGE_FOLDER}/{path}': a file of this kind is not served (only {})", PAGE_KIND.iter().map(|(ending, _)| *ending).collect::<Vec<_>>().join(", ")));
+            continue;
+        };
+        // a page: an .html file of the folder itself, or the index.html of a folder in it
+        let named = match path.split('/').collect::<Vec<_>>()[..] {
+            [single] => single.strip_suffix(".html"),
+            [inside, PAGE_INDEX] => Some(inside),
+            _ => None,
+        };
+        if let Some(named) = named {
+            if !name_is_valid(named) {
+                errors.push(format!("'{PAGE_FOLDER}/{path}': a page's name is lowercase letters, digits, - and _ (it is in its address)"));
+            } else if name.iter().any(|other| other == named) {
+                errors.push(format!("'{PAGE_FOLDER}/{path}': page '{named}' is Electron's own, choose another name"));
+            } else if own.iter().any(|other| other == named) {
+                errors.push(format!("'{PAGE_FOLDER}/{path}': page '{named}' is written twice, as a file and as a folder"));
+            } else {
+                own.push(named.to_string());
+                page.insert(named.to_string(), Kept::new(body.clone(), kind));
+            }
+        }
+        file.insert(path, Kept::new(body, kind));
+    }
+    if !errors.is_empty() {
+        return Err(errors);
+    }
+    own.sort();
+    name.extend(own);
+    Ok(Pages { page, file, name })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn folder(name: &str, written: &[(&str, &str)]) -> std::path::PathBuf {
+        let folder = std::env::temp_dir().join(format!("electron_page_{}_{name}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&folder);
+        for (path, text) in written {
+            let path = folder.join(path);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(path, text).unwrap();
+        }
+        folder
+    }
+
+    fn electron() -> Vec<(&'static str, Kept)> {
+        vec![("api", Kept::new("api", "text/html; charset=utf-8"))]
+    }
+
+    #[test]
+    fn a_page_is_a_file_or_a_folder_with_an_index() {
+        let folder = folder("good", &[("home.html", "<p>home</p>"), ("pulse/index.html", "<p>pulse</p>"), ("pulse/js/app.js", "let a;"), ("pulse/part.html", "<p>part</p>"), (".DS_Store", "x")]);
+        let pages = read(&folder, electron()).unwrap();
+        assert_eq!(pages.name, ["api", "home", "pulse"]);
+        assert!(pages.page.contains_key("pulse") && pages.page.contains_key("home") && !pages.page.contains_key("part"));
+        // every file is sent by its path, the pages' own too; what a system leaves is not
+        let mut paths: Vec<&String> = pages.file.keys().collect();
+        paths.sort();
+        assert_eq!(paths, ["home.html", "pulse/index.html", "pulse/js/app.js", "pulse/part.html"]);
+        // no folder: only Electron's
+        assert_eq!(read(&folder.join("nothing"), electron()).unwrap().name, ["api"]);
+        let _ = std::fs::remove_dir_all(folder);
+    }
+
+    #[test]
+    fn every_problem_of_the_folder_is_named() {
+        let folder = folder("bad", &[("api.html", ""), ("Home.html", ""), ("task.html", ""), ("task/index.html", ""), ("task/run.exe", "")]);
+        let errors = read(&folder, electron()).err().unwrap().join("; ");
+        for problem in ["'page/api.html': page 'api' is Electron's own", "'page/Home.html': a page's name is lowercase letters", "'page/task.html': page 'task' is written twice", "'page/task/run.exe': a file of this kind is not served"] {
+            assert!(errors.contains(problem), "{problem} in {errors}");
+        }
+        let _ = std::fs::remove_dir_all(folder);
+    }
+}

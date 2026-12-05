@@ -6,7 +6,7 @@ mod load;
 mod postgres;
 mod router;
 
-use function::{access, buffer, cache, log, monitor, object, pgweb, read, users};
+use function::{access, buffer, cache, log, monitor, object, page, pgweb, read, users};
 use postgres::migrate;
 use router::{middleware, openapi, response};
 
@@ -24,7 +24,9 @@ pub struct AppState {
     pub api: middleware::Api,
     pub signup_role: Vec<i16>,
     pub openapi: response::Kept,
-    pub page: [(&'static str, response::Kept); 3],
+    // every page by its name, and every file of the project's `page` folder by its path
+    pub page: std::collections::HashMap<String, response::Kept>,
+    pub file: std::collections::HashMap<String, response::Kept>,
     pub rate_limit_counters: middleware::RateLimitCounters,
     pub log: log::Buffer,
     // the tables each read route may reach, by the route's key
@@ -63,6 +65,16 @@ async fn main() {
         Err(errors) => stop(&errors),
     };
     router::users_columns_set(&postgres_schema, &access);
+    // the pages: the three packed inside, and the project's own beside its files
+    const HTML: &str = "text/html; charset=utf-8";
+    let electron = vec![(openapi::PAGE_NAME, response::Kept::new(openapi::PAGE, HTML)), (pgweb::PAGE_NAME, response::Kept::new(pgweb::PAGE, HTML)), (monitor::PAGE_NAME, response::Kept::new(monitor::PAGE, HTML))];
+    let page::Pages { page, file, name: page_name } = match page::read(std::path::Path::new(constant::PAGE_FOLDER), electron) {
+        Ok(pages) => pages,
+        Err(errors) => stop(&errors),
+    };
+    if config.config_root_page != constant::ROOT_PAGE_NONE && !page_name.contains(&config.config_root_page) {
+        stop(&[format!("'config_root_page' must be {} or a page ({}); got '{}'", constant::ROOT_PAGE_NONE, page_name.join(", "), config.config_root_page)]);
+    }
     match source {
         load::Source::File => println!("electron: settings read from {}", constant::ENV_FILE),
         load::Source::Environment => println!("electron: settings read from the environment (no {} file)", constant::ENV_FILE),
@@ -124,12 +136,10 @@ async fn main() {
     // 5. serve
     users::prepare();
     let port = port_read();
-    const HTML: &str = "text/html; charset=utf-8";
     let read: std::collections::HashMap<&'static str, read::Tables> = access::READ_ROUTE.iter().map(|(route, users_only)| (*route, access::read_tables(&access, &postgres_schema, route, *users_only))).collect();
     let write = object::writables(&access, &postgres_schema, &access::WRITE_ROUTE);
-    let openapi = response::Kept::new(openapi::document(&router::list(), &api, &openapi::tables(&read, &write)), "application/json");
-    let page = [(pgweb::PAGE_NAME, response::Kept::new(pgweb::PAGE, HTML)), (openapi::PAGE_NAME, response::Kept::new(openapi::PAGE, HTML)), (monitor::PAGE_NAME, response::Kept::new(monitor::PAGE, HTML))];
-    let app: App = Arc::new(AppState { config, buffer: buffer::Buffer::new(), shared: postgres::Shared::new(pool.clone()), pool, pgweb: pgweb::Pgweb::new(), api, signup_role, openapi, page, rate_limit_counters: middleware::RateLimitCounters::new(), log: log::Buffer::new(), read, users: access::Users::new(&access, &postgres_schema), write, cache: cache::Store::new(constant::CACHE_BYTES_MAX, constant::CACHE_ANSWER_BYTES_MAX), cors, started: std::time::Instant::now(), memory: monitor::MemoryHistory::default() });
+    let openapi = response::Kept::new(openapi::document(&router::list(), &api, &openapi::tables(&read, &write), &page_name), "application/json");
+    let app: App = Arc::new(AppState { config, buffer: buffer::Buffer::new(), shared: postgres::Shared::new(pool.clone()), pool, pgweb: pgweb::Pgweb::new(), api, signup_role, openapi, page, file, rate_limit_counters: middleware::RateLimitCounters::new(), log: log::Buffer::new(), read, users: access::Users::new(&access, &postgres_schema), write, cache: cache::Store::new(constant::CACHE_BYTES_MAX, constant::CACHE_ANSWER_BYTES_MAX), cors, started: std::time::Instant::now(), memory: monitor::MemoryHistory::default() });
     monitor::memory_sample_start(app.clone());
     middleware::rate_limit_cleanup_start(app.clone());
     // the log is written and cleaned only where the database can be written

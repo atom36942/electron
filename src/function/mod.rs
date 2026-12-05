@@ -9,6 +9,7 @@ pub mod log;
 pub mod message;
 pub mod monitor;
 pub mod object;
+pub mod page;
 pub mod pgweb;
 pub mod query;
 pub mod read;

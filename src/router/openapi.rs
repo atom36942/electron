@@ -8,6 +8,7 @@ use crate::router::input::{Input, Kind};
 use crate::router::middleware::Api;
 
 pub const PAGE_NAME: &str = "api";
+const PAGE_ROUTE: &str = "GET /page/{name}";
 pub const PAGE: &str = include_str!("../page/api.html");
 
 // A route as `router.rs` lists it: its key ("GET /health") and what it takes.
@@ -69,7 +70,9 @@ pub fn tables(read: &std::collections::HashMap<&'static str, crate::function::re
 }
 
 // Each entry's own keys are given as `x-` keys, which is how OpenAPI carries what it has no word for.
-pub fn document(routes: &[Route], api: &Api, tables: &Tables) -> Vec<u8> {
+// `pages`: the name of every page, Electron's and the project's: the page lists them, and the box
+// of the route that opens one is a list of them.
+pub fn document(routes: &[Route], api: &Api, tables: &Tables, pages: &[String]) -> Vec<u8> {
     let mut paths: Map<String, Value> = Map::new();
     for route in routes {
         let (method, path) = route.key.split_once(' ').expect("a route key is a method, a space and a path");
@@ -99,6 +102,9 @@ pub fn document(routes: &[Route], api: &Api, tables: &Tables) -> Vec<u8> {
             }
             operation["x-tables"] = json!(named);
         }
+        if route.key == PAGE_ROUTE {
+            operation["parameters"][0]["schema"]["enum"] = json!(pages);
+        }
         // a route whose body is a file: the page offers to pick one, and sends it as it is
         if let Some(media) = route.input.file {
             operation["requestBody"] = json!({"required": true, "content": {media: {"schema": {"type": "string", "format": "binary"}}}});
@@ -110,7 +116,7 @@ pub fn document(routes: &[Route], api: &Api, tables: &Tables) -> Vec<u8> {
         }
         paths.entry(path).or_insert_with(|| json!({}))[method.to_lowercase()] = operation;
     }
-    let document = json!({"openapi": OPENAPI_VERSION, "info": {"title": API_TITLE, "version": env!("CARGO_PKG_VERSION")}, "x-page": crate::constant::PAGE_NAME, "paths": paths});
+    let document = json!({"openapi": OPENAPI_VERSION, "info": {"title": API_TITLE, "version": env!("CARGO_PKG_VERSION")}, "x-page": pages, "paths": paths});
     serde_json::to_vec(&document).expect("a JSON value is written as JSON")
 }
 
@@ -130,7 +136,7 @@ mod tests {
         };
         let routes = [Route { key: "GET /a".to_string(), input: NONE }, Route { key: "POST /a/{name}".to_string(), input: TAKES }];
         let api: Api = serde_json::from_str(r#"{"GET /a": {"id": 1, "is_active": true, "is_token": false, "role": null, "is_permission": false, "user_check_mode": null, "rate_limit": null, "is_log": false, "cache": null}, "POST /a/{name}": {"id": 2, "is_active": false, "is_token": true, "role": [1, 2], "is_permission": true, "user_check_mode": "postgres", "rate_limit": {"limit": 5, "window_sec": 60}, "is_log": false, "cache": null}}"#).unwrap();
-        let document: Value = serde_json::from_slice(&document(&routes, &api, &Tables::new())).unwrap();
+        let document: Value = serde_json::from_slice(&document(&routes, &api, &Tables::new(), &[])).unwrap();
         assert_eq!(document["info"]["title"], API_TITLE);
         assert_eq!(document["paths"]["/a"]["get"]["x-id"], 1);
         assert_eq!(document["paths"]["/a"]["get"]["x-rate-limit"], Value::Null);

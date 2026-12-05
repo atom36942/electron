@@ -4,7 +4,7 @@
 use std::collections::BTreeMap;
 
 use crate::config::Config;
-use crate::constant::{PAGE_NAME, ROOT_PAGE_NONE, CACHE_TTL_SEC_MAX, API_FILE, API_METHOD, ENV_FILE, ENV_KEY_PREFIX, ROOT_USER_PASSWORD_LENGTH_MIN, ROOT_USER_ROLE, SCHEMA_FILE, SIGNUP_ROLE_NONE, TOKEN_SECRET_KEY_LENGTH_MIN};
+use crate::constant::{CACHE_TTL_SEC_MAX, API_FILE, API_METHOD, ENV_FILE, ENV_KEY_PREFIX, ROOT_USER_PASSWORD_LENGTH_MIN, ROOT_USER_ROLE, SCHEMA_FILE, SIGNUP_ROLE_NONE, TOKEN_SECRET_KEY_LENGTH_MIN};
 use crate::router::middleware::{Api, Entry, UserCheckMode};
 use crate::postgres::schema::{self, Schema};
 
@@ -145,11 +145,8 @@ fn check(pairs: Vec<(String, String)>) -> Result<(Config, Vec<i16>), Vec<String>
             errors.push(format!("'{KEY_CORS_ORIGIN}' {error}; got '{cors_origin}'"));
         }
     }
-    // what `/` answers: "ok", or one of the pages packed inside the program
+    // what `/` answers: "ok", or a page; which pages there are is known once the project's are read (`main`)
     let root_page = value(KEY_ROOT_PAGE);
-    if !root_page.is_empty() && root_page != ROOT_PAGE_NONE && !PAGE_NAME.contains(&root_page.as_str()) {
-        errors.push(format!("'{KEY_ROOT_PAGE}' must be {ROOT_PAGE_NONE} or a page ({}); got '{root_page}'", PAGE_NAME.join(", ")));
-    }
     if !errors.is_empty() {
         return Err(errors);
     }

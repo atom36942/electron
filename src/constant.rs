@@ -94,10 +94,19 @@ pub const POSTGRES_INDEX_METHOD: [&str; 5] = ["btree", "gin", "gist", "hash", "b
 // A delete always removes the row; a row is kept and switched off with deactivated_at.
 pub const POSTGRES_COLUMN_FORBIDDEN: [&str; 2] = ["deleted_at", "deleted_by_id"];
 
-// pages: the ones packed inside the program, each at /page/<name>; `config_root_page` names the
-// one `/` serves, or ROOT_PAGE_NONE
-pub const PAGE_NAME: [&str; 3] = [crate::router::openapi::PAGE_NAME, crate::function::pgweb::PAGE_NAME, crate::function::monitor::PAGE_NAME];
+// pages: each at /page/<name>, the ones packed inside the program and the project's own;
+// `config_root_page` names the one `/` serves, or ROOT_PAGE_NONE
 pub const ROOT_PAGE_NONE: &str = "none";
+// a project's own pages: the folder they are in, the file that makes a folder a page, and what a
+// file may be by its name's ending. All are kept in memory, so they are bounded: one file, all
+// together, how many, and how deep the folders go
+pub const PAGE_FOLDER: &str = "page";
+pub const PAGE_INDEX: &str = "index.html";
+pub const PAGE_KIND: [(&str, &str); 17] = [("html", "text/html; charset=utf-8"), ("css", "text/css; charset=utf-8"), ("js", "text/javascript; charset=utf-8"), ("mjs", "text/javascript; charset=utf-8"), ("json", "application/json"), ("map", "application/json"), ("txt", "text/plain; charset=utf-8"), ("svg", "image/svg+xml"), ("png", "image/png"), ("jpg", "image/jpeg"), ("jpeg", "image/jpeg"), ("gif", "image/gif"), ("webp", "image/webp"), ("ico", "image/x-icon"), ("woff2", "font/woff2"), ("woff", "font/woff"), ("ttf", "font/ttf")];
+pub const PAGE_FILE_BYTES_MAX: usize = 5 * 1024 * 1024;
+pub const PAGE_BYTES_MAX: usize = 64 * 1024 * 1024;
+pub const PAGE_FILES_MAX: usize = 2000;
+pub const PAGE_DEPTH_MAX: usize = 8;
 
 // users
 pub const ROOT_USER_ID: i64 = 1;

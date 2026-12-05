@@ -2294,6 +2294,50 @@ fn the_root_address_serves_the_page_named_in_the_settings() {
     assert_eq!(list["x-page"], json!(["api", "pgweb", "monitor"]));
 }
 
+// A project's own pages: the folder `page` beside its files. A page is a file, or a folder with
+// an index.html whose name is the page's; each opens at /page/<name>, is listed, and may be the
+// one `/` serves. Every file of the folder is sent at /static/<path>.
+#[test]
+fn a_project_serves_its_own_pages() {
+    const PORT: u16 = 8082;
+    let mut deployment = Deployment::new("pages");
+    deployment.schema(include_str!("../schema.json"));
+    let write = |path: &str, text: &str| {
+        let path = deployment.folder.join("page").join(path);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, text).unwrap();
+    };
+    write("hello.html", "<p>hello</p>");
+    write("pulse/index.html", r#"<script src="/static/pulse/js/app.js"></script>"#);
+    write("pulse/js/app.js", "let pulse = 1;");
+    write("pulse/css/pulse.css", "body { margin: 0 }");
+    // a problem in the folder stops startup, named; and the root page must be one there is
+    write("api.html", "");
+    assert!(deployment.stops(&postgres_url()).1.contains("'page/api.html': page 'api' is Electron's own, choose another name"));
+    std::fs::remove_file(deployment.folder.join("page/api.html")).unwrap();
+    deployment.root_page = "nothing".to_string();
+    assert!(deployment.stops(&postgres_url()).1.contains("'config_root_page' must be none or a page (api, pgweb, monitor, hello, pulse); got 'nothing'"));
+
+    deployment.root_page = "pulse".to_string();
+    let _server = deployment.serve(PORT);
+    let index = request(PORT, "GET", "/page/pulse");
+    assert_eq!(index, (200, r#"<script src="/static/pulse/js/app.js"></script>"#.to_string()));
+    assert_eq!(request(PORT, "GET", "/"), index);
+    assert_eq!(request(PORT, "GET", "/page/hello"), (200, "<p>hello</p>".to_string()));
+    assert_eq!(request(PORT, "GET", "/static/pulse/js/app.js"), (200, "let pulse = 1;".to_string()));
+    // each file is sent as what it is, and a page says what it may load
+    let head = |path: &str| head_of(PORT, path, &[]).to_lowercase();
+    assert!(head("/static/pulse/js/app.js").contains("content-type: text/javascript") && head("/static/pulse/css/pulse.css").contains("content-type: text/css"));
+    assert!(head("/page/pulse").contains("content-security-policy") && head("/page/pulse").contains("etag"));
+    // what is not there, and what is outside the folder
+    assert_eq!(request(PORT, "GET", "/static/pulse/js/none.js").0, 404);
+    assert_eq!(request(PORT, "GET", "/static/../schema.json").0, 404);
+    assert_eq!(request(PORT, "GET", "/page/js").0, 404);
+    let (_, list) = call(PORT, "GET", "/openapi.json", None, Value::Null);
+    assert_eq!(list["x-page"], json!(["api", "pgweb", "monitor", "hello", "pulse"]));
+    assert_eq!(list["paths"]["/page/{name}"]["get"]["parameters"][0]["schema"]["enum"], json!(["api", "pgweb", "monitor", "hello", "pulse"]));
+}
+
 // A create written later (`mode=buffer`): only for a table whose entry under the route says
 // `buffer_rows`. The caller is answered "buffered" at once; a worker writes the rows together when
 // that many wait or every few seconds, each with who created it; a row the table refuses is left out alone and takes no

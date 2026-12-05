@@ -36,6 +36,7 @@ fn routes() -> Routes {
         .add(Method::POST, "/token-refresh", token_refresh, TOKEN_REFRESH)
         // page
         .add(Method::GET, "/page/{name}", page, PAGE)
+        .add(Method::GET, "/static/{*path}", file, FILE)
         // pgweb
         .add(Method::POST, "/pgweb", pgweb_action, PGWEB)
         // public and private: the users as others may see them (the public one off in api.json until a project needs it)
@@ -103,7 +104,7 @@ const ROLE: Field = Field { name: "role", kind: Kind::Int, is_required: true, de
 const SIGNUP: Input = body(&[USERNAME, text("password", true), ROLE]);
 const LOGIN: Input = body(&[USERNAME, text("password", true), ROLE]);
 const TOKEN_REFRESH: Input = Input { file: None, path: &[], body: None, query: &[], is_bearer: true };
-const PAGE: Input = Input { file: None, path: &[Field { name: "name", kind: Kind::Text, is_required: true, default: None, options: &crate::constant::PAGE_NAME }], body: None, query: &[], is_bearer: false };
+const PAGE: Input = Input { file: None, path: &[Field { name: "name", kind: Kind::Text, is_required: true, default: None, options: &[] }], body: None, query: &[], is_bearer: false };
 const PGWEB: Input = Input { file: None, path: &[], body: Some(Body { field: &[text("action", true)], is_open: true }), query: &[], is_bearer: false };
 const USER_ID: Field = Field { name: "id", kind: Kind::Int, is_required: true, default: None, options: &[] };
 // What the two update routes of `users` take: every column of `schema.json` that Electron does
@@ -157,6 +158,7 @@ const OWNER_FIELD: Field = text(OWNER, false);
 
 // The other user of a conversation, in a body and in a query string.
 const OTHER_USER: Field = Field { name: "user_id", kind: Kind::Int, is_required: true, default: None, options: &[] };
+const FILE: Input = Input { file: None, path: &[Field { name: "path", kind: Kind::Text, is_required: true, default: None, options: &[] }], body: None, query: &[], is_bearer: false };
 const PAGE_LIMIT: Field = Field { name: "limit", kind: Kind::Int, is_required: false, default: Some("100"), options: &[] };
 const PAGE_AFTER: Field = Field { name: "after", kind: Kind::Int, is_required: false, default: None, options: &[] };
 const MESSAGE_SEND: Input = body(&[OTHER_USER, text("description", true)]);
@@ -257,8 +259,8 @@ impl Routes {
 // The server is running. Touches nothing else.
 // `config_root_page` names a page: `/` is that page; `none`: the server only says it is there.
 async fn index(State(app): State<App>, headers: HeaderMap) -> Answer {
-    match app.page.iter().find(|(page, _)| *page == app.config.config_root_page) {
-        Some((_, page)) => Ok(page.answer(&headers)),
+    match app.page.get(&app.config.config_root_page) {
+        Some(page) => Ok(page.answer(&headers)),
         None => Ok(ok("ok")),
     }
 }
@@ -297,11 +299,19 @@ async fn token_refresh(State(app): State<App>, headers: HeaderMap) -> Answer {
 
 // page
 
-// A page packed inside the program.
+// A page: one packed inside the program, or one of the project's own (`function/page.rs`).
 async fn page(State(app): State<App>, Path(name): Path<String>, headers: HeaderMap) -> Answer {
-    match app.page.iter().find(|(page, _)| *page == name) {
-        Some((_, page)) => Ok(page.answer(&headers)),
+    match app.page.get(&name) {
+        Some(page) => Ok(page.answer(&headers)),
         None => Err(Failure::new(StatusCode::NOT_FOUND, "page not found")),
+    }
+}
+
+// A file of the project's `page` folder, by its path inside it: what its pages link.
+async fn file(State(app): State<App>, Path(path): Path<String>, headers: HeaderMap) -> Answer {
+    match app.file.get(&path) {
+        Some(file) => Ok(file.answer(&headers)),
+        None => Err(Failure::new(StatusCode::NOT_FOUND, "file not found")),
     }
 }
 
@@ -706,7 +716,8 @@ mod tests {
     #[test]
     fn every_path_name_is_declared() {
         for route in list() {
-            let named: Vec<&str> = route.key.split('/').filter_map(|part| part.strip_prefix('{')?.strip_suffix('}')).collect();
+            // `{*path}` takes the rest of the address
+            let named: Vec<&str> = route.key.split('/').filter_map(|part| part.strip_prefix('{')?.strip_suffix('}')).map(|name| name.trim_start_matches('*')).collect();
             let declared: Vec<&str> = route.input.path.iter().map(|field| field.name).collect();
             assert_eq!(named, declared, "{}", route.key);
         }
