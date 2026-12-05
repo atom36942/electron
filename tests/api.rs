@@ -296,8 +296,9 @@ fn routes_answer() {
     assert_eq!(request(PORT, "POST", "/health"), (405, r#"{"status":0,"message":"method not allowed"}"#.to_string()));
     // Electron's own routes take what their entries' input names, as a project's do: a key that
     // is not named is refused, and a body not sent holds nothing. A page, a static file and `/`
-    // leave the query string to the page.
-    assert_eq!(request(PORT, "GET", "/health?probe=1"), (400, r#"{"status":0,"message":"'probe' is not accepted"}"#.to_string()));
+    // leave the query string to the page, and `/health` leaves its own to whatever probes it.
+    assert_eq!(request(PORT, "GET", "/info?probe=1"), (400, r#"{"status":0,"message":"'probe' is not accepted"}"#.to_string()));
+    assert_eq!(request(PORT, "GET", "/health?probe=1"), (200, r#"{"status":1,"message":"ok"}"#.to_string()));
     assert_eq!((request(PORT, "GET", "/?task=5").0, request(PORT, "GET", "/page/api?task=5&task=6").0, request(PORT, "GET", "/static/nothing.js?v=2")), (200, 200, (404, r#"{"status":0,"message":"file not found"}"#.to_string())));
     assert_eq!(refused(PORT, "POST", "/login", None, Value::Null), (400, "'username' is required; 'password' is required; 'role' is required".to_string()));
     assert_eq!(refused(PORT, "POST", "/login?role=2", None, json!({"username": "admin", "password": "password-1"})), (400, "'role' is not accepted; 'role' is required".to_string()));
