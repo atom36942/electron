@@ -36,11 +36,11 @@ pub const SCHEMA_FILE: &str = "schema.json";
 pub const API_FILE: &str = "api.json";
 pub const ACCESS_FILE: &str = "access.json";
 // everything of a project that is not its tables, its routes or who reaches what; /info sends it whole
-pub const PROJECT_FILE: &str = "project.json";
+pub const META_FILE: &str = "meta.json";
 // its one key that Electron reads: the words for codes. Every other key is the project's own.
-pub const PROJECT_KEY_LABEL: &str = "label";
+pub const META_KEY_LABEL: &str = "label";
 // it is kept in memory and sent whole by /info: what pages need, not a store
-pub const PROJECT_BYTES_MAX: usize = 1024 * 1024;
+pub const META_BYTES_MAX: usize = 1024 * 1024;
 pub const TOKEN_SECRET_KEY_LENGTH_MIN: usize = 32;
 pub const ROOT_USER_PASSWORD_LENGTH_MIN: usize = 8;
 

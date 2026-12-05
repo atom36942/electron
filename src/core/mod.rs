@@ -7,12 +7,12 @@
 
 use serde_json::{Map, Value};
 
-use crate::constant::{PROJECT_BYTES_MAX, PROJECT_KEY_LABEL};
+use crate::constant::{META_BYTES_MAX, META_KEY_LABEL};
 
 pub const SCHEMA: &str = include_str!("schema.json");
 pub const API: &str = include_str!("api.json");
 pub const ACCESS: &str = include_str!("access.json");
-pub const PROJECT: &str = include_str!("project.json");
+pub const META: &str = include_str!("meta.json");
 // how a project is built on this version, for the agent that builds it: `electron guide` prints it
 pub const GUIDE: &str = include_str!("guide.md");
 
@@ -114,20 +114,20 @@ pub fn schema(project: &str) -> Result<String, Vec<String>> {
     Ok(Value::Object(whole).to_string())
 }
 
-// `project.json`: everything of a project that is not its tables, its routes or who reaches
+// `meta.json`: everything of a project that is not its tables, its routes or who reaches
 // what, so a need of this kind is a key here and never one more file. `GET /info` sends it whole
-// under `project`, so what a project writes here its pages read with no route of their own.
+// under `meta`, so what a project writes here its pages read with no route of their own.
 // `label` is Electron's key, always written: checked below and laid on Electron's own. Every
 // other key is the project's, any JSON, sent as written (a list of countries, a limit of its
 // own). `/info` is public, so nothing secret goes here.
-pub fn project(text: &str, schema: &crate::postgres::schema::Schema) -> Result<Map<String, Value>, Vec<String>> {
-    if text.len() > PROJECT_BYTES_MAX {
-        return Err(vec![format!("the file is {} bytes: {PROJECT_BYTES_MAX} at most (/info sends it whole)", text.len())]);
+pub fn meta(text: &str, schema: &crate::postgres::schema::Schema) -> Result<Map<String, Value>, Vec<String>> {
+    if text.len() > META_BYTES_MAX {
+        return Err(vec![format!("the file is {} bytes: {META_BYTES_MAX} at most (/info sends it whole)", text.len())]);
     }
-    let mut file = written(text, "project file")?;
-    let Some(own) = file.remove(PROJECT_KEY_LABEL) else { return Err(vec![format!("missing key '{PROJECT_KEY_LABEL}'")]) };
+    let mut file = written(text, "meta file")?;
+    let Some(own) = file.remove(META_KEY_LABEL) else { return Err(vec![format!("missing key '{META_KEY_LABEL}'")]) };
     let mut whole = Map::new();
-    whole.insert(PROJECT_KEY_LABEL.to_string(), label(own, schema)?);
+    whole.insert(META_KEY_LABEL.to_string(), label(own, schema)?);
     whole.extend(file);
     Ok(whole)
 }
@@ -137,7 +137,7 @@ pub fn project(text: &str, schema: &crate::postgres::schema::Schema) -> Result<M
 // SQL: nothing in the database changes with them. A column named must be there and hold whole
 // numbers; a code Electron already names keeps its word.
 fn label(project: Value, schema: &crate::postgres::schema::Schema) -> Result<Value, Vec<String>> {
-    let mut whole = match own(PROJECT).remove(PROJECT_KEY_LABEL) {
+    let mut whole = match own(META).remove(META_KEY_LABEL) {
         Some(Value::Object(label)) => label,
         _ => Map::new(),
     };
@@ -278,14 +278,14 @@ mod tests {
     #[test]
     fn the_words_for_codes_are_electrons_and_the_projects_together() {
         let schema = crate::postgres::schema::read(&schema(PLAIN).unwrap()).unwrap();
-        let label = |text: &str| project(&format!(r#"{{"label": {text}}}"#), &schema).map(|mut whole| whole.remove("label").unwrap());
+        let label = |text: &str| meta(&format!(r#"{{"label": {text}}}"#), &schema).map(|mut whole| whole.remove("label").unwrap());
         assert_eq!(label("{}").unwrap()["users"], serde_json::json!({"role": {"1": "Admin"}}));
         assert_eq!(label(r#"{"users": {"role": {"2": "General"}}}"#).unwrap()["users"], serde_json::json!({"role": {"1": "Admin", "2": "General"}}));
-        assert_eq!(project("[]", &schema).unwrap_err(), ["not a valid project file: expected an object"]);
-        assert_eq!(project("{}", &schema).unwrap_err(), ["missing key 'label'"]);
-        assert_eq!(project(r#"{"label": []}"#, &schema).unwrap_err(), ["'label' must be an object of tables"]);
+        assert_eq!(meta("[]", &schema).unwrap_err(), ["not a valid meta file: expected an object"]);
+        assert_eq!(meta("{}", &schema).unwrap_err(), ["missing key 'label'"]);
+        assert_eq!(meta(r#"{"label": []}"#, &schema).unwrap_err(), ["'label' must be an object of tables"]);
         // every other key is the project's own, kept as written beside the labels
-        let whole = project(r#"{"label": {}, "country": ["India", "Japan"], "limit": {"title": 100}}"#, &schema).unwrap();
+        let whole = meta(r#"{"label": {}, "country": ["India", "Japan"], "limit": {"title": 100}}"#, &schema).unwrap();
         assert_eq!((&whole["country"], &whole["limit"]["title"], &whole["label"]["users"]["role"]["1"]), (&serde_json::json!(["India", "Japan"]), &serde_json::json!(100), &serde_json::json!("Admin")));
         let refused = |text: &str| label(text).unwrap_err().join("; ");
         assert!(refused(r#"{"users": {"role": {"1": "Boss"}}}"#).contains(r#"label 'users.role': code 1 is Electron's own ("Admin")"#));
@@ -320,7 +320,7 @@ mod tests {
         let blocks: Vec<&str> = GUIDE.split("```json\n").skip(1).map(|block| block.split("```").next().unwrap()).collect();
         let [tables, words, reach, changed, own] = blocks[..] else { panic!("the guide has {} json examples, not 5", blocks.len()) };
         let schema = crate::postgres::schema::read(&schema(tables).unwrap()).unwrap();
-        assert_eq!(project(words, &schema).unwrap()["label"]["task"]["status"]["2"], "Done");
+        assert_eq!(meta(words, &schema).unwrap()["label"]["task"]["status"]["2"], "Done");
         crate::function::access::parse(&access(reach).unwrap(), &schema).unwrap();
         let whole: Value = serde_json::from_str(&api(changed).unwrap()).unwrap();
         assert_eq!(whole["POST /signup"]["rate_limit"]["limit"], 5);

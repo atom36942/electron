@@ -9,7 +9,7 @@ A folder of files and no code. Electron (the program `electron`) is installed ap
 |---|---|---|
 | `.env` | The eight settings | never |
 | `schema.json` | The project's tables and what it adds to Electron's tables: everything here becomes SQL | `{"extension": [], "table": {}, "extend": {}, "sql": {}}` |
-| `project.json` | Everything else: the words for the codes its columns hold (`label`) and any key of its own; `GET /info` sends it whole | `{"label": {}}` |
+| `meta.json` | Everything else: the words for the codes its columns hold (`label`) and any key of its own; `GET /info` sends it whole | `{"label": {}}` |
 | `api.json` | A route of Electron's it changes; a route of its own | `{}` |
 | `access.json` | Which tables each route reaches, and which columns | `{}` |
 | `sql/` | One file per route of its own | no folder |
@@ -105,8 +105,8 @@ At every start the database is made to match the file: what is missing is added,
 - A table written through the update or delete routes needs a one-column primary key.
 - Refused at the start: a column that exists with another datatype or null rule, and a new `is_not_null` column without a default on a table that has rows.
 
-## Everything else (`project.json`)
-What is not a table (`schema.json`), a route (`api.json`) or who reaches what (`access.json`) is a key of this file, so a project never needs one more file. `GET /info` sends the whole file as `project`, so a page reads anything written here with no route of the project's own.
+## Everything else (`meta.json`)
+What is not a table (`schema.json`), a route (`api.json`) or who reaches what (`access.json`) is a key of this file, so a project never needs one more file. `GET /info` sends the whole file as `meta`, so a page reads anything written here with no route of the project's own.
 
 ```json
 {
@@ -121,7 +121,7 @@ What is not a table (`schema.json`), a route (`api.json`) or who reaches what (`
 
 - `label` is Electron's key, always written (`{}` for none): the word for each code a column holds, by table and column. A code is stored as a number (`smallint`), never as its word, and no page writes the words itself. The column must be there and hold whole numbers (`smallint`, `integer`, `bigint`); it may be a column of Electron's (`users.role`), and a code Electron already names (`users.role` 1 is `Admin`) keeps its word.
 - Every other key is the project's own, any JSON: a list for a dropdown, a limit, a switch. To give a page something new, add a key here. Electron does not read it. The file is 1 MB at most.
-- `GET /info` answers, to anyone, `version`, `signup_role`, `permission` and `project`: the file as written, its labels laid on Electron's. A page reads `message.project.label.task.status` and `message.project.country`. Nothing secret goes in the file.
+- `GET /info` answers, to anyone, `version`, `signup_role`, `permission` and `meta`: the file as written, its labels laid on Electron's. A page reads `message.meta.label.task.status` and `message.meta.country`. Nothing secret goes in the file.
 - An empty project writes `{"label": {}}`. Nothing here changes the database.
 
 ## Who reaches what (`access.json`)
@@ -205,7 +205,7 @@ LIMIT 100
 - A page loads code, styles, fonts and images only from the server itself (Electron sends every page a `content-security-policy`): put a library's file in `static/`, a link to a CDN is blocked by the browser. Its calls (`fetch`) may go to any address.
 - `config_root_page=<name>` shows it at `/`.
 - A page calls the routes on its own address. It keeps the access and refresh tokens, sends the access token as `Authorization: Bearer ...`, and on a 401 renews with `POST /token-refresh`.
-- A page reads from `GET /info` the version, the signup roles, the permissions (`permission`: the id of every route that asks for one, with the route) and `project`: the words for codes (`project.label`) and the project's own keys.
+- A page reads from `GET /info` the version, the signup roles, the permissions (`permission`: the id of every route that asks for one, with the route) and `meta`: the words for codes (`meta.label`) and the project's own keys.
 - What an admin does to a user is one route a job, each with its own permission: `/admin/user-update` (profile), `/admin/user-username-update`, `/admin/user-password-update`, `/admin/user-permission-update` (the whole list of route ids), `/admin/user-role-update`, `/admin/user-deactivate` (with a `reason`), `/admin/user-activate`. A role is which set of users someone belongs to and rarely moves; permissions are what they may do inside it. A user's own are apart the same way: `/my/profile-update`, `/my/username-update`, `/my/password-update`. A project that hands out the logins itself switches `/my/username-update` off in `api.json`.
 - A page serves one role and sends it itself at signup and login; the user never types a role.
 - Files are read once at the start and kept in memory: at most 5 MB a file, 64 MB and 2000 files together, folders 8 deep. A name Electron has (`api`, `pgweb`, `monitor`) stops the start.

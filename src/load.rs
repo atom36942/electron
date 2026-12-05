@@ -1,10 +1,10 @@
-// Loads the settings declared in `config.rs`, and the project's four files beside them: `schema.json`, `project.json`,
+// Loads the settings declared in `config.rs`, and the project's four files beside them: `schema.json`, `meta.json`,
 // `api.json` and `access.json`, each laid on Electron's own (`core`) before it is read and checked.
 
 use std::collections::BTreeMap;
 
 use crate::config::Config;
-use crate::constant::{ACCESS_FILE, CACHE_TTL_SEC_MAX, API_FILE, API_METHOD, ENV_FILE, ENV_KEY_PREFIX, PROJECT_FILE, ROOT_USER_PASSWORD_LENGTH_MIN, ROOT_USER_ROLE, SCHEMA_FILE, SIGNUP_ROLE_NONE, TOKEN_SECRET_KEY_LENGTH_MIN};
+use crate::constant::{ACCESS_FILE, CACHE_TTL_SEC_MAX, API_FILE, API_METHOD, ENV_FILE, ENV_KEY_PREFIX, META_FILE, ROOT_USER_PASSWORD_LENGTH_MIN, ROOT_USER_ROLE, SCHEMA_FILE, SIGNUP_ROLE_NONE, TOKEN_SECRET_KEY_LENGTH_MIN};
 use crate::router::middleware::{Api, Entry, UserCheckMode};
 use crate::postgres::schema::{self, Schema};
 
@@ -32,8 +32,8 @@ pub struct Loaded {
     pub postgres_schema: Schema,
     pub api: Api,
     pub access: crate::function::access::Access,
-    // `project.json` whole, its labels laid on Electron's (`core::project`): what /info sends as `project`
-    pub project: serde_json::Map<String, serde_json::Value>,
+    // `meta.json` whole, its labels laid on Electron's (`core::meta`): what /info sends as `meta`
+    pub meta: serde_json::Map<String, serde_json::Value>,
     // the project's own routes, as its api.json writes them
     pub route: Vec<crate::function::route::Written>,
     // the roles of `config_signup_role`; empty: no signup
@@ -49,10 +49,10 @@ pub fn read(route_keys: &[String]) -> Result<Loaded, Vec<String>> {
     };
     let (config, signup_role) = check(pairs)?;
     let postgres_schema = schema_read(SCHEMA_FILE)?;
-    let project = crate::core::project(&file_text(PROJECT_FILE)?, &postgres_schema).map_err(|errors| named(PROJECT_FILE, errors))?;
+    let meta = crate::core::meta(&file_text(META_FILE)?, &postgres_schema).map_err(|errors| named(META_FILE, errors))?;
     let (api, route) = api_read(API_FILE, route_keys)?;
     let access = access_read(ACCESS_FILE, &postgres_schema)?;
-    Ok(Loaded { config, source, postgres_schema, project, api, access, route, signup_role })
+    Ok(Loaded { config, source, postgres_schema, meta, api, access, route, signup_role })
 }
 
 // Blank lines and lines starting with `#` are skipped. The value is everything after the first
