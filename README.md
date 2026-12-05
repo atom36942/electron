@@ -1,14 +1,22 @@
 # Electron
 
-A small, fast server for a Postgres database, written in Rust. One server and one database, nothing else: no Redis, no queue, no cloud service.
+Build your whole application on Postgres. Electron is a fast server in Rust that turns one Postgres database into a complete backend: users, permissions, an API for every table, and your own routes on top.
+
+**The idea.** Postgres already knows how to store, check, search, join, count and protect data, and it does it well at real traffic. Electron goes deep into that instead of adding more moving parts: your tables are the model, your rules live in the database, and one small server in front does everything a request needs. One server and one database is the whole system, so it is simple to run, simple to reason about, and fast.
 
 | | |
 |---|---|
-| **What you get** | Users with login, roles and permissions; read, filter, group, export, create, update, delete and import on any table; messages; an API log; three tools in the browser |
-| **What you write** | Four JSON files and your pages. A route of your own is one SQL file, or a function in Rust when Postgres cannot do the work |
-| **What you never do** | Touch Electron's code. An upgrade is a version number |
-| **How fast** | About 48,000 reads and 19,000 writes a second on one laptop; starts in 0.1 s; 32 MB idle |
-| **Where to read** | [GUIDE.md](GUIDE.md) to build a project (your AI agent reads it with `electron guide`); [AGENTS.md](AGENTS.md) for Electron itself |
+| **Ready on day one** | Users with login, roles and permissions; read, filter, join, group, export, create, update, delete and import on any table; messages between users; an API log; three tools in the browser |
+| **You describe, Electron builds** | Four JSON files say what your tables are, who reaches what, and what your pages read. The database is made to match at every start |
+| **Your own logic** | A route of your own is one SQL statement, with all of Postgres behind it. For work outside the database, a route or a background job is a function in Rust |
+| **Safe by design** | Every route, yours too, is checked for token, role, permission and rate limit before it runs. Every mistake in a file stops the start with a message that names it |
+| **Built for traffic** | About 48,000 reads and 19,000 writes a second on one laptop; starts in 0.1 seconds; 32 MB of memory idle |
+| **Upgrades stay easy** | Your project holds only your files. A new version of Electron is a version number |
+| **Made for AI-assisted work** | `electron guide` prints the full rulebook, so your AI agent builds a project correctly from the first file |
+
+What it is good for: task and issue trackers, CRMs, booking and listing sites, shops, portals, helpdesks, social apps, high-volume event logs. Most applications are data with rules around it, and that is exactly what Electron and Postgres do together.
+
+Read [GUIDE.md](GUIDE.md) to build a project, and [AGENTS.md](AGENTS.md) for Electron itself.
 
 ## Start a project
 
