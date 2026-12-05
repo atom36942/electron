@@ -13,7 +13,7 @@ You need Rust (to install the program once) and a Postgres database.
 1. Install Electron at a version:
 
 ```bash
-cargo install --git https://github.com/atom36942/electron --tag v2.1.0
+cargo install --git https://github.com/atom36942/electron --tag v2.2.0
 ```
 
 2. Make a folder for the project with these files (this repo's own `schema.json`, `api.json` and `access.json` are an empty project to copy from):
@@ -83,7 +83,7 @@ Install the newer version with the same command and start again. Your files do n
 | `http://localhost:3000/page/monitor` | Users, the API log, the database, memory and the server, each on its tab. Log in as `admin` with the root password |
 | `http://localhost:3000/page/pgweb` | A database tool: tables, rows, editing, SQL, downloads. It answers only on the machine the server runs on |
 | `http://localhost:3000/health` | Whether the server reaches Postgres |
-| `http://localhost:3000/info` | The version, who may sign up, and the words for your codes |
+| `http://localhost:3000/info` | The version, who may sign up, the words for your codes, and the name of each permission |
 
 ## Your tables
 

@@ -186,7 +186,8 @@ LIMIT 100
 - Every file of `page/` is sent at `/static/<path>`. A page links its own files that way, never by a relative link: `<script src="/static/task/app.js"></script>`.
 - `config_root_page=<name>` shows it at `/`.
 - A page calls the routes on its own address. It keeps the access and refresh tokens, sends the access token as `Authorization: Bearer ...`, and on a 401 renews with `POST /token-refresh`.
-- A page reads the words for codes, the version and the signup roles from `GET /info`.
+- A page reads the words for codes, the version, the signup roles and the permissions (`permission`: the id of every route that asks for one, with the route) from `GET /info`.
+- What an admin does to a user is one route a job, each with its own permission: `/admin/user-update` (profile), `/admin/user-username-update`, `/admin/user-password-update`, `/admin/user-permission-update` (the whole list of route ids), `/admin/user-role-update`, `/admin/user-deactivate` (with a `reason`), `/admin/user-activate`. A role is which set of users someone belongs to and rarely moves; permissions are what they may do inside it. A user's own are apart the same way: `/my/profile-update`, `/my/username-update`, `/my/password-update`. A project that hands out the logins itself switches `/my/username-update` off in `api.json`.
 - A page serves one role and sends it itself at signup and login; the user never types a role.
 - Files are read once at the start and kept in memory: at most 5 MB a file, 64 MB and 2000 files together, folders 8 deep. A name Electron has (`api`, `pgweb`, `monitor`) stops the start.
 

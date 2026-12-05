@@ -77,6 +77,14 @@ pub fn permission_ids(api: &Api) -> Vec<i32> {
     ids
 }
 
+// The permissions there are, for `/info`: the id of every route that asks for one, with the
+// route, by id. A page that hands permissions out shows what each number lets a user do.
+pub fn permission_names(api: &Api) -> serde_json::Value {
+    let mut named: Vec<(u32, &String)> = api.iter().filter(|(_, entry)| entry.is_permission).map(|(route, entry)| (entry.id, route)).collect();
+    named.sort_unstable();
+    named.into_iter().map(|(id, route)| (id.to_string(), serde_json::Value::String(route.clone()))).collect::<serde_json::Map<_, _>>().into()
+}
+
 // The token of a request: "Authorization: Bearer <token>".
 pub fn bearer(headers: &HeaderMap) -> Result<&str, Failure> {
     headers.get(header::AUTHORIZATION).and_then(|value| value.to_str().ok()).and_then(|value| value.strip_prefix("Bearer ")).filter(|token| !token.is_empty()).ok_or_else(|| Failure::new(StatusCode::UNAUTHORIZED, "token missing"))

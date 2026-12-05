@@ -897,7 +897,7 @@ const Page = (() => {
     el("permissionsBody").innerHTML = !ids.length ? '<p class="confirm-text">No permissions.</p>' : `<table class="permissions-table"><thead><tr><th>ID</th><th>Name</th></tr></thead><tbody>${ids.map(id => `<tr><td>${id}</td><td>${esc(names[id] ?? "-")}</td></tr>`).join("")}</tbody></table>`;
     el("permissionsDialog").showModal();
   };
-  const usernameCell = u => u.username ? `<span class="cell"><span>${esc(u.username)}</span><button type="button" class="kv-btn" data-copy="${esc(u.username)}" aria-label="Copy username">${ICON.copy}</button></span>` : "-";
+  const usernameCell = (u, more = "") => u.username ? `<span class="cell"><span>${esc(u.username)}</span><button type="button" class="kv-btn" data-copy="${esc(u.username)}" aria-label="Copy username">${ICON.copy}</button>${more}</span>` : "-";
   const idCell = u => u.id != null ? `<span class="cell"><span>${esc(String(u.id))}</span><button type="button" class="kv-btn" data-copy="${esc(String(u.id))}" data-copy-label="ID" aria-label="Copy ID">${ICON.copy}</button></span>` : "-";    // the users id: a user tells an admin this one
   // My profile is the whole user, in the users row's order, in four cards: Account (ID, Created: fixed), Login details (Username, Password), Access (Role, Permissions: set by
   // an admin) and Profile (the columns below). Only two things change, each from the pencil in its own card: the password (Update password) and the Profile columns (Edit profile).
@@ -905,7 +905,7 @@ const Page = (() => {
   const profileHead = u => profileGroup("Identity", [["ID", idCell(u)], ["Created", createdCell(u.created_at)]])
     + profileGroup("Access", [["Role", roleText(u.role)], ["Permissions", permissionsCell(u)]])
     + '</div><div class="pf-pane" id="pfLogin">'    // the Login tab
-    + profileGroup("Login details", [["Username", usernameCell(u)], ["Password", `<span class="cell"><span>••••••••</span><button type="button" class="kv-btn" id="passwordEdit" aria-label="Change password" data-tip="Change password">${ICON.pencil}</button></span>`]]);
+    + profileGroup("Login details", [["Username", usernameCell(u, `<button type="button" class="kv-btn" id="usernameEdit" aria-label="Change username" data-tip="Change username">${ICON.pencil}</button>`)], ["Password", `<span class="cell"><span>••••••••</span><button type="button" class="kv-btn" id="passwordEdit" aria-label="Change password" data-tip="Change password">${ICON.pencil}</button></span>`]]);
   // Profile: the users columns a user changes, as the server lists them (the fields of PUT /my/profile-update, from PAGE.profileColumns): [card, [[column, label, max length]]]. The card has its own pencil; Save sends only what changed, and the route answers the row as it is now.
   const PROFILE_LENGTH_MAX = 200;
   const profileCards = () => [["Profile", (PAGE.profileColumns?.() || []).map(key => [key, key[0].toUpperCase() + key.slice(1).replace(/_/g, " "), PROFILE_LENGTH_MAX])]];
@@ -915,7 +915,7 @@ const Page = (() => {
   // My profile in three tabs: Login (Login details), Account (Identity, Access) and Profile (the editable cards, which a project may add to).
   // The dialog keeps the Account tab's height on all, so switching never resizes it; a long Profile scrolls inside.
   const profileOpen = (tab = "login") => {
-    const u = read().user || {}, on = { passwordEdit: passwordOpen, pfTabAccount: () => profileTab("account"), pfTabLogin: () => profileTab("login"), pfTabProfile: () => profileTab("profile") };
+    const u = read().user || {}, on = { usernameEdit: usernameOpen, passwordEdit: passwordOpen, pfTabAccount: () => profileTab("account"), pfTabLogin: () => profileTab("login"), pfTabProfile: () => profileTab("profile") };
     const cards = profileCards().map(([card, fields], i) => { on[`profileEdit${i}`] = () => profileEditOpen(i); return profileGroup(card, fields.map(([key, label, kind]) => [label, profileValue(key, kind, u)]), `<button type="button" class="kv-btn" id="profileEdit${i}" aria-label="Edit ${card.toLowerCase()}" data-tip="Edit ${card.toLowerCase()}">${ICON.pencil}</button>`) }).join("");
     dialog({ title: "My profile",
       body: `<div class="pf-tabs" role="tablist"><button type="button" role="tab" id="pfTabLogin">Login</button><button type="button" role="tab" id="pfTabAccount">Account</button><button type="button" role="tab" id="pfTabProfile">Profile</button></div><div class="pf-pane" id="pfAccount">${profileHead(u)}</div><div class="pf-pane" id="pfProfile">${cards}</div>`,
@@ -947,6 +947,22 @@ const Page = (() => {
     el("profileSave").disabled = true;
     try { save({ user: await api("/my/profile-update", { method: "PUT", body: JSON.stringify(changes) }) }); showIn(); profileOpen("profile"); toast("Profile updated") }
     catch (failure) { dialogError(failure.message); if (el("profileSave")) el("profileSave").disabled = false }
+  };
+  // Update username: the login name, its own action (PUT /my/username-update, which answers the row as it is now); the server's rules decide (lowercase, not taken in the role)
+  const usernameOpen = () => {
+    dialog({ title: "Update username",
+      body: `<div class="field"><label for="unNew">New username</label><input id="unNew" type="text" autocomplete="username" maxlength="${PROFILE_LENGTH_MAX}" value="${esc((read().user || {}).username || "")}"></div><p class="field-help">You log in with it from now on.</p>`,
+      actions: '<button type="button" id="unCancel">Cancel</button><button type="button" class="primary" id="unSave">Update username</button>',
+      on: { unCancel: () => profileOpen("login"), unSave: usernameSave } });
+    el("unNew").focus();
+  };
+  const usernameSave = async () => {
+    const value = el("unNew").value.trim();
+    if (!value) return dialogError("Enter a username");
+    if (value === (read().user || {}).username) return profileOpen("login");
+    el("unSave").disabled = true;
+    try { save({ user: await api("/my/username-update", { method: "PUT", body: JSON.stringify({ username: value }) }) }); showIn(); profileOpen("login"); toast("Username updated") }
+    catch (failure) { dialogError(failure.message); if (el("unSave")) el("unSave").disabled = false }
   };
   // Update password: the new one twice, 8-200 characters (PUT /my/password-update, which answers a new token pair: every older refresh token stops working)
   const passwordOpen = () => {

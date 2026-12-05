@@ -172,7 +172,7 @@ pub const USERS_SYSTEM_COLUMN: [&str; 2] = ["password_changed_at", "last_active_
 // What `access.json` must block on `users` for the two update routes (/my/profile-update,
 // /admin/user-update): each has its own route (the password, the role and the permissions,
 // deactivating and activating), so the server does not start when one is missing there.
-pub const USERS_UPDATE_BLOCKED_COLUMN: [&str; 6] = ["password", "role", "permissions", "deactivated_at", "deactivated_by_id", "deactivated_reason"];
+pub const USERS_UPDATE_BLOCKED_COLUMN: [&str; 7] = ["username", "password", "role", "permissions", "deactivated_at", "deactivated_by_id", "deactivated_reason"];
 
 // token
 // short on purpose: a token route in `token` mode reads nothing, so a deactivated user, or a role

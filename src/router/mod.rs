@@ -54,6 +54,7 @@ fn routes() -> Routes {
         // my: the logged-in user; every route here needs the access token
         .add(Method::GET, "/my/profile", my_profile, NONE)
         .add(Method::PUT, "/my/profile-update", my_profile_update, my_profile_update_input())
+        .add(Method::PUT, "/my/username-update", my_username_update, MY_USERNAME_UPDATE)
         .add(Method::PUT, "/my/password-update", my_password_update, MY_PASSWORD_UPDATE)
         .add(Method::PUT, "/my/account-deactivate", my_account_deactivate, MY_ACCOUNT_DEACTIVATE)
         .add(Method::GET, "/my/api-usage", my_api_usage, API_USAGE)
@@ -78,7 +79,9 @@ fn routes() -> Routes {
         .add(Method::POST, "/admin/user-create", admin_user_create, ADMIN_USER_CREATE)
         .add(Method::PUT, "/admin/user-update", admin_user_update, admin_user_update_input())
         .add(Method::PUT, "/admin/user-password-update", admin_user_password_update, ADMIN_USER_PASSWORD_UPDATE)
-        .add(Method::PUT, "/admin/user-access-update", admin_user_access_update, ADMIN_USER_ACCESS_UPDATE)
+        .add(Method::PUT, "/admin/user-username-update", admin_user_username_update, ADMIN_USER_USERNAME_UPDATE)
+        .add(Method::PUT, "/admin/user-permission-update", admin_user_permission_update, ADMIN_USER_PERMISSION_UPDATE)
+        .add(Method::PUT, "/admin/user-role-update", admin_user_role_update, ADMIN_USER_ROLE_UPDATE)
         .add(Method::PUT, "/admin/user-deactivate", admin_user_deactivate, ADMIN_USER_DEACTIVATE)
         .add(Method::PUT, "/admin/user-activate", admin_user_activate, ADMIN_USER_ACTIVATE)
         .add(Method::GET, "/admin/object-read/{table}", admin_object_read, OBJECT_READ)
@@ -198,11 +201,14 @@ const ID: &str = "id";
 const MY_OBJECT_UPDATE: Input = Input { file: None, path: &[text("table", true)], query: &[OWNER_FIELD], body: Some(Body { field: &[], is_open: true }), is_bearer: false };
 const ADMIN_USER_CREATE: Input = body(&[USERNAME, text("password", true), ROLE]);
 // what a user may do: either or both, each as it should be from now on
-const ADMIN_USER_ACCESS_UPDATE: Input = body(&[USER_ID, Field { name: "role", kind: Kind::Int, is_required: false, default: None, options: &[] }, Field { name: "permissions", kind: Kind::List, is_required: false, default: None, options: &[] }]);
+const ADMIN_USER_PERMISSION_UPDATE: Input = body(&[USER_ID, Field { name: "permissions", kind: Kind::List, is_required: true, default: None, options: &[] }]);
+const ADMIN_USER_ROLE_UPDATE: Input = body(&[USER_ID, Field { name: "role", kind: Kind::Int, is_required: true, default: None, options: &[] }]);
 const MY_ACCOUNT_DEACTIVATE: Input = body(&[text("reason", true)]);
 const ADMIN_USER_DEACTIVATE: Input = body(&[USER_ID, text("reason", true)]);
 const ADMIN_USER_ACTIVATE: Input = body(&[USER_ID]);
 const MY_PASSWORD_UPDATE: Input = body(&[text("password", true)]);
+const MY_USERNAME_UPDATE: Input = body(&[text("username", true)]);
+const ADMIN_USER_USERNAME_UPDATE: Input = body(&[USER_ID, text("username", true)]);
 
 // Every route with what it takes, in the order listed.
 pub fn list() -> Vec<Route> {
@@ -618,6 +624,13 @@ async fn my_profile_update(State(app): State<App>, Extension(user): Extension<Us
     Ok(ok_raw(users::update(&app, user.id, Changer::Owner, &input.object("")).await?))
 }
 
+// The user's own login name: what they log in with, so its own route, apart from the profile.
+// The rules of the table hold (lowercase, not taken in the role). Answers their row.
+async fn my_username_update(State(app): State<App>, Extension(user): Extension<User>, body: String) -> Answer {
+    let input = MY_USERNAME_UPDATE.read(&body)?;
+    Ok(ok_raw(users::update(&app, user.id, Changer::Owner, &input.object("")).await?))
+}
+
 // The user's own password; answers a new token pair.
 async fn my_password_update(State(app): State<App>, Extension(user): Extension<User>, body: String) -> Answer {
     let input = MY_PASSWORD_UPDATE.read(&body)?;
@@ -698,16 +711,29 @@ async fn admin_user_create(State(app): State<App>, Extension(user): Extension<Us
     Ok(ok_raw(users::create(&app, user.id, input.text("username"), input.text("password"), input.int("role")).await?))
 }
 
-// What another user may do: their role, their permissions (the ids of the routes they may call
-// where a route asks for one). Answers their row as it is now.
-async fn admin_user_access_update(State(app): State<App>, Extension(user): Extension<User>, body: String) -> Answer {
-    let input = ADMIN_USER_ACCESS_UPDATE.read(&body)?;
+// Another user's login name. Answers their row as it is now.
+async fn admin_user_username_update(State(app): State<App>, Extension(user): Extension<User>, body: String) -> Answer {
+    let input = ADMIN_USER_USERNAME_UPDATE.read(&body)?;
+    let id = input.int("id");
+    Ok(ok_raw(users::update(&app, id, Changer::Admin(user.id), &input.object("id")).await?))
+}
+
+// What another user may do inside their role: their permissions (the ids of the routes they may
+// call where a route asks for one), written whole. Answers their row as it is now.
+async fn admin_user_permission_update(State(app): State<App>, Extension(user): Extension<User>, body: String) -> Answer {
+    let input = ADMIN_USER_PERMISSION_UPDATE.read(&body)?;
     let id = input.int("id");
     let given = input.object("id");
-    if let Some(permissions) = given.get("permissions") {
-        permissions_check(permissions, &crate::router::middleware::permission_ids(&app.api))?;
-    }
+    permissions_check(&given["permissions"], &crate::router::middleware::permission_ids(&app.api))?;
     Ok(ok_raw(users::update(&app, id, Changer::Admin(user.id), &given).await?))
+}
+
+// Which set of users another user belongs to: their role. Its own route, so the permission to
+// hand out permissions is not the permission to move a user to another role.
+async fn admin_user_role_update(State(app): State<App>, Extension(user): Extension<User>, body: String) -> Answer {
+    let input = ADMIN_USER_ROLE_UPDATE.read(&body)?;
+    let id = input.int("id");
+    Ok(ok_raw(users::update(&app, id, Changer::Admin(user.id), &input.object("id")).await?))
 }
 
 // A permission list is the ids of routes that ask for a permission, each a whole number, each
@@ -786,12 +812,12 @@ mod tests {
         let kind = |name: &str| fields.iter().find(|field| field.name == name).map(|field| field.kind);
         assert!(kind("id") == Some(Kind::Int) && fields[0].is_required);
         assert!(kind("city") == Some(Kind::Text) && kind("tags") == Some(Kind::List));
-        assert!(kind("parent_id") == Some(Kind::Int) && kind("username") == Some(Kind::Text));
+        assert!(kind("parent_id") == Some(Kind::Int) && kind("name") == Some(Kind::Text));
         for blocked in crate::constant::SYSTEM_COLUMN.iter().filter(|name| **name != "id").chain(&crate::constant::USERS_SYSTEM_COLUMN).chain(&crate::constant::USERS_UPDATE_BLOCKED_COLUMN) {
             assert!(kind(blocked).is_none(), "{blocked}");
         }
         // the owner takes the same columns but the ones the file blocks for them, and no id
         let fields = users_update_fields(&schema, &access, crate::function::access::MY_PROFILE_UPDATE, &[]);
-        assert_eq!(fields.iter().map(|field| field.name).collect::<Vec<_>>(), ["username", "name", "email", "mobile", "city", "tags"]);
+        assert_eq!(fields.iter().map(|field| field.name).collect::<Vec<_>>(), ["name", "email", "mobile", "city", "tags"]);
     }
 }
