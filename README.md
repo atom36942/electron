@@ -13,7 +13,7 @@ You need Rust (to install the program once) and a Postgres database.
 1. Install Electron at a version:
 
 ```bash
-cargo install --git https://github.com/atom36942/electron --tag v2.2.0
+cargo install --git https://github.com/atom36942/electron --tag v2.3.0
 ```
 
 2. Make a folder for the project with these files (this repo's own `schema.json`, `api.json` and `access.json` are an empty project to copy from):
@@ -138,11 +138,11 @@ A table is reached only by the routes it is written under in `access.json`. A ro
 
 ## Routes
 
-Every route of Electron's is on and has sensible settings. In `api.json` you write a route only to change it, with only the keys you change:
+Every route of Electron's has sensible settings and is on, except the ones open to anyone without a login (`/public/...`), which you switch on when you want them. In `api.json` you write a route only to change it, with only the keys you change:
 
 ```json
 {
-  "POST /public/object-create/{table}": {"is_active": false},
+  "GET /public/object-read/{table}": {"is_active": true},
   "POST /signup": {"rate_limit": {"limit": 5, "window_sec": 60}}
 }
 ```

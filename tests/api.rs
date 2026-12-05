@@ -153,6 +153,10 @@ fn api_unlogged() -> String {
         entry["is_log"] = json!(false);
         // and the message routes off, which need the table `message`; the test of them switches them on
         // (and the two that read the log, which need the table `log_api`)
+        // the public object routes ship switched off (nothing is open to anyone by accident); the tests call them
+        if key.contains(" /public/object-") {
+            entry["is_active"] = json!(true);
+        }
         if key.contains(" /my/message-") || ["GET /my/api-usage", "GET /admin/monitor"].contains(&key.as_str()) {
             entry["is_active"] = json!(false);
         }
@@ -2190,7 +2194,10 @@ fn every_answer_is_protected_named_and_a_large_one_compressed() {
     let deployment = Deployment::new("outer");
     deployment.schema(include_str!("../schema.json"));
     deployment.access(include_str!("../access.json"));
-    deployment.api(include_str!("../src/core/api.json"));
+    // Electron's own entries, logged as shipped, with the public read switched on
+    let mut api: Value = serde_json::from_str(include_str!("../src/core/api.json")).unwrap();
+    api["GET /public/object-read/{table}"]["is_active"] = json!(true);
+    deployment.api(&api.to_string());
     let _server = deployment.serve(PORT);
     let gzip = [("Accept-Encoding", "gzip")];
     for path in ["/health", "/nothing", "/page/api", "/openapi.json"] {

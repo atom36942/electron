@@ -206,13 +206,13 @@ Every route is listed there once with what it takes (`.add(Method::GET, "/page/{
 | `POST /pgweb` | One PgWeb action, named in the body (see PgWeb). |
 | `GET /public/user-read` | Users as anyone may see them, never a deactivated one (unless its entry allows `deactivated_at`, as below). Off as shipped, and its entry names no table: a project that wants it writes the columns (`{"users": {"allowed_column": [...]}}`) and switches it on. |
 | `GET /private/user-read` | Users as any logged-in user may see them: the columns its entry allows (`id`, `username`, `name` as shipped), never a deactivated one, unless the entry allows `deactivated_at`: then every user is answered with it, and the caller leaves the deactivated out with a filter (`["deactivated_at", "is null"]`). This is how a page still shows the name on what a deactivated user made. |
-| `GET /public/object-read/{table}` | The rows of a table `access.json` writes under it, for anyone. |
+| `GET /public/object-read/{table}` | The rows of a table `access.json` writes under it, for anyone. Off as shipped, like every `/public/object-...` route: nothing is open to a caller without a token until a project switches the route on (`"is_active": true`) and writes its table under it. |
 | `GET /private/object-read/{table}` | The same for any logged-in user. |
-| `GET /public/object-group/{table}` | A table's rows counted by the values of columns, for anyone. |
+| `GET /public/object-group/{table}` | A table's rows counted by the values of columns, for anyone. Off as shipped. |
 | `GET /private/object-group/{table}` | The same for any logged-in user. |
-| `GET /public/object-export/{table}` | A table's rows as a CSV file, for anyone. Ships on, reaching only the table `test`. |
+| `GET /public/object-export/{table}` | A table's rows as a CSV file, for anyone. Off as shipped. |
 | `GET /private/object-export/{table}` | The same for any logged-in user. Ships on, reaching only the table `test`. |
-| `POST /public/object-create/{table}` | One new row of a table `access.json` writes under it, by anyone; no creator. |
+| `POST /public/object-create/{table}` | One new row of a table `access.json` writes under it, by anyone; no creator. Off as shipped. |
 | `GET /my/profile` | The user's own row. |
 | `PUT /my/profile-update` | The user's own `name`, `email`, `mobile`. |
 | `PUT /my/username-update` | The user's own login name (`username`): what they log in with, so its own route, which a project that hands out the logins switches off. |
