@@ -15,7 +15,7 @@ use tokio_postgres::{Row, SimpleQueryMessage};
 
 use deadpool_postgres::GenericClient;
 
-use crate::encode::{self, Raw, Style, Writer};
+use crate::function::encode::{self, Raw, Style, Writer};
 use super::{flag, flag_or, ident, lock, pool_error, query_error, readable_once, text, timed, Connection};
 use crate::constant::{PGWEB_CHUNK_BYTES, PGWEB_STREAM_QUEUE_CHUNKS, PGWEB_INSERT_ROWS, PGWEB_QUERY_TIMEOUT_SEC, PGWEB_RESULT_BYTES_MAX, PGWEB_RESULT_ROWS_MAX, PGWEB_STREAM_TIMEOUT_SEC};
 

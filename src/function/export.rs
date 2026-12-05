@@ -12,7 +12,7 @@ use futures_util::{stream, StreamExt, TryStreamExt};
 use tokio::sync::mpsc;
 
 use crate::constant::{EXPORT_CHUNK_BYTES, EXPORT_CONCURRENT_MAX, EXPORT_QUEUE_CHUNKS, EXPORT_TIMEOUT_SEC};
-use crate::response::Failure;
+use crate::router::response::Failure;
 
 // An export holds a connection for as long as its caller reads, so only so many run at once:
 // the rest of the server always has connections left. One more is refused, to be asked again.

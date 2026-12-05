@@ -15,9 +15,9 @@ use deadpool_postgres::Pool;
 use serde_json::Value;
 use tokio_postgres::types::{ToSql, Type};
 
-use crate::encode::{Style, Writer};
+use crate::function::encode::{Style, Writer};
 use crate::constant::{EXPORT_ROW_MAX, GROUP_COLUMN_MAX, GROUP_TIMEOUT_SEC, READ_FILTER_MAX, READ_LIMIT_DEFAULT, READ_LIMIT_MAX, READ_LIST_MAX, READ_RELATION_MAX, READ_RELATION_ROWS_DEFAULT, READ_RELATION_ROWS_MAX};
-use crate::response::Failure;
+use crate::router::response::Failure;
 
 // A table as a route lets it be read: its name, the columns that may be read with their
 // datatype, and the column that tells two rows apart (it ends every order, so a page is exact).
@@ -595,7 +595,7 @@ pub async fn rows(shared: &std::sync::Arc<crate::postgres::Shared>, tables: &Tab
         // a value Postgres cannot turn into the column's type: its own words say which and why
         Some(database) if database.code().code().starts_with("22") => Failure::new(StatusCode::BAD_REQUEST, database.message().to_string()),
         _ if error.is_closed() => unreachable(error.to_string()),
-        _ => crate::response::stopped(&error).unwrap_or_else(|| {
+        _ => crate::router::response::stopped(&error).unwrap_or_else(|| {
             eprintln!("electron: read: {error}");
             Failure::new(StatusCode::INTERNAL_SERVER_ERROR, "something went wrong")
         }),

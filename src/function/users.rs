@@ -10,8 +10,8 @@ use tokio_postgres::error::SqlState;
 use tokio_postgres::types::Type;
 
 use crate::constant::{PASSWORD_HASH_CONCURRENT_MAX, PASSWORD_HASH_ITERATIONS, PASSWORD_HASH_MEMORY_KB, PASSWORD_HASH_PARALLELISM, PASSWORD_LENGTH_MAX, PASSWORD_LENGTH_MIN, ROOT_USER_ID, ROOT_USER_ROLE, ROOT_USER_USERNAME, TOKEN_CLOCK_TOLERANCE_SEC, USERS_LAST_ACTIVE_SEC};
-use crate::response::Failure;
-use crate::token::{self, Pair};
+use crate::router::response::Failure;
+use crate::function::token::{self, Pair};
 use crate::AppState;
 
 fn hasher() -> Argon2<'static> {

@@ -95,7 +95,7 @@ pub const POSTGRES_COLUMN_FORBIDDEN: [&str; 2] = ["deleted_at", "deleted_by_id"]
 
 // pages: the ones packed inside the program, each at /page/<name>; `config_root_page` names the
 // one `/` serves, or ROOT_PAGE_NONE
-pub const PAGE_NAME: [&str; 3] = [crate::openapi::PAGE_NAME, crate::pgweb::PAGE_NAME, crate::monitor::PAGE_NAME];
+pub const PAGE_NAME: [&str; 3] = [crate::router::openapi::PAGE_NAME, crate::function::pgweb::PAGE_NAME, crate::function::monitor::PAGE_NAME];
 pub const ROOT_PAGE_NONE: &str = "none";
 
 // users

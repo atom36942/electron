@@ -4,8 +4,8 @@ use std::collections::BTreeMap;
 
 use crate::config::Config;
 use crate::constant::{PAGE_NAME, ROOT_PAGE_NONE, MESSAGE_COLUMN, MESSAGE_TABLE, CACHE_TTL_SEC_MAX, API_FILE, API_METHOD, ENV_FILE, LOG_COLUMN, LOG_READ_ROUTE, LOG_TABLE, ENV_KEY_PREFIX, ROOT_USER_PASSWORD_LENGTH_MIN, ROOT_USER_ROLE, SCHEMA_FILE, SIGNUP_ROLE_NONE, TOKEN_SECRET_KEY_LENGTH_MIN};
-use crate::middleware::{Api, Entry, UserCheckMode};
-use crate::schema::{self, Schema};
+use crate::router::middleware::{Api, Entry, UserCheckMode};
+use crate::postgres::schema::{self, Schema};
 
 const KEY_POSTGRES_URL: &str = "config_postgres_url";
 const KEY_TOKEN_SECRET_KEY: &str = "config_token_secret_key";
@@ -30,7 +30,7 @@ pub struct Loaded {
     pub source: Source,
     pub postgres_schema: Schema,
     pub api: Api,
-    pub access: crate::access::Access,
+    pub access: crate::function::access::Access,
     // the roles of `config_signup_role`; empty: no signup
     pub signup_role: Vec<i16>,
 }
@@ -47,7 +47,7 @@ pub fn read(route_keys: &[String]) -> Result<Loaded, Vec<String>> {
     let api = api_read(API_FILE, route_keys)?;
     log_check(&api, &postgres_schema)?;
     message_check(&api, &postgres_schema)?;
-    let access = crate::access::read(crate::constant::ACCESS_FILE, &postgres_schema)?;
+    let access = crate::function::access::read(crate::constant::ACCESS_FILE, &postgres_schema)?;
     Ok(Loaded { config, source, postgres_schema, api, access, signup_role })
 }
 
@@ -142,7 +142,7 @@ fn check(pairs: Vec<(String, String)>) -> Result<(Config, Vec<i16>), Vec<String>
     // which pages on another address may call from a browser
     let cors_origin = value(KEY_CORS_ORIGIN);
     if !cors_origin.is_empty() {
-        if let Err(error) = crate::middleware::Cors::read(&cors_origin) {
+        if let Err(error) = crate::router::middleware::Cors::read(&cors_origin) {
             errors.push(format!("'{KEY_CORS_ORIGIN}' {error}; got '{cors_origin}'"));
         }
     }
@@ -323,7 +323,7 @@ mod tests {
 
     #[test]
     fn cors_origins_are_none_any_or_a_list_of_origins() {
-        use crate::middleware::Cors;
+        use crate::router::middleware::Cors;
         assert_eq!(Cors::read("none"), Ok(Cors::None));
         assert_eq!(Cors::read("*"), Ok(Cors::Any));
         assert_eq!(Cors::read("https://app.example.com, http://localhost:5173"), Ok(Cors::Only(vec!["https://app.example.com".to_string(), "http://localhost:5173".to_string()])));

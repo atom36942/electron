@@ -312,7 +312,7 @@ mod tests {
     // The schema.json of this repo is accepted.
     #[test]
     fn the_repo_schema_file_passes() {
-        assert_eq!(schema(include_str!("../schema.json")), Vec::<String>::new());
+        assert_eq!(schema(include_str!("../../schema.json")), Vec::<String>::new());
     }
 
     #[test]

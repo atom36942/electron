@@ -25,7 +25,7 @@ use deadpool_postgres::Pool;
 use tokio::sync::Notify;
 
 use crate::constant::{OBJECT_BUFFER_FLUSH_SEC, OBJECT_BUFFER_ROWS_MAX, OBJECT_BUFFER_STATEMENT_ROWS, OBJECT_BUFFER_STOP_PAUSE_MS, OBJECT_BUFFER_STOP_TRIES};
-use crate::response::Failure;
+use crate::router::response::Failure;
 use crate::App;
 
 // The rows that are written by one statement: of one table, naming the same columns.

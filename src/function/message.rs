@@ -12,7 +12,7 @@ use serde_json::Value;
 use tokio_postgres::types::ToSql;
 
 use crate::constant::{READ_LIMIT_DEFAULT, READ_LIMIT_MAX};
-use crate::response::Failure;
+use crate::router::response::Failure;
 use crate::AppState;
 
 fn refuse(message: impl Into<String>) -> Failure {
@@ -22,7 +22,7 @@ fn refuse(message: impl Into<String>) -> Failure {
 fn failed(error: tokio_postgres::Error) -> Failure {
     match error.as_db_error() {
         Some(database) if database.code() == &tokio_postgres::error::SqlState::CHECK_VIOLATION => refuse(format!("check failed: {}", database.constraint().unwrap_or("unknown"))),
-        _ => crate::response::stopped(&error).unwrap_or_else(|| {
+        _ => crate::router::response::stopped(&error).unwrap_or_else(|| {
             eprintln!("electron: message: {error}");
             Failure::new(StatusCode::INTERNAL_SERVER_ERROR, "something went wrong")
         }),

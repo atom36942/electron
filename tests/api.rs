@@ -423,11 +423,11 @@ fn pgweb_page_and_first_actions() {
     // The page is served as it is in the repo; no other page exists.
     let (code, page) = request(PORT, "GET", "/page/pgweb");
     assert_eq!(code, 200);
-    assert_eq!(page, include_str!("../src/pgweb/pgweb.html"));
+    assert_eq!(page, include_str!("../src/page/pgweb.html"));
     assert_eq!(request(PORT, "GET", "/page/nothing"), (404, r#"{"status":0,"message":"page not found"}"#.to_string()));
 
     // The API page and the list it reads: every route of api.json, with its id and what it takes.
-    assert_eq!(request(PORT, "GET", "/page/api"), (200, include_str!("../src/api.html").to_string()));
+    assert_eq!(request(PORT, "GET", "/page/api"), (200, include_str!("../src/page/api.html").to_string()));
     let (code, text) = request(PORT, "GET", "/openapi.json");
     assert_eq!(code, 200);
     let document: Value = serde_json::from_str(&text).expect("the API list is JSON");

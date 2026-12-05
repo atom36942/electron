@@ -1,5 +1,8 @@
 // The one Postgres database: its connection pool, and the check that it answers.
 
+pub mod migrate;
+pub mod schema;
+
 use std::sync::atomic::Ordering::{Acquire, Relaxed, Release};
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize};
 use std::future::Future;

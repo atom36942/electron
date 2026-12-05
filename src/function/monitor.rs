@@ -15,12 +15,12 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use crate::constant::{LOG_METHOD, LOG_RETENTION_DAY, MEMORY_HISTORY_MAX, MEMORY_SAMPLE_SEC, MONITOR_GROUP, MONITOR_LOG_HOUR, MONITOR_LONG_QUERY_SEC, MONITOR_ROWS, MONITOR_TIMELINE_DAY, MONITOR_TIMEOUT_SEC, MONITOR_VIEW, USAGE_DAY_DEFAULT};
 use crate::App;
-use crate::message::Query;
-use crate::response::Failure;
+use crate::function::message::Query;
+use crate::router::response::Failure;
 use crate::AppState;
 
 pub const PAGE_NAME: &str = "monitor";
-pub const PAGE: &str = include_str!("monitor.html");
+pub const PAGE: &str = include_str!("../page/monitor.html");
 
 fn refuse(message: impl Into<String>) -> Failure {
     Failure::new(StatusCode::BAD_REQUEST, message.into())
@@ -300,7 +300,7 @@ mod tests {
             page[from..to].trim_end().lines().map(str::trim_start).collect::<Vec<_>>().join("\n")
         };
         for (start, end) in [("<!-- ==== page: theme ==== -->", "<!-- ==== end page: theme ==== -->"), ("/* ==== page: look ==== */", "/* ==== end page: look ==== */"), ("<!-- ==== page: account header ==== -->", "<!-- ==== end page: account header ==== -->"), ("<!-- ==== page: dialogs ==== -->", "<!-- ==== end page: dialogs ==== -->"), ("/* ==== page: account ==== */", "/* ==== end page: account ==== */")] {
-            assert!(part(super::PAGE, start, end) == part(crate::openapi::PAGE, start, end), "the part from '{start}' differs from the API page's");
+            assert!(part(super::PAGE, start, end) == part(crate::router::openapi::PAGE, start, end), "the part from '{start}' differs from the API page's");
         }
     }
 

@@ -7,7 +7,7 @@ use deadpool_postgres::{Object, Pool};
 use tokio_postgres::Client;
 
 use crate::constant::{POSTGRES_DATATYPE, POSTGRES_SCHEMA_LOCK_ID, POSTGRES_SCHEMA_LOCK_RETRY_MS, POSTGRES_SCHEMA_LOCK_WAIT_SEC};
-use crate::schema::{index_name, unique_name, Column, Identity, Index, Schema, COLUMN_UPDATED_AT};
+use crate::postgres::schema::{index_name, unique_name, Column, Identity, Index, Schema, COLUMN_UPDATED_AT};
 
 // The guards a table can have, each a trigger of this name calling one of two functions.
 const TRIGGER_UPDATED_AT_SET: &str = "electron_updated_at_set";

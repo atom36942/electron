@@ -1,7 +1,12 @@
 // Every route of Electron, in one place: its method, path, function and what it takes. A route
-// function is thin: it reads the request, calls one function of the subject's file (`postgres.rs`,
-// `pgweb.rs`, ...) and returns its answer. The logic is never here. Each route's key
+// function is thin: it reads the request, calls one function of the subject's file (`function/users.rs`,
+// `function/pgweb.rs`, ...) and returns its answer. The logic is never here. Each route's key
 // ("GET /health") must have an entry in `api.json`.
+
+pub mod input;
+pub mod middleware;
+pub mod openapi;
+pub mod response;
 
 use std::net::SocketAddr;
 
@@ -12,12 +17,13 @@ use axum::routing::{on, MethodFilter};
 use axum::Router;
 
 use crate::constant::{OBJECT_MODE_BUFFER, OBJECT_MODE_KEY, OBJECT_MODE_NOW, REQUEST_BODY_BYTES_MAX};
-use crate::input::{Body, Field, Input, Kind, NONE};
-use crate::middleware::{bearer, User};
-use crate::openapi::Route;
-use crate::response::{method_not_allowed, ok, ok_raw, route_not_found, Answer, Failure};
-use crate::users::Changer;
-use crate::{middleware, pgweb, postgres, users, App};
+use crate::router::input::{Body, Field, Input, Kind, NONE};
+use crate::router::middleware::{bearer, User};
+use crate::router::openapi::Route;
+use crate::router::response::{method_not_allowed, ok, ok_raw, route_not_found, Answer, Failure};
+use crate::function::users::Changer;
+use crate::function::{pgweb, users};
+use crate::{postgres, App};
 
 fn routes() -> Routes {
     Routes::new()
@@ -106,14 +112,14 @@ const USER_ID: Field = Field { name: "id", kind: Kind::Int, is_required: true, d
 static MY_PROFILE_FIELD: std::sync::OnceLock<&'static [Field]> = std::sync::OnceLock::new();
 static ADMIN_USER_FIELD: std::sync::OnceLock<&'static [Field]> = std::sync::OnceLock::new();
 
-pub fn users_columns_set(schema: &crate::schema::Schema, access: &crate::access::Access) {
-    let _ = MY_PROFILE_FIELD.set(Box::leak(users_update_fields(schema, access, crate::access::MY_PROFILE_UPDATE, &[]).into_boxed_slice()));
-    let _ = ADMIN_USER_FIELD.set(Box::leak(users_update_fields(schema, access, crate::access::ADMIN_USER_UPDATE, &[USER_ID]).into_boxed_slice()));
+pub fn users_columns_set(schema: &crate::postgres::schema::Schema, access: &crate::function::access::Access) {
+    let _ = MY_PROFILE_FIELD.set(Box::leak(users_update_fields(schema, access, crate::function::access::MY_PROFILE_UPDATE, &[]).into_boxed_slice()));
+    let _ = ADMIN_USER_FIELD.set(Box::leak(users_update_fields(schema, access, crate::function::access::ADMIN_USER_UPDATE, &[USER_ID]).into_boxed_slice()));
 }
 
-fn users_update_fields(schema: &crate::schema::Schema, access: &crate::access::Access, route: &str, first: &[Field]) -> Vec<Field> {
+fn users_update_fields(schema: &crate::postgres::schema::Schema, access: &crate::function::access::Access, route: &str, first: &[Field]) -> Vec<Field> {
     let mut fields = first.to_vec();
-    for (name, datatype) in crate::access::users_update_column(access, schema, route) {
+    for (name, datatype) in crate::function::access::users_update_column(access, schema, route) {
         // kept for as long as the server runs, like the routes themselves
         fields.push(Field { name: Box::leak(name.into_boxed_str()), kind: Kind::of(&datatype), is_required: false, default: None, options: &[] });
     }
@@ -140,9 +146,9 @@ const MY_OBJECT_READ: Input = Input { file: None, path: &[text("table", true)], 
 const OWNER: &str = "owner";
 // The query fields of a read. Each shows what is used when it is not sent, where that is one
 // value: every column, the newest first, a page of 100 (a file of 1000000).
-const COLUMN: Field = Field { name: "column", kind: Kind::Text, is_required: false, default: Some(crate::read::COLUMN_ALL), options: &[] };
+const COLUMN: Field = Field { name: "column", kind: Kind::Text, is_required: false, default: Some(crate::function::read::COLUMN_ALL), options: &[] };
 const FILTER: Field = text("filter", false);
-const ORDER: Field = Field { name: "order", kind: Kind::Text, is_required: false, default: Some(crate::read::ORDER_DEFAULT), options: &[] };
+const ORDER: Field = Field { name: "order", kind: Kind::Text, is_required: false, default: Some(crate::function::read::ORDER_DEFAULT), options: &[] };
 const LIMIT: Field = Field { name: "limit", kind: Kind::Int, is_required: false, default: Some("100"), options: &[] };
 const EXPORT_LIMIT: Field = Field { name: "limit", kind: Kind::Int, is_required: false, default: Some("1000000"), options: &[] };
 const AFTER: Field = text("after", false);
@@ -337,31 +343,31 @@ fn owner_only(mut query: Vec<(String, String)>) -> Result<Option<String>, Failur
 // `owner`: on a /my route, the caller, whose rows alone are read.
 async fn object_read(app: &App, route: &str, name: &str, query: Vec<(String, String)>, owner: Option<i64>) -> Answer {
     let (tables, table, request) = object_request(app, route, name, query, owner)?;
-    Ok(ok_raw(crate::read::rows(&app.shared, tables, table, &request).await?))
+    Ok(ok_raw(crate::function::read::rows(&app.shared, tables, table, &request).await?))
 }
 
 // The same read sent as a CSV file: every row found, passed on as Postgres writes it.
 async fn object_export(app: &App, route: &str, name: &str, query: Vec<(String, String)>, owner: Option<i64>) -> Answer {
     let (tables, table, mut request) = object_request(app, route, name, query, owner)?;
     request.is_export = true;
-    let copy_sql = crate::read::export_sql(table, tables, &request).map_err(|message| Failure::new(StatusCode::BAD_REQUEST, message))?;
-    crate::export::csv(&app.pool, copy_sql, name, false).await
+    let copy_sql = crate::function::read::export_sql(table, tables, &request).map_err(|message| Failure::new(StatusCode::BAD_REQUEST, message))?;
+    crate::function::export::csv(&app.pool, copy_sql, name, false).await
 }
 
 // What a read of a table asks for: the table as the route may read it, and the request.
-fn object_request<'a>(app: &'a App, route: &str, name: &str, mut query: Vec<(String, String)>, owner: Option<i64>) -> Result<(&'a crate::read::Tables, &'a crate::read::Table, crate::read::Request), Failure> {
+fn object_request<'a>(app: &'a App, route: &str, name: &str, mut query: Vec<(String, String)>, owner: Option<i64>) -> Result<(&'a crate::function::read::Tables, &'a crate::function::read::Table, crate::function::read::Request), Failure> {
     let refuse = |message: String| Failure::new(StatusCode::BAD_REQUEST, message);
-    if name == crate::schema::TABLE_USERS {
+    if name == crate::postgres::schema::TABLE_USERS {
         return Err(refuse(format!("table '{name}' has its own routes (user-read)")));
     }
     let tables = app.read.get(route).ok_or_else(|| Failure::new(StatusCode::NOT_FOUND, "the route reads no table"))?;
     let table = tables.get(name).ok_or_else(|| refuse(format!("table '{name}' cannot be read")))?;
     // which column says the row is the caller's: the one the caller names, or the table's first
     let column = match owner {
-        Some(_) => Some(crate::object::owner_of(&table.owner, owner_named(&mut query)?.as_deref())?.to_string()),
+        Some(_) => Some(crate::function::object::owner_of(&table.owner, owner_named(&mut query)?.as_deref())?.to_string()),
         None => None,
     };
-    let mut request = crate::read::Request::read(query).map_err(refuse)?;
+    let mut request = crate::function::read::Request::read(query).map_err(refuse)?;
     request.owner = owner.zip(column).map(|(id, column)| (column, id));
     Ok((tables, table, request))
 }
@@ -369,76 +375,76 @@ fn object_request<'a>(app: &'a App, route: &str, name: &str, mut query: Vec<(Str
 // The rows of a table counted by the values of columns; the caller's own on /my.
 async fn object_group(app: &App, route: &str, name: &str, mut query: Vec<(String, String)>, owner: Option<i64>) -> Answer {
     let refuse = |message: String| Failure::new(StatusCode::BAD_REQUEST, message);
-    let table = app.read.get(route).and_then(|tables| tables.get(name)).filter(|_| name != crate::schema::TABLE_USERS).ok_or_else(|| refuse(format!("table '{name}' cannot be read")))?;
+    let table = app.read.get(route).and_then(|tables| tables.get(name)).filter(|_| name != crate::postgres::schema::TABLE_USERS).ok_or_else(|| refuse(format!("table '{name}' cannot be read")))?;
     let column = match owner {
-        Some(_) => Some(crate::object::owner_of(&table.owner, owner_named(&mut query)?.as_deref())?.to_string()),
+        Some(_) => Some(crate::function::object::owner_of(&table.owner, owner_named(&mut query)?.as_deref())?.to_string()),
         None => None,
     };
-    let mut request = crate::read::GroupRequest::read(query).map_err(refuse)?;
+    let mut request = crate::function::read::GroupRequest::read(query).map_err(refuse)?;
     request.owner = owner.zip(column).map(|(id, column)| (column, id));
-    Ok(ok_raw(crate::read::groups(&app.pool, table, &request).await?))
+    Ok(ok_raw(crate::function::read::groups(&app.pool, table, &request).await?))
 }
 
 async fn public_object_group(State(app): State<App>, Path(table): Path<String>, Query(query): Query<Vec<(String, String)>>) -> Answer {
-    object_group(&app, crate::access::PUBLIC_OBJECT_GROUP, &table, query, None).await
+    object_group(&app, crate::function::access::PUBLIC_OBJECT_GROUP, &table, query, None).await
 }
 
 async fn private_object_group(State(app): State<App>, Path(table): Path<String>, Query(query): Query<Vec<(String, String)>>) -> Answer {
-    object_group(&app, crate::access::PRIVATE_OBJECT_GROUP, &table, query, None).await
+    object_group(&app, crate::function::access::PRIVATE_OBJECT_GROUP, &table, query, None).await
 }
 
 async fn my_object_group(State(app): State<App>, Extension(user): Extension<User>, Path(table): Path<String>, Query(query): Query<Vec<(String, String)>>) -> Answer {
-    object_group(&app, crate::access::MY_OBJECT_GROUP, &table, query, Some(user.id)).await
+    object_group(&app, crate::function::access::MY_OBJECT_GROUP, &table, query, Some(user.id)).await
 }
 
 async fn admin_object_group(State(app): State<App>, Path(table): Path<String>, Query(query): Query<Vec<(String, String)>>) -> Answer {
-    object_group(&app, crate::access::ADMIN_OBJECT_GROUP, &table, query, None).await
+    object_group(&app, crate::function::access::ADMIN_OBJECT_GROUP, &table, query, None).await
 }
 
 async fn public_object_export(State(app): State<App>, Path(table): Path<String>, Query(query): Query<Vec<(String, String)>>) -> Answer {
-    object_export(&app, crate::access::PUBLIC_OBJECT_EXPORT, &table, query, None).await
+    object_export(&app, crate::function::access::PUBLIC_OBJECT_EXPORT, &table, query, None).await
 }
 
 async fn private_object_export(State(app): State<App>, Path(table): Path<String>, Query(query): Query<Vec<(String, String)>>) -> Answer {
-    object_export(&app, crate::access::PRIVATE_OBJECT_EXPORT, &table, query, None).await
+    object_export(&app, crate::function::access::PRIVATE_OBJECT_EXPORT, &table, query, None).await
 }
 
 async fn my_object_export(State(app): State<App>, Extension(user): Extension<User>, Path(table): Path<String>, Query(query): Query<Vec<(String, String)>>) -> Answer {
-    object_export(&app, crate::access::MY_OBJECT_EXPORT, &table, query, Some(user.id)).await
+    object_export(&app, crate::function::access::MY_OBJECT_EXPORT, &table, query, Some(user.id)).await
 }
 
 async fn admin_object_export(State(app): State<App>, Path(table): Path<String>, Query(query): Query<Vec<(String, String)>>) -> Answer {
-    object_export(&app, crate::access::ADMIN_OBJECT_EXPORT, &table, query, None).await
+    object_export(&app, crate::function::access::ADMIN_OBJECT_EXPORT, &table, query, None).await
 }
 
 async fn public_object_read(State(app): State<App>, Path(table): Path<String>, Query(query): Query<Vec<(String, String)>>) -> Answer {
-    object_read(&app, crate::access::PUBLIC_OBJECT_READ, &table, query, None).await
+    object_read(&app, crate::function::access::PUBLIC_OBJECT_READ, &table, query, None).await
 }
 
 async fn private_object_read(State(app): State<App>, Path(table): Path<String>, Query(query): Query<Vec<(String, String)>>) -> Answer {
-    object_read(&app, crate::access::PRIVATE_OBJECT_READ, &table, query, None).await
+    object_read(&app, crate::function::access::PRIVATE_OBJECT_READ, &table, query, None).await
 }
 
 async fn my_object_read(State(app): State<App>, Extension(user): Extension<User>, Path(table): Path<String>, Query(query): Query<Vec<(String, String)>>) -> Answer {
-    object_read(&app, crate::access::MY_OBJECT_READ, &table, query, Some(user.id)).await
+    object_read(&app, crate::function::access::MY_OBJECT_READ, &table, query, Some(user.id)).await
 }
 
 async fn admin_object_read(State(app): State<App>, Path(table): Path<String>, Query(query): Query<Vec<(String, String)>>) -> Answer {
-    object_read(&app, crate::access::ADMIN_OBJECT_READ, &table, query, None).await
+    object_read(&app, crate::function::access::ADMIN_OBJECT_READ, &table, query, None).await
 }
 
 // One new row of a table written under the route in access.json; answers the row.
 
 async fn public_object_create(State(app): State<App>, Path(table): Path<String>, Query(query): Query<Vec<(String, String)>>, body: String) -> Answer {
-    Ok(ok_raw(crate::object::create(&app, crate::access::PUBLIC_OBJECT_CREATE, &table, &body, None, is_buffered(query)?).await?))
+    Ok(ok_raw(crate::function::object::create(&app, crate::function::access::PUBLIC_OBJECT_CREATE, &table, &body, None, is_buffered(query)?).await?))
 }
 
 async fn my_object_create(State(app): State<App>, Extension(user): Extension<User>, Path(table): Path<String>, Query(query): Query<Vec<(String, String)>>, body: String) -> Answer {
-    Ok(ok_raw(crate::object::create(&app, crate::access::MY_OBJECT_CREATE, &table, &body, Some(user.id), is_buffered(query)?).await?))
+    Ok(ok_raw(crate::function::object::create(&app, crate::function::access::MY_OBJECT_CREATE, &table, &body, Some(user.id), is_buffered(query)?).await?))
 }
 
 async fn admin_object_create(State(app): State<App>, Extension(user): Extension<User>, Path(table): Path<String>, Query(query): Query<Vec<(String, String)>>, body: String) -> Answer {
-    Ok(ok_raw(crate::object::create(&app, crate::access::ADMIN_OBJECT_CREATE, &table, &body, Some(user.id), is_buffered(query)?).await?))
+    Ok(ok_raw(crate::function::object::create(&app, crate::function::access::ADMIN_OBJECT_CREATE, &table, &body, Some(user.id), is_buffered(query)?).await?))
 }
 
 // What a create takes in its query string: `mode`, once, `now` (when not sent) or `buffer`.
@@ -460,11 +466,11 @@ fn is_buffered(query: Vec<(String, String)>) -> Result<bool, Failure> {
 
 async fn my_object_update(State(app): State<App>, Extension(user): Extension<User>, Path(table): Path<String>, Query(query): Query<Vec<(String, String)>>, body: String) -> Answer {
     let named = owner_only(query)?;
-    Ok(ok_raw(crate::object::update(&app, crate::access::MY_OBJECT_UPDATE, &table, &body, user.id, Some(named.as_deref())).await?))
+    Ok(ok_raw(crate::function::object::update(&app, crate::function::access::MY_OBJECT_UPDATE, &table, &body, user.id, Some(named.as_deref())).await?))
 }
 
 async fn admin_object_update(State(app): State<App>, Extension(user): Extension<User>, Path(table): Path<String>, body: String) -> Answer {
-    Ok(ok_raw(crate::object::update(&app, crate::access::ADMIN_OBJECT_UPDATE, &table, &body, user.id, None).await?))
+    Ok(ok_raw(crate::function::object::update(&app, crate::function::access::ADMIN_OBJECT_UPDATE, &table, &body, user.id, None).await?))
 }
 
 // Rows of a table written under the route in access.json, removed; answers how many.
@@ -485,58 +491,58 @@ fn delete_query(mut query: Vec<(String, String)>, is_owned: bool) -> Result<(Str
 
 async fn my_object_delete(State(app): State<App>, Extension(user): Extension<User>, Path(table): Path<String>, Query(query): Query<Vec<(String, String)>>) -> Answer {
     let (ids, named) = delete_query(query, true)?;
-    Ok(ok(serde_json::json!({"deleted": crate::object::delete(&app, crate::access::MY_OBJECT_DELETE, &table, &ids, user.id, Some(named.as_deref())).await?})))
+    Ok(ok(serde_json::json!({"deleted": crate::function::object::delete(&app, crate::function::access::MY_OBJECT_DELETE, &table, &ids, user.id, Some(named.as_deref())).await?})))
 }
 
 async fn admin_object_delete(State(app): State<App>, Extension(user): Extension<User>, Path(table): Path<String>, Query(query): Query<Vec<(String, String)>>) -> Answer {
     let (ids, _) = delete_query(query, false)?;
-    Ok(ok(serde_json::json!({"deleted": crate::object::delete(&app, crate::access::ADMIN_OBJECT_DELETE, &table, &ids, user.id, None).await?})))
+    Ok(ok(serde_json::json!({"deleted": crate::function::object::delete(&app, crate::function::access::ADMIN_OBJECT_DELETE, &table, &ids, user.id, None).await?})))
 }
 
 // message: between the caller and another user (`message.rs`)
 
 async fn my_message_send(State(app): State<App>, Extension(user): Extension<User>, body: String) -> Answer {
     let input = MESSAGE_SEND.read(&body)?;
-    Ok(ok_raw(crate::message::send(&app, user.id, input.int("user_id"), input.text("description")).await?))
+    Ok(ok_raw(crate::function::message::send(&app, user.id, input.int("user_id"), input.text("description")).await?))
 }
 
 async fn my_message_inbox(State(app): State<App>, Extension(user): Extension<User>, Query(query): Query<Vec<(String, String)>>) -> Answer {
-    Ok(ok_raw(crate::message::inbox(&app, user.id, &crate::message::Query::read(query, &["limit", "after"])?).await?))
+    Ok(ok_raw(crate::function::message::inbox(&app, user.id, &crate::function::message::Query::read(query, &["limit", "after"])?).await?))
 }
 
 async fn my_message_thread(State(app): State<App>, Extension(user): Extension<User>, Query(query): Query<Vec<(String, String)>>) -> Answer {
-    Ok(ok_raw(crate::message::thread(&app, user.id, &crate::message::Query::read(query, &["user_id", "limit", "after"])?).await?))
+    Ok(ok_raw(crate::function::message::thread(&app, user.id, &crate::function::message::Query::read(query, &["user_id", "limit", "after"])?).await?))
 }
 
 async fn my_message_mark_read(State(app): State<App>, Extension(user): Extension<User>, body: String) -> Answer {
     let input = MESSAGE_MARK_READ.read(&body)?;
-    Ok(ok(crate::message::mark_read(&app, user.id, input.int("user_id")).await?))
+    Ok(ok(crate::function::message::mark_read(&app, user.id, input.int("user_id")).await?))
 }
 
 async fn my_message_thread_delete(State(app): State<App>, Extension(user): Extension<User>, Query(query): Query<Vec<(String, String)>>) -> Answer {
-    let other = crate::message::Query::read(query, &["user_id"])?.user(user.id)?;
-    Ok(ok(crate::message::thread_delete(&app, user.id, other).await?))
+    let other = crate::function::message::Query::read(query, &["user_id"])?.user(user.id)?;
+    Ok(ok(crate::function::message::thread_delete(&app, user.id, other).await?))
 }
 
 // A CSV file's rows written to a table in one call, all or none; answers how many.
 
 async fn admin_object_import_create(State(app): State<App>, Extension(user): Extension<User>, Path(table): Path<String>, body: axum::body::Bytes) -> Answer {
-    Ok(ok(serde_json::json!({"created": crate::object::import(&app, crate::access::ADMIN_OBJECT_IMPORT_CREATE, &table, crate::object::Import::Create, body, user.id).await?})))
+    Ok(ok(serde_json::json!({"created": crate::function::object::import(&app, crate::function::access::ADMIN_OBJECT_IMPORT_CREATE, &table, crate::function::object::Import::Create, body, user.id).await?})))
 }
 
 async fn admin_object_import_update(State(app): State<App>, Extension(user): Extension<User>, Path(table): Path<String>, body: axum::body::Bytes) -> Answer {
-    Ok(ok(serde_json::json!({"updated": crate::object::import(&app, crate::access::ADMIN_OBJECT_IMPORT_UPDATE, &table, crate::object::Import::Update, body, user.id).await?})))
+    Ok(ok(serde_json::json!({"updated": crate::function::object::import(&app, crate::function::access::ADMIN_OBJECT_IMPORT_UPDATE, &table, crate::function::object::Import::Update, body, user.id).await?})))
 }
 
 async fn admin_object_import_delete(State(app): State<App>, Extension(user): Extension<User>, Path(table): Path<String>, body: axum::body::Bytes) -> Answer {
-    Ok(ok(serde_json::json!({"deleted": crate::object::import(&app, crate::access::ADMIN_OBJECT_IMPORT_DELETE, &table, crate::object::Import::Delete, body, user.id).await?})))
+    Ok(ok(serde_json::json!({"deleted": crate::function::object::import(&app, crate::function::access::ADMIN_OBJECT_IMPORT_DELETE, &table, crate::function::object::Import::Delete, body, user.id).await?})))
 }
 
 // my
 
 // The caller's own calls, counted by route (`monitor.rs`).
 async fn my_api_usage(State(app): State<App>, Extension(user): Extension<User>, Query(query): Query<Vec<(String, String)>>) -> Answer {
-    Ok(ok_raw(crate::monitor::usage(&app, user.id, query).await?))
+    Ok(ok_raw(crate::function::monitor::usage(&app, user.id, query).await?))
 }
 
 // The user's own row.
@@ -567,19 +573,19 @@ async fn my_account_deactivate(State(app): State<App>, Extension(user): Extensio
 
 // The server, the database and the traffic, as the monitor page shows them (`monitor.rs`).
 async fn admin_monitor(State(app): State<App>, Query(query): Query<Vec<(String, String)>>) -> Answer {
-    Ok(ok_raw(crate::monitor::report(&app, query).await?))
+    Ok(ok_raw(crate::function::monitor::report(&app, query).await?))
 }
 
 // One SQL statement of the caller's, run so that it can only read (`query.rs`): its rows, or
 // the same as a CSV file.
 async fn admin_query_read(State(app): State<App>, body: String) -> Answer {
     let input = QUERY.read(&body)?;
-    Ok(ok_raw(crate::query::read(&app, input.text("query")).await?))
+    Ok(ok_raw(crate::function::query::read(&app, input.text("query")).await?))
 }
 
 async fn admin_query_export(State(app): State<App>, body: String) -> Answer {
     let input = QUERY.read(&body)?;
-    crate::query::export(&app, input.text("query")).await
+    crate::function::query::export(&app, input.text("query")).await
 }
 
 // Another user's columns, every one that is not blocked; answers their row as it is now.
@@ -588,7 +594,7 @@ async fn admin_user_update(State(app): State<App>, Extension(user): Extension<Us
     let id = input.int("id");
     let given = input.object("id");
     if let Some(permissions) = given.get("permissions") {
-        permissions_check(permissions, &crate::middleware::permission_ids(&app.api))?;
+        permissions_check(permissions, &crate::router::middleware::permission_ids(&app.api))?;
     }
     Ok(ok_raw(users::update(&app, id, Changer::Admin(user.id), &given).await?))
 }
@@ -604,24 +610,24 @@ async fn admin_user_password_update(State(app): State<App>, Extension(user): Ext
 // the password. Which columns, and which other tables through `relation`, is the route's entry in
 // `access.json`.
 async fn user_read(app: &App, route: &str, query: Vec<(String, String)>) -> Answer {
-    let request = crate::read::Request::read(query).map_err(|message| Failure::new(StatusCode::BAD_REQUEST, message))?;
+    let request = crate::function::read::Request::read(query).map_err(|message| Failure::new(StatusCode::BAD_REQUEST, message))?;
     let tables = app.read.get(route).ok_or_else(|| Failure::new(StatusCode::NOT_FOUND, "the route reads no table"))?;
-    let table = tables.get(crate::schema::TABLE_USERS).ok_or_else(|| Failure::new(StatusCode::NOT_FOUND, "table users is not written under this route in access.json"))?;
-    Ok(ok_raw(crate::read::rows(&app.shared, tables, table, &request).await?))
+    let table = tables.get(crate::postgres::schema::TABLE_USERS).ok_or_else(|| Failure::new(StatusCode::NOT_FOUND, "table users is not written under this route in access.json"))?;
+    Ok(ok_raw(crate::function::read::rows(&app.shared, tables, table, &request).await?))
 }
 
 async fn admin_user_read(State(app): State<App>, Query(query): Query<Vec<(String, String)>>) -> Answer {
-    user_read(&app, crate::access::ADMIN_USER_READ, query).await
+    user_read(&app, crate::function::access::ADMIN_USER_READ, query).await
 }
 
 // public and private: the users as others may see them, never a deactivated one
 
 async fn public_user_read(State(app): State<App>, Query(query): Query<Vec<(String, String)>>) -> Answer {
-    user_read(&app, crate::access::PUBLIC_USER_READ, query).await
+    user_read(&app, crate::function::access::PUBLIC_USER_READ, query).await
 }
 
 async fn private_user_read(State(app): State<App>, Query(query): Query<Vec<(String, String)>>) -> Answer {
-    user_read(&app, crate::access::PRIVATE_USER_READ, query).await
+    user_read(&app, crate::function::access::PRIVATE_USER_READ, query).await
 }
 
 // A new user: a login name, a password and a role. Answers their row.
@@ -637,7 +643,7 @@ async fn admin_user_access_update(State(app): State<App>, Extension(user): Exten
     let id = input.int("id");
     let given = input.object("id");
     if let Some(permissions) = given.get("permissions") {
-        permissions_check(permissions, &crate::middleware::permission_ids(&app.api))?;
+        permissions_check(permissions, &crate::router::middleware::permission_ids(&app.api))?;
     }
     Ok(ok_raw(users::update(&app, id, Changer::Admin(user.id), &given).await?))
 }
@@ -710,10 +716,10 @@ mod tests {
     // a blocked one never is.
     #[test]
     fn an_admin_changes_every_users_column_that_is_not_blocked() {
-        let text = include_str!("../schema.json").replace(r#"{"name": "parent_id", "datatype": "bigint","#, r#"{"name": "city", "datatype": "text", "is_not_null": false, "default": null, "identity": null, "old_name": null}, {"name": "tags", "datatype": "text[]", "is_not_null": false, "default": null, "identity": null, "old_name": null}, {"name": "parent_id", "datatype": "bigint","#);
-        let schema = crate::schema::read(&text).expect("the schema with two more columns is accepted");
-        let access = crate::access::parse(include_str!("../access.json"), &schema).expect("the repo's access.json is accepted");
-        let fields = users_update_fields(&schema, &access, crate::access::ADMIN_USER_UPDATE, &[USER_ID]);
+        let text = include_str!("../../schema.json").replace(r#"{"name": "parent_id", "datatype": "bigint","#, r#"{"name": "city", "datatype": "text", "is_not_null": false, "default": null, "identity": null, "old_name": null}, {"name": "tags", "datatype": "text[]", "is_not_null": false, "default": null, "identity": null, "old_name": null}, {"name": "parent_id", "datatype": "bigint","#);
+        let schema = crate::postgres::schema::read(&text).expect("the schema with two more columns is accepted");
+        let access = crate::function::access::parse(include_str!("../../access.json"), &schema).expect("the repo's access.json is accepted");
+        let fields = users_update_fields(&schema, &access, crate::function::access::ADMIN_USER_UPDATE, &[USER_ID]);
         let kind = |name: &str| fields.iter().find(|field| field.name == name).map(|field| field.kind);
         assert!(kind("id") == Some(Kind::Int) && fields[0].is_required);
         assert!(kind("city") == Some(Kind::Text) && kind("tags") == Some(Kind::List));
@@ -722,7 +728,7 @@ mod tests {
             assert!(kind(blocked).is_none(), "{blocked}");
         }
         // the owner takes the same columns but the ones the file blocks for them, and no id
-        let fields = users_update_fields(&schema, &access, crate::access::MY_PROFILE_UPDATE, &[]);
+        let fields = users_update_fields(&schema, &access, crate::function::access::MY_PROFILE_UPDATE, &[]);
         assert_eq!(fields.iter().map(|field| field.name).collect::<Vec<_>>(), ["username", "name", "email", "mobile", "city", "tags"]);
     }
 }

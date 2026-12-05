@@ -4,11 +4,11 @@
 use serde_json::{json, Map, Value};
 
 use crate::constant::{API_TITLE, OPENAPI_VERSION};
-use crate::input::{Input, Kind};
-use crate::middleware::Api;
+use crate::router::input::{Input, Kind};
+use crate::router::middleware::Api;
 
 pub const PAGE_NAME: &str = "api";
-pub const PAGE: &str = include_str!("api.html");
+pub const PAGE: &str = include_str!("../page/api.html");
 
 // A route as `router.rs` lists it: its key ("GET /health") and what it takes.
 pub struct Route {
@@ -30,7 +30,7 @@ fn kind(kind: Kind) -> Value {
 }
 
 // A field's schema with what the route uses when it is not sent, so the page can show it.
-fn schema(field: &crate::input::Field) -> Value {
+fn schema(field: &crate::router::input::Field) -> Value {
     let mut schema = kind(field.kind);
     if let Some(default) = field.default {
         schema["default"] = if field.kind == Kind::Int { default.parse::<i64>().map_or(json!(default), |number| json!(number)) } else { json!(default) };
@@ -46,12 +46,12 @@ fn schema(field: &crate::input::Field) -> Value {
 // `table` box a list of them, and fills what depends on the table chosen.
 pub type Tables = std::collections::BTreeMap<String, Value>;
 
-pub fn tables(read: &std::collections::HashMap<&'static str, crate::read::Tables>, write: &crate::object::Writables) -> Tables {
+pub fn tables(read: &std::collections::HashMap<&'static str, crate::function::read::Tables>, write: &crate::function::object::Writables) -> Tables {
     let mut all = Tables::new();
     let is_object = |key: &str| key.contains("{table}");
     for (route, found) in read.iter().filter(|(route, _)| is_object(route)) {
         // `users` under an object route is only what a relation may bring, never the table read
-        let named: std::collections::BTreeMap<&str, Value> = found.iter().filter(|(name, _)| **name != crate::schema::TABLE_USERS).map(|(name, table)| (*name, json!({"owner_column": table.owner}))).collect();
+        let named: std::collections::BTreeMap<&str, Value> = found.iter().filter(|(name, _)| **name != crate::postgres::schema::TABLE_USERS).map(|(name, table)| (*name, json!({"owner_column": table.owner}))).collect();
         all.insert(route.to_string(), json!(named));
     }
     for (route, found) in write.iter().filter(|(route, _)| is_object(route)) {
@@ -117,7 +117,7 @@ pub fn document(routes: &[Route], api: &Api, tables: &Tables) -> Vec<u8> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::input::{Body, Field, NONE};
+    use crate::router::input::{Body, Field, NONE};
 
     #[test]
     fn a_route_is_listed_with_its_entry_and_its_inputs() {
