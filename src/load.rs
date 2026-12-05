@@ -32,10 +32,8 @@ pub struct Loaded {
     pub postgres_schema: Schema,
     pub api: Api,
     pub access: crate::function::access::Access,
-    // of `project.json` (`core::project`): the words for codes, Electron's and the project's, and
-    // the project's own keys of /info
-    pub label: serde_json::Value,
-    pub info: serde_json::Map<String, serde_json::Value>,
+    // `project.json` whole, its labels laid on Electron's (`core::project`): what /info sends as `project`
+    pub project: serde_json::Map<String, serde_json::Value>,
     // the project's own routes, as its api.json writes them
     pub route: Vec<crate::function::route::Written>,
     // the roles of `config_signup_role`; empty: no signup
@@ -51,10 +49,10 @@ pub fn read(route_keys: &[String]) -> Result<Loaded, Vec<String>> {
     };
     let (config, signup_role) = check(pairs)?;
     let postgres_schema = schema_read(SCHEMA_FILE)?;
-    let (label, info) = crate::core::project(&file_text(PROJECT_FILE)?, &postgres_schema).map_err(|errors| named(PROJECT_FILE, errors))?;
+    let project = crate::core::project(&file_text(PROJECT_FILE)?, &postgres_schema).map_err(|errors| named(PROJECT_FILE, errors))?;
     let (api, route) = api_read(API_FILE, route_keys)?;
     let access = access_read(ACCESS_FILE, &postgres_schema)?;
-    Ok(Loaded { config, source, postgres_schema, label, info, api, access, route, signup_role })
+    Ok(Loaded { config, source, postgres_schema, project, api, access, route, signup_role })
 }
 
 // Blank lines and lines starting with `#` are skipped. The value is everything after the first

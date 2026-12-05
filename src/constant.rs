@@ -35,15 +35,12 @@ pub const ENV_KEY_PREFIX: &str = "config_";
 pub const SCHEMA_FILE: &str = "schema.json";
 pub const API_FILE: &str = "api.json";
 pub const ACCESS_FILE: &str = "access.json";
-// everything of a project that is not its tables, its routes or who reaches what
+// everything of a project that is not its tables, its routes or who reaches what; /info sends it whole
 pub const PROJECT_FILE: &str = "project.json";
-// its keys, all written: `label` (the words for codes) and `info` (the project's own keys of /info)
+// its one key that Electron reads: the words for codes. Every other key is the project's own.
 pub const PROJECT_KEY_LABEL: &str = "label";
-pub const PROJECT_KEY_INFO: &str = "info";
-// what is sent by /info is kept in memory and sent whole: a list a page needs, not a store
-pub const INFO_BYTES_MAX: usize = 1024 * 1024;
-// what Electron itself says in /info: a project's `info` cannot write these keys
-pub const INFO_KEY_TAKEN: [&str; 4] = ["version", "signup_role", "permission", "label"];
+// it is kept in memory and sent whole by /info: what pages need, not a store
+pub const PROJECT_BYTES_MAX: usize = 1024 * 1024;
 pub const TOKEN_SECRET_KEY_LENGTH_MIN: usize = 32;
 pub const ROOT_USER_PASSWORD_LENGTH_MIN: usize = 8;
 

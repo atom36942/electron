@@ -13,7 +13,7 @@ You need Rust (to install the program once) and a Postgres database.
 1. Install Electron at a version:
 
 ```bash
-cargo install --git https://github.com/atom36942/electron --tag v2.4.0
+cargo install --git https://github.com/atom36942/electron --tag v2.5.0
 ```
 
 2. Make a folder for the project with these files (this repo's own `schema.json`, `project.json`, `api.json` and `access.json` are an empty project to copy from):
@@ -22,7 +22,7 @@ cargo install --git https://github.com/atom36942/electron --tag v2.4.0
 |---|---|
 | `.env` | The eight settings below |
 | `schema.json` | Your tables and what you add to Electron's tables |
-| `project.json` | `{"label": {}, "info": {}}` to start. The words for your codes, and anything else your pages read from `/info` |
+| `project.json` | `{"label": {}}` to start. The words for your codes, and any key of your own; `/info` sends it whole |
 | `api.json` | `{}` to start. A route of Electron's you want to change, or a route of your own |
 | `access.json` | `{}` to start. Which of your tables each route reaches, and which columns it leaves out |
 | `static/` | Your pages and any other static file (optional) |
@@ -84,7 +84,7 @@ Install the newer version with the same command and start again. Your files do n
 | `http://localhost:3000/page/monitor` | Users, the API log, the database, memory and the server, each on its tab. Log in as `admin` with the root password |
 | `http://localhost:3000/page/pgweb` | A database tool: tables, rows, editing, SQL, downloads. It answers only on the machine the server runs on |
 | `http://localhost:3000/health` | Whether the server reaches Postgres |
-| `http://localhost:3000/info` | The version, who may sign up, the words for your codes, and the name of each permission |
+| `http://localhost:3000/info` | The version, who may sign up, the name of each permission, and your `project.json` whole |
 
 ## Your tables
 
@@ -121,7 +121,7 @@ Install the newer version with the same command and start again. Your files do n
 
 ## Everything else
 
-`project.json` holds what is not a table, a route or an access rule, so you never need one more file. It has two keys, both always written:
+`project.json` holds what is not a table, a route or an access rule, so you never need one more file. `GET /info` sends the whole file as `project`, so your pages read it without a route of your own.
 
 ```json
 {
@@ -129,14 +129,12 @@ Install the newer version with the same command and start again. Your files do n
     "task": {"status": {"1": "To do", "2": "Done"}},
     "users": {"role": {"2": "Member"}}
   },
-  "info": {
-    "country": ["India", "Japan"]
-  }
+  "country": ["India", "Japan"]
 }
 ```
 
-- `label` holds the words for the codes a column stores (a status is saved as `1`, shown as "To do"). Electron checks the column exists.
-- `info` is yours: any key your pages need. `GET /info` sends each one beside the version, who may sign up, the name of each permission and the labels. It is public, so nothing secret goes in it.
+- `label` is always written (`{}` for none): the words for the codes a column stores (a status is saved as `1`, shown as "To do"). Electron checks the column exists.
+- Any other key is yours: add it and a page finds it at `project.<key>` in the answer of `/info`. The file is public, so nothing secret goes in it.
 
 ## Who reaches what
 
