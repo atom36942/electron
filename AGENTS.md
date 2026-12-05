@@ -13,13 +13,30 @@ A minimal Postgres-first server in Rust: Postgres and one server, nothing else. 
 - A library is added only when writing it ourselves would be worse.
 - Each file reads top to bottom in the order things happen. Comments say why, never what.
 - A route is one word when one word says it (`/health`); so is a file name (`load.rs`, `schema.json`).
-- A file holds one major job and does it fully (`middleware.rs`: check every request against its entry). A new file is created when a new job appears, never to make a file shorter; it is split only past about 500 lines, along a real seam. `src/` has four folders, and a file goes in the one that names what it is:
+- A file holds one major job and does it fully (`middleware.rs`: check every request against its entry). A new file is created when a new job appears, never to make a file shorter; it is split only past about 500 lines, along a real seam. `src/` has five folders, and a file goes in the one that names what it is:
   - `src/` itself: the start and the settings (`main.rs`, `config.rs`, `constant.rs`, `load.rs`).
   - `src/router/`: what meets a request (`mod.rs` every route, `middleware.rs`, `input.rs`, `response.rs`, `openapi.rs`).
   - `src/function/`: the work behind the routes, one file a subject (`read.rs`, `object.rs`, `users.rs`, ...; PgWeb, a tool of its own, has a folder there).
   - `src/postgres/`: the database (`mod.rs` its connections, `schema.rs`, `migrate.rs`).
   - `src/page/`: the three pages a browser is sent (`api.html`, `monitor.html`, `pgweb.html`). No Rust is here.
+  - `src/core/`: what every project inherits (`schema.json`, `api.json`, `access.json`), and `mod.rs`, which lays a project's files on them.
 - A setting has one name everywhere: `.env`, `config.rs`, the code and every message (`config_postgres_url`).
+
+## A project (`src/core/`, `function/page.rs`, `function/route.rs`)
+A project is a folder: `.env`, `schema.json`, `api.json`, `access.json`, and where it has them `page/` and `sql/`. It holds no code and nothing of Electron's. Electron's own tables (`users`, `log_api`, `message`), routes and access rules are packed inside the program (`src/core/schema.json`, `api.json`, `access.json`; `electron core` prints them), and the project's three files are laid on them at start. So a new version of Electron brings its tables and routes with it, a project cannot take anything of Electron's out, and what a project needs that Electron does not give is asked of Electron and comes with a version. The repo's own root files are a project's: the table `test` and its access.
+| File | What a project writes | How it is laid on Electron's (`src/core/mod.rs`) |
+|---|---|---|
+| `schema.json` | `extension`, `table` (its own tables, whole), `extend` (what it adds to a table of Electron's: `column`, `unique`, `index`, `check`, each a list of only what is added), `label`, `sql`. All five keys mandatory. | Its tables are added; a table of Electron's written under `table`, or a column of Electron's written again under `extend`, stops startup. `control` is not a project's: the guards, `updated_at` and the root user hold for every project. |
+| `api.json` | A route of Electron's only to change it, with only the keys it changes (`{"GET /public/user-read": {"is_active": true}}`); a route of its own, whole. `{}` changes nothing. | The keys written replace Electron's for that route; its `id` cannot be changed. A key that is no route of Electron's is the project's own route. |
+| `access.json` | A route with the tables it reaches. `{}` changes nothing. | A route written takes the place of Electron's entry for it, whole; one not written keeps Electron's. |
+- Labels (`label` in `schema.json`): the words for the codes a column holds, by table and column (`"task": {"status": {"1": "To do"}}`). They are not SQL and change nothing in the database: `GET /info` gives them to a page, so no page writes them. A column named must be there and hold whole numbers; Electron's own (`users.role` 1 is `Admin`) come with them and keep their word.
+- Pages (`page/`, `function/page.rs`): a page is `page/<name>.html`, or a folder `page/<name>/` with an `index.html` (a long page split into files; the folder's name is the page's). It opens at `/page/<name>` like Electron's three, is listed (`x-page`), and `config_root_page` may name it. Every file of the folder is sent at `/static/<path>`, which is how a page links its own files (`/static/<name>/js/app.js`; a relative link would be looked for under `/page/`). All are read once at start and kept in memory (`PAGE_FILE_BYTES_MAX`, `PAGE_BYTES_MAX`, `PAGE_FILES_MAX`), so a change is seen at the next start. A name Electron has, a page written twice, a file of a kind not served (`PAGE_KIND`) and a link each stop startup, named.
+- Routes (`sql/`, `function/route.rs`): a key of `api.json` that is no route of Electron's is the project's own. It has every entry's keys and three more: `sql` (the file: `"task_summary"` is `sql/task_summary.sql`, one statement that answers rows), `input` (the values a caller may send and the datatype of each, `{}` for none) and `is_one_row` (the answer is the first row, 404 when there is none; or the list). Its id is `ROUTE_ID_MIN` (1000) or more; its path has no `{name}` and is not under `/page/` or `/static/`.
+  - The statement names its values: `:status` is the value sent (null when it is not), `:caller` the caller's id and `:role` their role (null without a token). Each becomes a numbered value said to be its datatype (`($1::smallint)`); a name inside a text, a quoted name or a comment is left. A GET or DELETE route reads them from the query string, a POST or PUT route from a JSON body; a key not in `input` is refused.
+  - It goes through the same check as every route (token, role, permission, rate limit, log, cache) and is listed on the API page with what it takes. A GET shares a connection as a read of a table does (`Shared::read`), any other goes with the writes (`Lane::Write`).
+  - The statement is the project's, as `sql` in `schema.json` is: Electron does not look at what it reaches, and `access.json` does not apply. What a caller may see is decided in it (`WHERE created_by_id = :caller`), and it should bound its own rows (`LIMIT`).
+  - Every statement is prepared at start: a file that is not there, a name not in `input`, a statement Postgres does not take or a column Electron cannot write as JSON stops startup, named. What Postgres refuses when it runs (a value that is not its datatype, a rule of a table, the statement's own `RAISE`) is answered 400 with Postgres's words.
+- Upgrading: a project changes nothing. It runs the new program; `electron schema-plan` shows what the start would change in the database first.
 
 ## Settings
 The single source of truth is `src/config.rs`: the `Config` struct holds exactly the settings needed to start the project, each field named as its `.env` key, and nothing else. Anything derived from them (the loaded schema, its shape) is internal and lives in the code that uses it. `src/load.rs` reads and checks them; a test fails when a key is not a field of `Config`. The code reads a setting only as `config.<key>` (`config.config_is_read_only`).
@@ -45,7 +62,7 @@ This project has 8 settings, all mandatory, all in `.env`:
 - `config_is_read_only=true` is one fact every writing part asks: the schema is only checked, never applied, and every connection is opened read-only, so Postgres refuses any write. `false` on a read-only database stops startup.
 
 ## Schema (`schema.json`, `src/postgres/schema.rs`, `src/postgres/migrate.rs`)
-Every key becomes SQL, and nothing else is in the file: who may read or write what, labels and error texts belong to the routes. Every key is mandatory (one that does not apply is `null`, `false` or `[]`); an unknown or missing key stops startup and names the table and column. Electron adds nothing by itself: a table has exactly the columns written.
+What follows is the whole schema, as Electron reads it after the project's file is laid on its own (see A project). Every key but `label` becomes SQL: who may read or write what and error texts belong to the routes. Every key is mandatory (one that does not apply is `null`, `false` or `[]`); an unknown or missing key stops startup and names the table and column. Electron adds nothing by itself: a table has exactly the columns written.
 | Level | Keys |
 |---|---|
 | Top | `control`, `table` (name → table), `sql` (name → statement) |
@@ -71,7 +88,7 @@ Every key becomes SQL, and nothing else is in the file: who may read or write wh
 - Tables shipped: `users` (17 columns; unique `username` + `role`; never deleted), `log_api` (never updated), `message`, `test`. Their safe values are in the file, and a project changes them there.
 
 ## API registry (`api.json`, `src/router/middleware.rs`)
-One entry per route, keyed `"METHOD /path"` exactly as `router.rs` lists it. Every entry has the same keys, all mandatory (a key that does not apply is written `null` or `false`); an unknown or missing key stops startup and names the route.
+One entry per route, keyed `"METHOD /path"` exactly as `router.rs` lists it. Electron's entries are in `src/core/api.json`; a project's file changes them or adds its own (see A project). Every entry has the same keys, all mandatory (a key that does not apply is written `null` or `false`); an unknown or missing key stops startup and names the route.
 | Key | Value | Meaning |
 |---|---|---|
 | `id` | A unique number, 1 or more | The route's id |
@@ -101,7 +118,7 @@ A route is cached by its `api.json` entry, never by its own code: `"cache": {"tt
 - It is step 4 of the middleware, after the token, the role, the permission and the rate limit, which run on every request: a user who loses access gets no kept answer. A kept answer carries `x-cache: hit`, and is logged like any request.
 
 ## Access (`access.json`, `src/function/access.rs`)
-Which columns a route does not read or write. `schema.json` says what the tables are, `api.json` who may call a route, `access.json` what the route then leaves out. A project edits it: it adds a column to `users` and decides here who reads and changes it.
+Which columns a route does not read or write. `schema.json` says what the tables are, `api.json` who may call a route, `access.json` what the route then leaves out. Electron's entries are in `src/core/access.json`; a route a project writes takes the place of Electron's (see A project): it adds a column to `users` and decides here who reads and changes it.
 ```json
 {
   "GET /public/user-read":  {},
@@ -164,11 +181,12 @@ One pool of `POSTGRES_POOL_SIZE_MAX` (32) connections, used two ways:
 - A database far away: every route is one trip once warm (the first use of a statement on a connection is two: it is prepared, then kept), the monitor's reads one, an export two, an import eight; an `/admin` route adds one for its user check (`user_check_mode` `postgres`).
 
 ## Startup (`src/main.rs`, only startup, in this order)
-1. Read and check the settings, `schema.json`, `api.json` and `access.json` (`src/load.rs`, `src/postgres/schema.rs`, `src/function/access.rs`), and that `api.json` matches the routes and `access.json` the schema.
+1. Read and check the settings, then the project's `schema.json`, `api.json` and `access.json`, each laid on Electron's own (`src/load.rs`, `src/core/mod.rs`, `src/postgres/schema.rs`, `src/function/access.rs`), that `api.json` matches the routes and `access.json` the schema, and the project's pages (`function/page.rs`) with `config_root_page` one of them. Started as `electron core` (`COMMAND_CORE`), it only prints Electron's three files and ends.
 2. Open the Postgres pool and run one query (`src/postgres/mod.rs`); stop if it does not answer.
 3. Apply the schema (`src/postgres/migrate.rs`); read-only: only check it against the database. Started as `electron schema-plan` (`COMMAND_SCHEMA_PLAN`), it stops here instead: it prints what a start would change and the SQL it would run (`migrate::preview`), applies nothing, and ends; what a start would refuse is printed as the error. Any other word is refused.
 4. Set the root user (`src/function/users.rs`), when `is_root_user_set` and not read-only.
-5. Serve, with the timers of the rate limit and the log. Asked to stop, finish the requests in progress and write the waiting log lines.
+5. Read and prepare the statement of each of the project's own routes (`function/route.rs`).
+6. Serve, with the timers of the rate limit and the log. Asked to stop, finish the requests in progress and write the waiting log lines.
 
 ## Routes (`src/router/mod.rs`)
 Every route is listed there once with what it takes (`.add(Method::GET, "/page/{name}", page, PAGE)`; `NONE` when it takes nothing), with its function below the list, in sections in this order: index, page, pgweb, my, admin. What a route takes (`src/router/input.rs`, `Input`: path names, JSON body fields) is written once, there: the route reads its body through it (`LOGIN.read(&body)?`: a key not declared, a required key missing or a value of the wrong kind is 400, all named; on every route a text is never empty or only spaces, so nothing is said with `null`, and no value holds `\u0000`, which Postgres cannot store; a body over `REQUEST_BODY_BYTES_MAX` is 413 in the same shape), and the API list is made from it. A field may name its `default`, written as it would be sent (what the route uses when the field is not sent: a read's `column` `*`, every readable column; `order` `id desc`; `limit` 100): the API page shows it in the box and sends it. Every read and export shows the same three: `column` `*`, `order` `id desc` (the newest first; the engine orders by the table's key, which is `id` in every shipped table), `limit` 100 (an export: 1000000). A box with no default (`filter`, `after`, `relation`) is empty and not sent; the page shows no placeholder text. What depends on the table is shown too: an object route's entry in `/openapi.json` carries `x-tables` (`openapi::tables`), the tables `access.json` writes under it, each with its body fields (a write route) and its owner columns (a `/my` route). From it the page makes the `table` box a list of those tables with the first chosen, lists the body's fields of the table chosen, each of its type, and shows in `owner` the column used when none is named. In a JSON body too an empty box is not sent (it was sent as null); null is sent by choosing the type `null`. A route whose body is a file says so in its declaration (`Input.file`, the media type: `text/csv` for the imports), which `/openapi.json` gives as the body's content; the page then shows a File box in place of a JSON body, sends the file picked as it is with that content type, and writes it in the cURL text as `--data-binary @name`.
@@ -176,11 +194,13 @@ Every route is listed there once with what it takes (`.add(Method::GET, "/page/{
 |---|---|
 | `GET /` | The server is running; touches nothing else. |
 | `GET /health` | Postgres answers: 200, else 503. |
+| `GET /info` | What a page reads first: `version`, `signup_role` (the roles anyone may sign up as) and `label` (the words for codes, see A project). Made once at start. |
 | `GET /openapi.json` | The API list (see API page). |
 | `POST /signup` | A new user (see Users). |
 | `POST /login` | A token pair. |
 | `POST /token-refresh` | A new token pair for the refresh token. |
-| `GET /page/{name}` | A page packed inside the program: `pgweb`, `api`, `monitor`. |
+| `GET /page/{name}` | A page: one packed inside the program (`pgweb`, `api`, `monitor`) or one of the project's own. |
+| `GET /static/{*path}` | A file of the project's `page` folder, by its path inside it. |
 | `POST /pgweb` | One PgWeb action, named in the body (see PgWeb). |
 | `GET /public/user-read` | Users as anyone may see them, never a deactivated one. Off as shipped, and its entry names no table: a project that wants it writes the columns (`{"users": {"allowed_column": [...]}}`) and switches it on. |
 | `GET /private/user-read` | Users as any logged-in user may see them: the columns its entry allows (`id`, `username`, `name` as shipped), never a deactivated one. |
@@ -377,4 +397,4 @@ A database tool beside Electron, separate from Electron's own database: it conne
 - Never print `.env` values (key names only). Commit and push only when asked.
 
 ## Not yet
-No foreign keys (`parent_id`, `created_by_id` are plain numbers). Left out of `schema.json` until its feature is built: labels for codes (Atom's `int_mapping`), generated columns (with search), more datatypes. An encrypted connection has not been run against a real hosted database yet.
+No foreign keys (`parent_id`, `created_by_id` are plain numbers). Left out of `schema.json` until its feature is built: generated columns (with search), more datatypes. A project's route has no `{name}` in its path and no file as its body; nothing runs on a schedule; no file is taken from a caller and kept. An encrypted connection has not been run against a real hosted database yet.

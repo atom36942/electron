@@ -2,13 +2,32 @@
 
 A small, fast server for a Postgres database, written in Rust. One server and one database, nothing else: no Redis, no queue, no cloud service.
 
-It gives you users with login, routes you can lock by token, role and permission, a database that is built from one file, and three tools in the browser.
+It gives you users with login, routes you can lock by token, role and permission, a database that is built from one file, and three tools in the browser. You build a project on it with files only: your tables, your routes, your pages. You write no Rust.
 
-## Start
+## Start a project
 
-You need Rust and a Postgres database.
+A project is a folder of its own. It holds your settings, your tables, your routes and your pages, and no code. Electron's own tables (`users`, `log_api`, `message`), routes and access rules are inside the program and every project inherits them.
 
-1. Create `.env` in this folder with these eight keys, one `key=value` per line, no quotes:
+You need Rust (to install the program once) and a Postgres database.
+
+1. Install Electron at a version:
+
+```bash
+cargo install --git https://github.com/atom36942/electron --tag v2.0.0
+```
+
+2. Make a folder for the project with these files (this repo's own `schema.json`, `api.json` and `access.json` are a small project to copy from):
+
+| File | What you write in it |
+|---|---|
+| `.env` | The eight settings below |
+| `schema.json` | Your tables, what you add to Electron's tables, the words for your codes |
+| `api.json` | `{}` to start. A route of Electron's you want to change, or a route of your own |
+| `access.json` | `{}` to start. Which of your tables each route reaches, and which columns it leaves out |
+| `page/` | Your pages (optional) |
+| `sql/` | The statements of your own routes (optional) |
+
+3. Write `.env`, one `key=value` per line, no quotes:
 
 | Key | Value |
 |---|---|
@@ -19,40 +38,131 @@ You need Rust and a Postgres database.
 | `config_signup_role` | The roles anyone may sign up as (`2`, or `2,3`); `none` for no signup |
 | `config_is_behind_proxy` | `false` when the server is reached directly; `true` behind a proxy such as Azure or nginx |
 | `config_cors_origin` | Which web pages on another address may call from a browser: `none`, `*` (any), or their origins (`https://app.example.com,http://localhost:5173`) |
-| `config_root_page` | What the address `/` shows: `none`, or one of the built-in pages (`api`, `pgweb`, `monitor`) |
+| `config_root_page` | What the address `/` shows: `none`, a built-in page (`api`, `pgweb`, `monitor`), or one of your own pages |
 
-2. Run it:
-
-```bash
-cargo run --release
-```
-
-To see what a start would change in the database, without changing anything:
+4. In the project's folder, see what a start would change in the database, then start:
 
 ```bash
-cargo run --release -- schema-plan
+electron schema-plan
 ```
 
-It listens on port 3000 (set `PORT` for another). Every setting is mandatory, and anything wrong stops the start with a message that names the problem.
+```bash
+electron
+```
+
+It listens on port 3000 (set `PORT` for another). Every setting is mandatory, and anything wrong in any file stops the start with a message that names the problem.
+
+To work on Electron itself, clone this repo and use `cargo run --release` in it: the repo's root is a project.
+
+## Upgrade
+
+Install the newer version with the same command and start again. Your files do not change: what the new version adds to Electron's tables and routes comes with the program, and `electron schema-plan` shows what the start would change in the database first.
 
 ## What you get
 
 | Open | What it is |
 |---|---|
-| `http://localhost:3000/page/api` | Every route, with a runner to try it. Log in as `admin`, role `1`, with the root password |
+| `http://localhost:3000/page/api` | Every route, yours too, with a runner to try it. Log in as `admin`, role `1`, with the root password |
 | `http://localhost:3000/page/monitor` | Users, the API log, the database, memory and the server, each on its tab. Log in as `admin` with the root password |
 | `http://localhost:3000/page/pgweb` | A database tool: tables, rows, editing, SQL, downloads. It answers only on the machine the server runs on |
 | `http://localhost:3000/health` | Whether the server reaches Postgres |
+| `http://localhost:3000/info` | The version, who may sign up, and the words for your codes |
 
-## The three files
+## Your tables
 
-| File | What it holds |
-|---|---|
-| `schema.json` | The tables, their columns and their rules. At every start the database is made to match it: what is missing is added, and nothing that holds data is ever removed |
-| `api.json` | One entry per route: whether it is on, whether it needs a token, which roles may call it, its rate limit, whether its requests are logged, and whether its answer is kept in memory for a while |
-| `access.json` | Which columns a route does not read or write, per table: for example, block a column you added to `users` from the user's own profile update |
+`schema.json` has five keys, all written even when empty. At every start the database is made to match: what is missing is added, and nothing that holds data is ever removed.
 
-Change a file and start again; that is the whole workflow.
+```json
+{
+  "extension": [],
+  "table": {
+    "task": {
+      "column": [
+        {"name": "id", "datatype": "bigint", "is_not_null": true, "default": null, "identity": "always", "old_name": null},
+        {"name": "created_by_id", "datatype": "bigint", "is_not_null": true, "default": null, "identity": null, "old_name": null},
+        {"name": "status", "datatype": "smallint", "is_not_null": true, "default": "1", "identity": null, "old_name": null},
+        {"name": "title", "datatype": "text", "is_not_null": true, "default": null, "identity": null, "old_name": null}
+      ],
+      "primary_key": ["id"], "unique": [], "index": [{"method": "btree", "on": "status, id"}], "check": [],
+      "is_update_disabled": false, "is_delete_disabled": false
+    }
+  },
+  "extend": {
+    "users": {
+      "column": [{"name": "city", "datatype": "text", "is_not_null": false, "default": null, "identity": null, "old_name": null}],
+      "unique": [], "index": [], "check": []
+    }
+  },
+  "label": {
+    "task": {"status": {"1": "To do", "2": "Done"}},
+    "users": {"role": {"2": "Member"}}
+  },
+  "sql": {}
+}
+```
+
+- `table`: your own tables, whole.
+- `extend`: what you add to a table of Electron's. You cannot change or remove what Electron has there.
+- `label`: the words for the codes a column holds. Your pages read them from `/info`.
+
+## Who reaches what
+
+A table is reached only by the routes it is written under in `access.json`. A route you write there takes the place of Electron's entry for it.
+
+```json
+{
+  "GET /private/object-read/{table}": {"task": {"blocked_column": []}},
+  "POST /my/object-create/{table}":   {"task": {"blocked_column": ["status"]}},
+  "PUT /my/object-update/{table}":    {"task": {"blocked_column": [], "owner_column": ["created_by_id"]}},
+  "GET /private/user-read":           {"users": {"allowed_column": ["id", "username", "name", "city"]}}
+}
+```
+
+## Routes
+
+Every route of Electron's is on and has sensible settings. In `api.json` you write a route only to change it, with only the keys you change:
+
+```json
+{
+  "POST /public/object-create/{table}": {"is_active": false},
+  "POST /signup": {"rate_limit": {"limit": 5, "window_sec": 60}}
+}
+```
+
+A route of your own is one more entry, with every key written, and its statement in a file of `sql/`:
+
+```json
+{
+  "GET /task/summary": {
+    "id": 1000, "is_active": true, "is_token": true, "role": null, "is_permission": false, "user_check_mode": "token",
+    "rate_limit": null, "is_log": true, "cache": null,
+    "sql": "task_summary", "input": {"status": "smallint"}, "is_one_row": false
+  }
+}
+```
+
+```sql
+-- sql/task_summary.sql
+SELECT status, count(*) AS count
+FROM task
+WHERE created_by_id = :caller AND (:status IS NULL OR status = :status)
+GROUP BY status ORDER BY status
+```
+
+- `:status` is the value the caller sent (null when not sent); `:caller` is the caller's id and `:role` their role.
+- A GET or DELETE route reads its values from the query string, a POST or PUT route from a JSON body.
+- The route is checked like every route (token, role, rate limit, log, cache) and appears on the API page.
+- Ids from 1000 are yours. The statement decides what a caller may see, so write that into it.
+
+## Pages
+
+A page is `page/<name>.html`, or a folder `page/<name>/` with an `index.html`. It opens at `/page/<name>`. Every file of the folder is sent at `/static/<path>`, so a page links its own files like this:
+
+```html
+<script src="/static/task/js/app.js"></script>
+```
+
+Set `config_root_page` to a page's name to show it at `/`.
 
 ## Users
 
