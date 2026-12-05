@@ -14,7 +14,7 @@ pub const API: &str = include_str!("api.json");
 pub const ACCESS: &str = include_str!("access.json");
 pub const META: &str = include_str!("meta.json");
 // how a project is built on this version, for the agent that builds it: `electron guide` prints it
-pub const GUIDE: &str = include_str!("guide.md");
+pub const GUIDE: &str = include_str!("../../GUIDE.md");
 
 // the keys of a project's schema.json, and what it may add to a table of Electron's
 const SCHEMA_KEY: [&str; 4] = ["extension", "table", "extend", "sql"];

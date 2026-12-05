@@ -19,7 +19,7 @@ A minimal Postgres-first server in Rust: Postgres and one server, nothing else. 
   - `src/function/`: the work behind the routes, one file a subject (`read.rs`, `object.rs`, `users.rs`, ...; PgWeb, a tool of its own, has a folder there).
   - `src/postgres/`: the database (`mod.rs` its connections, `schema.rs`, `migrate.rs`).
   - `src/static/`: Electron's own static files, the three pages a browser is sent (`api.html`, `monitor.html`, `pgweb.html`). No Rust is here. A new one is a file here, an `include_str!` beside the code that needs it and a line in `main.rs`.
-  - `src/core/`: what every project inherits (`schema.json`, `api.json`, `access.json`), `mod.rs`, which lays a project's files on them, and `guide.md`, how a project is built.
+  - `src/core/`: what every project inherits (`schema.json`, `api.json`, `access.json`, `meta.json`), and `mod.rs`, which lays a project's files on them.
 - A setting has one name everywhere: `.env`, `config.rs`, the code and every message (`config_postgres_url`).
 
 ## A project (`src/core/`, `function/page.rs`, `function/route.rs`)
@@ -37,7 +37,7 @@ A project is a folder: `.env`, `schema.json`, `meta.json`, `api.json`, `access.j
   - It goes through the same check as every route (token, role, permission, rate limit, log, cache) and is listed on the API page with what it takes. A GET shares a connection as a read of a table does (`Shared::read`), any other goes with the writes (`Lane::Write`).
   - The statement is the project's, as `sql` in `schema.json` is: Electron does not look at what it reaches, and `access.json` does not apply. What a caller may see is decided in it (`WHERE created_by_id = :caller`), and it should bound its own rows (`LIMIT`).
   - Every statement is prepared at start: a file that is not there, a name not in `input`, a statement Postgres does not take or a column Electron cannot write as JSON stops startup, named. What Postgres refuses when it runs (a value that is not its datatype, a rule of a table, the statement's own `RAISE`) is answered 400 with Postgres's words.
-- The guide (`src/core/guide.md`, `electron guide`, `COMMAND_GUIDE`): how a project is built, for the agent that builds it. A project holds no copy of this file, so what its agent must know is packed in the program and is the installed version's; the project's own `AGENTS.md` says to run it. It is changed in the step that changes what a project may write, and a test runs its examples through the real checks.
+- The guide (`GUIDE.md` at the repo's root, beside this file and the README; `electron guide`, `COMMAND_GUIDE`): how a project is built, for the agent that builds it. A project holds no copy of this file, so what its agent must know is packed in the program and is the installed version's; the project's own `AGENTS.md` says to run it. It is changed in the step that changes what a project may write, and a test runs its examples through the real checks.
 - Upgrading: a project changes nothing. It runs the new program; `electron schema-plan` shows what the start would change in the database first.
 
 ## Settings

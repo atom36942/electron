@@ -56,7 +56,7 @@ It listens on port 3000 (set `PORT` for another). Every setting is mandatory, an
 
 ## Build it with an AI agent
 
-The rules for building a project are inside the program, so they always match the version you installed:
+The rules for building a project are [GUIDE.md](GUIDE.md). They are also inside the program, so they always match the version you installed:
 
 ```bash
 electron guide
@@ -237,7 +237,7 @@ The tests start the real server against the database of `.env`, so point that at
 
 ## More
 
-`electron guide` is the reference for building a project. `AGENTS.md` in this repo is the reference for Electron itself: every rule, every key, and what is not built yet.
+[GUIDE.md](GUIDE.md) (`electron guide`) is the reference for building a project. `AGENTS.md` in this repo is the reference for Electron itself: every rule, every key, and what is not built yet.
 
 ## Licence
 MIT, see [LICENSE](LICENSE).
