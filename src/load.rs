@@ -1,10 +1,10 @@
-// Loads the settings declared in `config.rs`, and the project's three files beside them: `schema.json`,
+// Loads the settings declared in `config.rs`, and the project's four files beside them: `schema.json`, `project.json`,
 // `api.json` and `access.json`, each laid on Electron's own (`core`) before it is read and checked.
 
 use std::collections::BTreeMap;
 
 use crate::config::Config;
-use crate::constant::{ACCESS_FILE, CACHE_TTL_SEC_MAX, API_FILE, API_METHOD, ENV_FILE, ENV_KEY_PREFIX, ROOT_USER_PASSWORD_LENGTH_MIN, ROOT_USER_ROLE, SCHEMA_FILE, SIGNUP_ROLE_NONE, TOKEN_SECRET_KEY_LENGTH_MIN};
+use crate::constant::{ACCESS_FILE, CACHE_TTL_SEC_MAX, API_FILE, API_METHOD, ENV_FILE, ENV_KEY_PREFIX, PROJECT_FILE, ROOT_USER_PASSWORD_LENGTH_MIN, ROOT_USER_ROLE, SCHEMA_FILE, SIGNUP_ROLE_NONE, TOKEN_SECRET_KEY_LENGTH_MIN};
 use crate::router::middleware::{Api, Entry, UserCheckMode};
 use crate::postgres::schema::{self, Schema};
 
@@ -25,15 +25,17 @@ pub enum Source {
     Environment,
 }
 
-// What startup gets: the settings, and the three files beside them.
+// What startup gets: the settings, and the four files beside them.
 pub struct Loaded {
     pub config: Config,
     pub source: Source,
     pub postgres_schema: Schema,
     pub api: Api,
     pub access: crate::function::access::Access,
-    // the words for the codes columns hold, Electron's and the project's (`core::label`)
+    // of `project.json` (`core::project`): the words for codes, Electron's and the project's, and
+    // the project's own keys of /info
     pub label: serde_json::Value,
+    pub info: serde_json::Map<String, serde_json::Value>,
     // the project's own routes, as its api.json writes them
     pub route: Vec<crate::function::route::Written>,
     // the roles of `config_signup_role`; empty: no signup
@@ -48,10 +50,11 @@ pub fn read(route_keys: &[String]) -> Result<Loaded, Vec<String>> {
         Err(error) => return Err(vec![format!("{ENV_FILE} cannot be read: {error}")]),
     };
     let (config, signup_role) = check(pairs)?;
-    let (postgres_schema, label) = schema_read(SCHEMA_FILE)?;
+    let postgres_schema = schema_read(SCHEMA_FILE)?;
+    let (label, info) = crate::core::project(&file_text(PROJECT_FILE)?, &postgres_schema).map_err(|errors| named(PROJECT_FILE, errors))?;
     let (api, route) = api_read(API_FILE, route_keys)?;
     let access = access_read(ACCESS_FILE, &postgres_schema)?;
-    Ok(Loaded { config, source, postgres_schema, label, api, access, route, signup_role })
+    Ok(Loaded { config, source, postgres_schema, label, info, api, access, route, signup_role })
 }
 
 // Blank lines and lines starting with `#` are skipped. The value is everything after the first
@@ -171,16 +174,14 @@ pub fn written<'de, D: serde::Deserializer<'de>, T: serde::Deserialize<'de>>(des
     <Option<T> as serde::Deserialize>::deserialize(deserializer)
 }
 
-// One of the project's three files, as text.
+// One of the project's four files, as text.
 fn file_text(path: &str) -> Result<String, Vec<String>> {
     std::fs::read_to_string(path).map_err(|error| vec![format!("'{path}' cannot be read: {error}")])
 }
 
-fn schema_read(path: &str) -> Result<(Schema, serde_json::Value), Vec<String>> {
+fn schema_read(path: &str) -> Result<Schema, Vec<String>> {
     let text = file_text(path)?;
-    let schema = crate::core::schema(&text).and_then(|whole| schema::read(&whole)).map_err(|errors| named(path, errors))?;
-    let label = crate::core::label(&text, &schema).map_err(|errors| named(path, errors))?;
-    Ok((schema, label))
+    crate::core::schema(&text).and_then(|whole| schema::read(&whole)).map_err(|errors| named(path, errors))
 }
 
 fn access_read(path: &str, schema: &Schema) -> Result<crate::function::access::Access, Vec<String>> {

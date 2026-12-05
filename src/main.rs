@@ -49,13 +49,13 @@ pub type App = Arc<AppState>;
 #[tokio::main]
 async fn main() {
     // `electron` serves; `electron schema-plan` shows what a start would change in the database and
-    // ends; `electron core` prints the three files every project inherits and ends; `electron guide` prints
+    // ends; `electron core` prints the four files every project inherits and ends; `electron guide` prints
     // how a project is built on this version and ends
     let is_schema_plan = match std::env::args().nth(1).as_deref() {
         None => false,
         Some(constant::COMMAND_SCHEMA_PLAN) => true,
         Some(constant::COMMAND_CORE) => {
-            for (name, text) in [(constant::SCHEMA_FILE, core::SCHEMA), (constant::API_FILE, core::API), (constant::ACCESS_FILE, core::ACCESS)] {
+            for (name, text) in [(constant::SCHEMA_FILE, core::SCHEMA), (constant::API_FILE, core::API), (constant::ACCESS_FILE, core::ACCESS), (constant::PROJECT_FILE, core::PROJECT)] {
                 println!("# {name}: what Electron {} holds, which every project inherits\n{}\n", env!("CARGO_PKG_VERSION"), text.trim_end());
             }
             return;
@@ -67,7 +67,7 @@ async fn main() {
         Some(other) => stop(&[format!("'{other}' is not a command: start with no word to serve, with '{}' to see what a start would change in the database, with '{}' to see what every project inherits, or with '{}' to read how a project is built", constant::COMMAND_SCHEMA_PLAN, constant::COMMAND_CORE, constant::COMMAND_GUIDE)]),
     };
     // 1. the settings
-    let load::Loaded { config, source, postgres_schema, label, api, access, route, signup_role } = match load::read(&router::keys()) {
+    let load::Loaded { config, source, postgres_schema, label, info, api, access, route, signup_role } = match load::read(&router::keys()) {
         Ok(loaded) => loaded,
         Err(errors) => stop(&errors),
     };
@@ -90,6 +90,7 @@ async fn main() {
     println!("electron: {} read (tables: {})", constant::SCHEMA_FILE, postgres_schema.table.len());
     println!("electron: {} read (routes: {})", constant::API_FILE, api.len());
     println!("electron: {} read (routes: {})", constant::ACCESS_FILE, access.len());
+    println!("electron: {} read (labelled tables: {}, info keys: {})", constant::PROJECT_FILE, label.as_object().map_or(0, serde_json::Map::len), info.len());
     println!("electron: config_signup_role={}", config.config_signup_role);
     println!("electron: config_is_behind_proxy={}", config.config_is_behind_proxy);
     println!("electron: config_cors_origin={}", config.config_cors_origin);
@@ -154,7 +155,14 @@ async fn main() {
     let port = port_read();
     let read: std::collections::HashMap<&'static str, read::Tables> = access::READ_ROUTE.iter().map(|(route, users_only)| (*route, access::read_tables(&access, &postgres_schema, route, *users_only))).collect();
     let write = object::writables(&access, &postgres_schema, &access::WRITE_ROUTE);
-    let info = response::Kept::new(serde_json::json!({"status": constant::RESPONSE_STATUS_OK, "message": {"version": env!("CARGO_PKG_VERSION"), "signup_role": signup_role, "label": label, "permission": middleware::permission_names(&api)}}).to_string(), "application/json");
+    // what Electron says itself, the labels, then the project's own keys (`info` of `project.json`)
+    let mut said = serde_json::Map::new();
+    said.insert("version".to_string(), env!("CARGO_PKG_VERSION").into());
+    said.insert("signup_role".to_string(), serde_json::json!(signup_role));
+    said.insert("permission".to_string(), middleware::permission_names(&api));
+    said.insert("label".to_string(), label);
+    said.extend(info);
+    let info = response::Kept::new(serde_json::json!({"status": constant::RESPONSE_STATUS_OK, "message": said}).to_string(), "application/json");
     let openapi = response::Kept::new(openapi::document(&router::list_with(&route), &api, &openapi::tables(&read, &write), &page_name), "application/json");
     let app: App = Arc::new(AppState { config, buffer: buffer::Buffer::new(), shared: postgres::Shared::new(pool.clone()), pool, pgweb: pgweb::Pgweb::new(), api, signup_role, openapi, info, page, file, rate_limit_counters: middleware::RateLimitCounters::new(), log: log::Buffer::new(), read, users: access::Users::new(&access, &postgres_schema), write, cache: cache::Store::new(constant::CACHE_BYTES_MAX, constant::CACHE_ANSWER_BYTES_MAX), cors, started: std::time::Instant::now(), memory: monitor::MemoryHistory::default() });
     monitor::memory_sample_start(app.clone());

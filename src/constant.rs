@@ -31,10 +31,19 @@ pub const RESPONSE_STATUS_FAILURE: u8 = 0;
 // env
 pub const ENV_FILE: &str = ".env";
 pub const ENV_KEY_PREFIX: &str = "config_";
-// The three files beside `.env`, in the folder Electron is started from.
+// The four files beside `.env`, in the folder Electron is started from.
 pub const SCHEMA_FILE: &str = "schema.json";
 pub const API_FILE: &str = "api.json";
 pub const ACCESS_FILE: &str = "access.json";
+// everything of a project that is not its tables, its routes or who reaches what
+pub const PROJECT_FILE: &str = "project.json";
+// its keys, all written: `label` (the words for codes) and `info` (the project's own keys of /info)
+pub const PROJECT_KEY_LABEL: &str = "label";
+pub const PROJECT_KEY_INFO: &str = "info";
+// what is sent by /info is kept in memory and sent whole: a list a page needs, not a store
+pub const INFO_BYTES_MAX: usize = 1024 * 1024;
+// what Electron itself says in /info: a project's `info` cannot write these keys
+pub const INFO_KEY_TAKEN: [&str; 4] = ["version", "signup_role", "permission", "label"];
 pub const TOKEN_SECRET_KEY_LENGTH_MIN: usize = 32;
 pub const ROOT_USER_PASSWORD_LENGTH_MIN: usize = 8;
 

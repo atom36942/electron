@@ -137,7 +137,7 @@ fn table(columns: Vec<Value>) -> Value {
 }
 
 fn schema(tables: Value) -> Value {
-    json!({"extension": [], "table": tables, "extend": {}, "label": {}, "sql": {}})
+    json!({"extension": [], "table": tables, "extend": {}, "sql": {}})
 }
 
 // One table with one text column and no rule or guard.
@@ -166,6 +166,7 @@ fn api_unlogged() -> String {
 
 // Nothing of its own: every route keeps Electron's entry.
 const ACCESS_EMPTY: &str = "{}";
+const PROJECT_EMPTY: &str = r#"{"label": {}, "info": {}}"#;
 
 // Electron's access with the repo's own entries laid on it: the whole a test changes a part of.
 fn access_whole() -> Value {
@@ -194,6 +195,7 @@ impl Deployment {
         let deployment = Deployment { folder, is_read_only: false, cors_origin: "none".to_string(), root_page: "none".to_string() };
         deployment.api(&api_unlogged());
         deployment.access(ACCESS_EMPTY);
+        deployment.project(PROJECT_EMPTY);
         deployment
     }
 
@@ -205,6 +207,10 @@ impl Deployment {
 
     fn access(&self, text: &str) {
         std::fs::write(self.folder.join("access.json"), text).unwrap();
+    }
+
+    fn project(&self, text: &str) {
+        std::fs::write(self.folder.join("project.json"), text).unwrap();
     }
 
     fn api(&self, text: &str) {
@@ -309,11 +315,11 @@ fn schema_file_problems_stop_startup() {
     assert_eq!(code, Some(1));
     assert!(message.contains("datatype 'varchar' must be one of"), "got: {message}");
     // a label names a column that is there and holds whole numbers
-    let mut labelled = schema(json!({"electron_test_none": table(vec![column("name", "text", true, None)])}));
-    labelled["label"] = json!({"electron_test_none": {"name": {"1": "One"}, "other": {"1": "One"}}});
-    deployment.schema(&labelled.to_string());
+    deployment.schema(&schema(json!({"electron_test_none": table(vec![column("name", "text", true, None)])})).to_string());
+    deployment.project(r#"{"label": {"electron_test_none": {"name": {"1": "One"}, "other": {"1": "One"}}}, "info": {}}"#);
     let named = deployment.stops(&postgres_url()).1;
-    assert!(named.contains("'schema.json': label 'electron_test_none.name': a column with labels holds whole numbers") && named.contains("'schema.json': label 'electron_test_none.other': the table has no such column"), "got: {named}");
+    assert!(named.contains("'project.json': label 'electron_test_none.name': a column with labels holds whole numbers") && named.contains("'project.json': label 'electron_test_none.other': the table has no such column"), "got: {named}");
+    deployment.project(PROJECT_EMPTY);
     assert!(message.contains("column 'deleted_at' is not allowed"), "got: {message}");
     assert_eq!(sql("SELECT to_regclass('electron_test_none')::text IS NULL"), ["t"]);
 }
@@ -2489,6 +2495,8 @@ fn a_project_serves_its_own_pages() {
     write("panel/js/app.js", "let panel = 1;");
     write("panel/css/panel.css", "body { margin: 0 }");
     write("data/city.csv", "id,name\n1,Pune\n");
+    // what a page reads from /info is the project's to extend: a label, and any key of its own
+    deployment.project(r#"{"label": {"test": {"type": {"1": "Bug"}}}, "info": {"country": ["India", "Japan"], "limit": {"title": 100}}}"#);
     // a problem in the folder stops startup, named; and the root page must be one there is
     write("api.html", "");
     assert!(deployment.stops(&postgres_url()).1.contains("'static/api.html': page 'api' is Electron's own, choose another name"));
@@ -2502,6 +2510,8 @@ fn a_project_serves_its_own_pages() {
     assert_eq!(index, (200, r#"<script src="/static/panel/js/app.js"></script>"#.to_string()));
     assert_eq!(request(PORT, "GET", "/"), index);
     assert_eq!(request(PORT, "GET", "/page/hello"), (200, "<p>hello</p>".to_string()));
+    let said = call(PORT, "GET", "/info", None, Value::Null).1["message"].clone();
+    assert!(said["country"] == json!(["India", "Japan"]) && said["limit"]["title"] == 100 && said["label"]["test"]["type"]["1"] == "Bug" && said["label"]["users"]["role"]["1"] == "Admin" && said["version"].is_string(), "{said}");
     assert_eq!(request(PORT, "GET", "/static/panel/js/app.js"), (200, "let panel = 1;".to_string()));
     // any static file, not only a page's: a file of data, and a page itself under its file name;
     // Electron's own pages are static files the same way

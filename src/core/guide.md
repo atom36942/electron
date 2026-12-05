@@ -8,7 +8,8 @@ A folder of files and no code. Electron (the program `electron`) is installed ap
 | File | What it holds | Empty |
 |---|---|---|
 | `.env` | The eight settings | never |
-| `schema.json` | The project's tables, what it adds to Electron's tables, the words for its codes | `{"extension": [], "table": {}, "extend": {}, "label": {}, "sql": {}}` |
+| `schema.json` | The project's tables and what it adds to Electron's tables: everything here becomes SQL | `{"extension": [], "table": {}, "extend": {}, "sql": {}}` |
+| `project.json` | Everything else: the words for the codes its columns hold (`label`), and its own keys of `GET /info` (`info`) | `{"label": {}, "info": {}}` |
 | `api.json` | A route of Electron's it changes; a route of its own | `{}` |
 | `access.json` | Which tables each route reaches, and which columns | `{}` |
 | `sql/` | One file per route of its own | no folder |
@@ -87,10 +88,6 @@ At every start the database is made to match the file: what is missing is added,
       "unique": [], "index": [], "check": []
     }
   },
-  "label": {
-    "task": {"status": {"1": "To do", "2": "Done"}},
-    "users": {"role": {"2": "Member"}}
-  },
   "sql": {}
 }
 ```
@@ -98,7 +95,6 @@ At every start the database is made to match the file: what is missing is added,
 - `table`: the project's own tables, each whole. A table of Electron's written here stops the start.
 - `extend`: what is added to a table of Electron's (`users`, `message`, `log_api`, `test`): columns, unique rules, indexes, checks, each a list of only what is added.
 - `parent`: the rows belong to a row of another table (a comment to its task): the column holds that row's key, a key no row has is refused (400 `no such parent row`), and the rows are removed with the row they belong to. Never write a trigger or a second call to delete children. The column needs a btree index that starts with it, and the other table a one-column primary key of the same datatype.
-- `label`: the word for each code a whole-number column holds. It changes nothing in the database; a page reads it from `GET /info` and never writes the words itself. A code is stored as a number (`smallint`), never as its word.
 - `extension`: Postgres extensions the project's own indexes need (`pg_trgm` for a fast "contains" search). Electron needs none. On a hosted database an admin may have to allow one first.
 - `sql`: name → a statement run at every start, inside the same transaction, so it must be safe to run again. For what the keys above cannot say.
 - Datatypes: `text`, `smallint`, `integer`, `bigint`, `numeric`, `double precision`, `boolean`, `date`, `timestamptz`, `jsonb`, `uuid`, `text[]`, `integer[]`, `bigint[]`.
@@ -108,6 +104,27 @@ At every start the database is made to match the file: what is missing is added,
 - `deleted_at` and `deleted_by_id` are refused: a delete removes the row.
 - A table written through the update or delete routes needs a one-column primary key.
 - Refused at the start: a column that exists with another datatype or null rule, and a new `is_not_null` column without a default on a table that has rows.
+
+## Everything else (`project.json`)
+What is not a table (`schema.json`), a route (`api.json`) or who reaches what (`access.json`) is a key of this file, so a project never needs one more file. Its keys are Electron's, both always written:
+
+```json
+{
+  "label": {
+    "task": {"status": {"1": "To do", "2": "Done"}},
+    "users": {"role": {"2": "Member"}}
+  },
+  "info": {
+    "country": ["India", "Japan"],
+    "limit": {"title": 100}
+  }
+}
+```
+
+- `label`: the word for each code a column holds, by table and column. A code is stored as a number (`smallint`), never as its word, and no page writes the words itself. The column must be there and hold whole numbers (`smallint`, `integer`, `bigint`); it may be a column of Electron's (`users.role`), and a code Electron already names (`users.role` 1 is `Admin`) keeps its word.
+- `info`: the project's own keys of `GET /info`, any JSON: a list for a dropdown, a limit, a switch. To give a page something new, add a key here; `/info` sends it as written from the next start. Electron does not read it. It may be large (1 MB at most).
+- `GET /info` answers, to anyone: what Electron says itself (`version`, `signup_role`, `permission`), then `label`, then each key of `info` beside them (`message.country`). So a key of `info` cannot be one of those four names, and nothing secret goes there.
+- An empty project writes `{"label": {}, "info": {}}`. Nothing here changes the database.
 
 ## Who reaches what (`access.json`)
 A table is reached only by the routes it is written under. A route written here takes the place of Electron's entry for that route, whole (`electron core` shows Electron's; keep the parts still wanted).

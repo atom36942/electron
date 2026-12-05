@@ -1,5 +1,5 @@
 // Static files: what is sent as it is written. Electron's own are its three pages (`src/static/`,
-// packed in the program); a project's are the folder `static` beside its three files, any file of
+// packed in the program); a project's are the folder `static` beside its four files, any file of
 // a kind Electron serves (`STATIC_KIND`). Every file is sent at `/static/<path>`. A page is a
 // static file with a short address: `/page/<name>` is `static/<name>.html`, or the `index.html`
 // of a folder `static/<name>/` (a long page split into files: the folder's name is the page's).

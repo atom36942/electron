@@ -1,6 +1,6 @@
 // A project's own routes. A route is an entry of the project's `api.json` whose key is not a
 // route of Electron's, with the keys every entry has and three more: `sql` names a file of the
-// folder `sql` beside the three files (`"sql": "task_summary"` is `sql/task_summary.sql`), one
+// folder `sql` beside the four files (`"sql": "task_summary"` is `sql/task_summary.sql`), one
 // statement that answers rows; `input` names the values a caller may send and what each is
 // (`{"status": "smallint"}`); `is_one_row` says whether the answer is the first row or the list.
 //

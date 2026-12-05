@@ -13,15 +13,16 @@ You need Rust (to install the program once) and a Postgres database.
 1. Install Electron at a version:
 
 ```bash
-cargo install --git https://github.com/atom36942/electron --tag v2.3.0
+cargo install --git https://github.com/atom36942/electron --tag v2.4.0
 ```
 
-2. Make a folder for the project with these files (this repo's own `schema.json`, `api.json` and `access.json` are an empty project to copy from):
+2. Make a folder for the project with these files (this repo's own `schema.json`, `project.json`, `api.json` and `access.json` are an empty project to copy from):
 
 | File | What you write in it |
 |---|---|
 | `.env` | The eight settings below |
-| `schema.json` | Your tables, what you add to Electron's tables, the words for your codes |
+| `schema.json` | Your tables and what you add to Electron's tables |
+| `project.json` | `{"label": {}, "info": {}}` to start. The words for your codes, and anything else your pages read from `/info` |
 | `api.json` | `{}` to start. A route of Electron's you want to change, or a route of your own |
 | `access.json` | `{}` to start. Which of your tables each route reaches, and which columns it leaves out |
 | `static/` | Your pages and any other static file (optional) |
@@ -87,7 +88,7 @@ Install the newer version with the same command and start again. Your files do n
 
 ## Your tables
 
-`schema.json` has five keys, all written even when empty. At every start the database is made to match: what is missing is added, and nothing that holds data is ever removed.
+`schema.json` has four keys, all written even when empty. Everything in it becomes SQL. At every start the database is made to match: what is missing is added, and nothing that holds data is ever removed.
 
 ```json
 {
@@ -110,10 +111,6 @@ Install the newer version with the same command and start again. Your files do n
       "unique": [], "index": [], "check": []
     }
   },
-  "label": {
-    "task": {"status": {"1": "To do", "2": "Done"}},
-    "users": {"role": {"2": "Member"}}
-  },
   "sql": {}
 }
 ```
@@ -121,7 +118,25 @@ Install the newer version with the same command and start again. Your files do n
 - `table`: your own tables, whole.
 - `extend`: what you add to a table of Electron's. You cannot change or remove what Electron has there.
 - `parent` (on a table): its rows belong to a row of another table, as `[{"column": "task_id", "table": "task"}]` on a comment. A key no row has is refused, and the rows are removed with the row they belong to.
-- `label`: the words for the codes a column holds. Your pages read them from `/info`.
+
+## Everything else
+
+`project.json` holds what is not a table, a route or an access rule, so you never need one more file. It has two keys, both always written:
+
+```json
+{
+  "label": {
+    "task": {"status": {"1": "To do", "2": "Done"}},
+    "users": {"role": {"2": "Member"}}
+  },
+  "info": {
+    "country": ["India", "Japan"]
+  }
+}
+```
+
+- `label` holds the words for the codes a column stores (a status is saved as `1`, shown as "To do"). Electron checks the column exists.
+- `info` is yours: any key your pages need. `GET /info` sends each one beside the version, who may sign up, the name of each permission and the labels. It is public, so nothing secret goes in it.
 
 ## Who reaches what
 
