@@ -483,7 +483,7 @@ mod tests {
         assert_eq!(refused(&crate::core::repo_access().replace(r#""GET /my/profile":{"users":{"blocked_column":["password"]}}"#, r#""GET /my/profile": {}, "GET /health": {}"#)), ["entry 'GET /health' has no route that takes one (GET /public/user-read, GET /public/object-read/{table}, GET /public/object-group/{table}, GET /public/object-export/{table}, POST /public/object-create/{table}, GET /private/user-read, GET /private/object-read/{table}, GET /private/object-group/{table}, GET /private/object-export/{table}, GET /my/profile, PUT /my/profile-update, GET /my/object-read/{table}, GET /my/object-group/{table}, GET /my/object-export/{table}, POST /my/object-create/{table}, PUT /my/object-update/{table}, DELETE /my/object-delete/{table}, GET /admin/user-read, PUT /admin/user-update, GET /admin/object-read/{table}, GET /admin/object-group/{table}, GET /admin/object-export/{table}, POST /admin/object-create/{table}, PUT /admin/object-update/{table}, DELETE /admin/object-delete/{table}, POST /admin/object-import-create/{table}, PUT /admin/object-import-update/{table}, POST /admin/object-import-delete/{table})", "'GET /my/profile': table 'users' has no entry"]);
     }
 
-    // A deployment whose schema has no `users` table: the four entries are there and empty.
+    // A schema with no `users` table: every entry is there and empty.
     #[test]
     fn without_a_users_table_the_entries_are_empty() {
         let schema = crate::postgres::schema::read(r#"{"control": {"extension": [], "is_updated_at_set": false, "is_truncate_disabled": false, "is_root_user_set": false}, "table": {}, "sql": {}}"#).expect("an empty schema is accepted");

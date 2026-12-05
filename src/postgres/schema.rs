@@ -7,8 +7,9 @@ use serde::Deserialize;
 use crate::constant::{POSTGRES_COLUMN_FORBIDDEN, POSTGRES_DATATYPE, POSTGRES_DATATYPE_IDENTITY, POSTGRES_INDEX_METHOD, POSTGRES_NAME_LENGTH_MAX};
 use crate::load::written;
 
-// `schema.json`: every key becomes SQL, and nothing else is in it. Every key is mandatory; a key
-// that does not apply is written `null`, `false` or `[]`. An unknown key stops startup.
+// The whole schema, a project's `schema.json` laid on Electron's own (`core::schema`): every key
+// becomes SQL, and nothing else is in it (the labels are read apart, `core::label`). Every key is
+// mandatory; a key that does not apply is written `null`, `false` or `[]`. An unknown key stops startup.
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Schema {
@@ -319,12 +320,12 @@ pub fn index_name(table: &str, index: &Index) -> String {
     name_fit(&format!("{table}_{}_{}", slug.trim_end_matches('_'), index.method))
 }
 
-// Postgres cuts a name at 63 bytes; a longer one keeps its start and ends with a mark of the whole.
 // The name of the rule that ties a row to its parent, which Postgres gives when it refuses a row.
 pub fn parent_name(table: &str, column: &str) -> String {
     name_fit(&format!("{table}_{column}_parent"))
 }
 
+// Postgres cuts a name at 63 bytes; a longer one keeps its start and ends with a mark of the whole.
 fn name_fit(name: &str) -> String {
     const MARK_LENGTH: usize = 8;
     if name.len() <= POSTGRES_NAME_LENGTH_MAX {

@@ -35,9 +35,9 @@ fn routes() -> Routes {
         .add(Method::POST, "/signup", signup, SIGNUP)
         .add(Method::POST, "/login", login, LOGIN)
         .add(Method::POST, "/token-refresh", token_refresh, TOKEN_REFRESH)
-        // page
+        // page: a page by its name, and every static file by its path
         .add(Method::GET, "/page/{name}", page, PAGE)
-        .add(Method::GET, "/static/{*path}", file, FILE)
+        .add(Method::GET, "/static/{*path}", static_file, STATIC_FILE)
         // pgweb
         .add(Method::POST, "/pgweb", pgweb_action, PGWEB)
         // public and private: the users as others may see them (the public one off in api.json until a project needs it)
@@ -108,7 +108,8 @@ const ROLE: Field = Field { name: "role", kind: Kind::Int, is_required: true, de
 const SIGNUP: Input = body(&[USERNAME, text("password", true), ROLE]);
 const LOGIN: Input = body(&[USERNAME, text("password", true), ROLE]);
 const TOKEN_REFRESH: Input = Input { file: None, path: &[], body: None, query: &[], is_bearer: true };
-const PAGE: Input = Input { file: None, path: &[Field { name: "name", kind: Kind::Text, is_required: true, default: None, options: &[] }], body: None, query: &[], is_bearer: false };
+const PAGE: Input = Input { file: None, path: &[text("name", true)], body: None, query: &[], is_bearer: false };
+const STATIC_FILE: Input = Input { file: None, path: &[text("path", true)], body: None, query: &[], is_bearer: false };
 const PGWEB: Input = Input { file: None, path: &[], body: Some(Body { field: &[text("action", true)], is_open: true }), query: &[], is_bearer: false };
 const USER_ID: Field = Field { name: "id", kind: Kind::Int, is_required: true, default: None, options: &[] };
 // What the two update routes of `users` take: every column of `schema.json` that Electron does
@@ -162,15 +163,16 @@ const OWNER_FIELD: Field = text(OWNER, false);
 
 // The other user of a conversation, in a body and in a query string.
 const OTHER_USER: Field = Field { name: "user_id", kind: Kind::Int, is_required: true, default: None, options: &[] };
-const FILE: Input = Input { file: None, path: &[Field { name: "path", kind: Kind::Text, is_required: true, default: None, options: &[] }], body: None, query: &[], is_bearer: false };
-const PAGE_LIMIT: Field = Field { name: "limit", kind: Kind::Int, is_required: false, default: Some("100"), options: &[] };
-const PAGE_AFTER: Field = Field { name: "after", kind: Kind::Int, is_required: false, default: None, options: &[] };
+// A page of messages: how many, and the id of the last message of the page before.
+const MESSAGE_LIMIT: Field = Field { name: "limit", kind: Kind::Int, is_required: false, default: Some("100"), options: &[] };
+const MESSAGE_AFTER: Field = Field { name: "after", kind: Kind::Int, is_required: false, default: None, options: &[] };
 const MESSAGE_SEND: Input = body(&[OTHER_USER, text("description", true)]);
-const MESSAGE_INBOX: Input = Input { file: None, path: &[], query: &[PAGE_LIMIT, PAGE_AFTER], body: None, is_bearer: false };
-const MESSAGE_THREAD: Input = Input { file: None, path: &[], query: &[OTHER_USER, PAGE_LIMIT, PAGE_AFTER], body: None, is_bearer: false };
+const MESSAGE_INBOX: Input = Input { file: None, path: &[], query: &[MESSAGE_LIMIT, MESSAGE_AFTER], body: None, is_bearer: false };
+const MESSAGE_THREAD: Input = Input { file: None, path: &[], query: &[OTHER_USER, MESSAGE_LIMIT, MESSAGE_AFTER], body: None, is_bearer: false };
 const MESSAGE_MARK_READ: Input = body(&[OTHER_USER]);
 const MESSAGE_THREAD_DELETE: Input = Input { file: None, path: &[], query: &[OTHER_USER], body: None, is_bearer: false };
-// The caller's calls of the last `day` days; the server's traffic of the last `hour` hours.
+// The caller's calls of the last `day` days; one view of the monitor, and for its users view the
+// step it counts over time by.
 const API_USAGE: Input = Input { file: None, path: &[], query: &[Field { name: "day", kind: Kind::Int, is_required: false, default: Some("7"), options: &[] }], body: None, is_bearer: false };
 const MONITOR: Input = Input { file: None, path: &[], query: &[Field { name: "view", kind: Kind::Text, is_required: true, default: None, options: &crate::constant::MONITOR_VIEW }, Field { name: "group", kind: Kind::Text, is_required: false, default: Some(crate::constant::MONITOR_GROUP_NAME[0]), options: &crate::constant::MONITOR_GROUP_NAME }], body: None, is_bearer: false };
 // One SQL statement that answers rows.
@@ -200,15 +202,15 @@ const MY_OBJECT_DELETE: Input = Input { file: None, path: &[text("table", true)]
 const ID: &str = "id";
 const MY_OBJECT_UPDATE: Input = Input { file: None, path: &[text("table", true)], query: &[OWNER_FIELD], body: Some(Body { field: &[], is_open: true }), is_bearer: false };
 const ADMIN_USER_CREATE: Input = body(&[USERNAME, text("password", true), ROLE]);
-// what a user may do: either or both, each as it should be from now on
+// what a user may do, written whole, and which set of users they belong to: a route each
 const ADMIN_USER_PERMISSION_UPDATE: Input = body(&[USER_ID, Field { name: "permissions", kind: Kind::List, is_required: true, default: None, options: &[] }]);
-const ADMIN_USER_ROLE_UPDATE: Input = body(&[USER_ID, Field { name: "role", kind: Kind::Int, is_required: true, default: None, options: &[] }]);
+const ADMIN_USER_ROLE_UPDATE: Input = body(&[USER_ID, ROLE]);
 const MY_ACCOUNT_DEACTIVATE: Input = body(&[text("reason", true)]);
 const ADMIN_USER_DEACTIVATE: Input = body(&[USER_ID, text("reason", true)]);
 const ADMIN_USER_ACTIVATE: Input = body(&[USER_ID]);
 const MY_PASSWORD_UPDATE: Input = body(&[text("password", true)]);
-const MY_USERNAME_UPDATE: Input = body(&[text("username", true)]);
-const ADMIN_USER_USERNAME_UPDATE: Input = body(&[USER_ID, text("username", true)]);
+const MY_USERNAME_UPDATE: Input = body(&[USERNAME]);
+const ADMIN_USER_USERNAME_UPDATE: Input = body(&[USER_ID, USERNAME]);
 
 // Every route with what it takes, in the order listed.
 pub fn list() -> Vec<Route> {
@@ -238,7 +240,7 @@ pub fn list_with(own: &[crate::function::route::Route]) -> Vec<Route> {
                 .into_boxed_slice(),
         );
         let is_query = route.method == Method::GET || route.method == Method::DELETE;
-        all.push(Route { key: route.key.clone(), input: Input { file: None, path: &[], query: if is_query { field } else { &[] }, body: (!is_query).then_some(crate::router::input::Body { field, is_open: false }), is_bearer: false } });
+        all.push(Route { key: route.key.clone(), input: Input { file: None, path: &[], query: if is_query { field } else { &[] }, body: (!is_query).then_some(Body { field, is_open: false }), is_bearer: false } });
     }
     all
 }
@@ -327,7 +329,8 @@ async fn health(State(app): State<App>) -> Answer {
 }
 
 // What a page needs to know of the server before it shows anything: its version, the roles
-// anyone may sign up as, and the words for the codes columns hold (`core::label`).
+// anyone may sign up as, the words for the codes columns hold (`core::label`), and the routes
+// that ask for a permission, by id.
 async fn info(State(app): State<App>, headers: HeaderMap) -> Answer {
     Ok(app.info.answer(&headers))
 }
@@ -365,8 +368,9 @@ async fn page(State(app): State<App>, Path(name): Path<String>, headers: HeaderM
     }
 }
 
-// A file of the project's `page` folder, by its path inside it: what its pages link.
-async fn file(State(app): State<App>, Path(path): Path<String>, headers: HeaderMap) -> Answer {
+// A static file by its path: one of the project's `static` folder (what its pages link), or one
+// of Electron's own pages.
+async fn static_file(State(app): State<App>, Path(path): Path<String>, headers: HeaderMap) -> Answer {
     match app.file.get(&path) {
         Some(file) => Ok(file.answer(&headers)),
         None => Err(Failure::new(StatusCode::NOT_FOUND, "file not found")),
@@ -667,11 +671,7 @@ async fn admin_query_export(State(app): State<App>, body: String) -> Answer {
 async fn admin_user_update(State(app): State<App>, Extension(user): Extension<User>, body: String) -> Answer {
     let input = admin_user_update_input().read(&body)?;
     let id = input.int("id");
-    let given = input.object("id");
-    if let Some(permissions) = given.get("permissions") {
-        permissions_check(permissions, &crate::router::middleware::permission_ids(&app.api))?;
-    }
-    Ok(ok_raw(users::update(&app, id, Changer::Admin(user.id), &given).await?))
+    Ok(ok_raw(users::update(&app, id, Changer::Admin(user.id), &input.object("id")).await?))
 }
 
 // Another user's password. They log in again: their refresh tokens made before stop working.

@@ -1,4 +1,4 @@
-// What a route takes, written once beside the route in `router.rs`. The same declaration checks
+// What a route takes, written once beside the route in `router/mod.rs`. The same declaration checks
 // the request (`read`) and feeds the API list (`openapi.rs`), so the two cannot differ.
 
 use axum::http::StatusCode;

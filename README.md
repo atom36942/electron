@@ -182,7 +182,7 @@ Every file in the folder `static/` is sent at `/static/<path>`: a script, a styl
 
 Set `config_root_page` to a page's name to show it at `/`.
 
-Static files are public (no login), read once at start (a change shows after a restart), and limited to 5 MB a file and 64 MB together. Files that users upload are not part of this.
+Static files are public (no login), read once at start (a change shows after a restart), and limited to 5 MB a file and 64 MB together. A page loads scripts, styles, fonts and images only from the server itself, so put a library's file in `static/` (a link to a CDN is blocked by the browser). Files that users upload are not part of this.
 
 ## Users
 

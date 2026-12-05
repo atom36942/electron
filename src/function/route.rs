@@ -156,7 +156,7 @@ pub async fn prepare(pool: &Pool, written: Vec<Written>) -> Result<Vec<Route>, V
     }
     let client = pool.get().await.map_err(|error| vec![format!("postgres cannot be reached: {error}")])?;
     let (mut routes, mut errors) = (Vec::new(), Vec::new());
-    for Written { key, sql, input, is_one_row, .. } in written {
+    for Written { key, entry, sql, input, is_one_row } in written {
         let file = format!("{ROUTE_FOLDER}/{sql}.sql");
         let text = match std::fs::read_to_string(&file) {
             Ok(text) if text.len() <= ROUTE_SQL_BYTES_MAX => text,
@@ -176,6 +176,17 @@ pub async fn prepare(pool: &Pool, written: Vec<Written>) -> Result<Vec<Route>, V
                 continue;
             }
         };
+        // who calls is known only with a token, and an answer made for one caller is not another's
+        if name.iter().any(|name| name == ROUTE_CALLER || name == ROUTE_ROLE) {
+            if !entry.is_token {
+                errors.push(format!("'{key}': '{file}' uses :{ROUTE_CALLER} or :{ROUTE_ROLE}, which only a token gives: is_token must be true"));
+                continue;
+            }
+            if entry.cache.as_ref().is_some_and(|cache| !cache.is_per_user) {
+                errors.push(format!("'{key}': '{file}' uses :{ROUTE_CALLER} or :{ROUTE_ROLE}, so cache is_per_user must be true (one caller would be answered another's rows)"));
+                continue;
+            }
+        }
         match client.prepare_typed(&statement, &vec![Type::TEXT; name.len()]).await {
             Ok(prepared) if prepared.columns().is_empty() => errors.push(format!("'{file}': the statement must answer rows (a SELECT, or a write with RETURNING)")),
             Ok(prepared) if Writer::new(prepared.columns(), Style::Api).is_none() => errors.push(format!("'{file}': a column it answers has a datatype Electron does not write as JSON: say what it is (::text, ::jsonb)")),

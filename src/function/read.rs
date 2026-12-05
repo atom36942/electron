@@ -2,9 +2,9 @@
 // One engine for every read route: a route says which table and which of its columns may be
 // read, the caller says the rest. Nothing here knows about a particular table.
 //
-// It is built for speed: Postgres writes each row as JSON itself, so a row goes from the database
-// to the answer as bytes, never read; a read is one trip; a page is found by the values of the
-// last row (the index goes straight there), never by counting rows to skip.
+// It is built for speed: Postgres sends each row's columns as they are and the JSON is written
+// from those bytes in one pass (`encode.rs`); a read is one trip; a page is found by the values of
+// the last row (the index goes straight there), never by counting rows to skip.
 
 use std::collections::HashMap;
 
@@ -111,6 +111,12 @@ impl Build<'_> {
         let texts: Vec<Value> = items.iter().map(|item| scalar(item, column).map(Value::String)).collect::<Result<_, _>>()?;
         self.values.push(Value::Array(texts).to_string());
         Ok(format!("ARRAY(SELECT jsonb_array_elements_text((${}::text)::jsonb))::{datatype}", self.values.len()))
+    }
+
+    // `filter` as sent: a JSON list of entries, each a condition that must hold.
+    fn filter(&mut self, filter: &str) -> Result<Vec<String>, String> {
+        let Ok(Value::Array(entries)) = serde_json::from_str::<Value>(filter) else { return Err("filter is a JSON list of entries".to_string()) };
+        entries.iter().map(|entry| self.entry(entry)).collect()
     }
 
     // One entry of the filter: a condition ["column", "operator", value], or a group
@@ -234,14 +240,18 @@ fn relation(table: &Table, tables: &Tables, entry: &Value, owner_place: Option<&
         "sum" | "avg" | "min" | "max" => {
             let of = text("of").ok_or_else(|| format!("relation: '{take}' needs \"of\", the column it is taken of"))?;
             let datatype = datatype_of(other, of)?;
-            let is_number = ["smallint", "integer", "bigint", "numeric", "double precision"].contains(&datatype.as_str());
-            if datatype.ends_with("[]") || datatype == "jsonb" || (!is_number && (take == "sum" || take == "avg")) {
+            if datatype.ends_with("[]") || datatype == "jsonb" || (!is_number(&datatype) && (take == "sum" || take == "avg")) {
                 return Err(format!("relation: '{take}' cannot be taken of '{of}', a {datatype} column"));
             }
             Ok((format!("{other_name}_{take}"), format!("(SELECT {take}(o.\"{of}\") {joined})")))
         }
         _ => Err(format!("relation: take '{take}' is not one of row, rows, count, sum, avg, min, max")),
     }
+}
+
+// The datatypes `sum` and `avg` are taken of.
+fn is_number(datatype: &str) -> bool {
+    ["smallint", "integer", "bigint", "numeric", "double precision"].contains(&datatype)
 }
 
 // A single value as the text Postgres reads: a text, a number, true or false.
@@ -309,10 +319,7 @@ fn plan(table: &Table, tables: &Tables, request: &Request) -> Result<Plan, Strin
         conditions.push(format!("t.\"{column}\" = {place}"));
     }
     if let Some(filter) = request.filter.as_deref() {
-        let Ok(Value::Array(entries)) = serde_json::from_str::<Value>(filter) else { return Err("filter is a JSON list of entries".to_string()) };
-        for entry in &entries {
-            conditions.push(build.entry(entry)?);
-        }
+        conditions.extend(build.filter(filter)?);
     }
 
     // 3. the order, always ended by the table's key so that no two rows are equal in it
@@ -511,8 +518,7 @@ fn group_plan(table: &Table, request: &GroupRequest) -> Result<Plan, String> {
     for (take, of) in [("sum", &request.sum), ("avg", &request.avg), ("min", &request.min), ("max", &request.max)] {
         let Some(column) = of.as_deref().map(str::trim) else { continue };
         let datatype = build.datatype(column)?;
-        let is_number = ["smallint", "integer", "bigint", "numeric", "double precision"].contains(&datatype);
-        if !is_plain(datatype) || (!is_number && (take == "sum" || take == "avg")) {
+        if !is_plain(datatype) || (!is_number(datatype) && (take == "sum" || take == "avg")) {
             return Err(format!("'{take}' cannot be taken of '{column}', a {datatype} column"));
         }
         let name = format!("{column}_{take}");
@@ -533,10 +539,7 @@ fn group_plan(table: &Table, request: &GroupRequest) -> Result<Plan, String> {
         conditions.push(format!("t.\"{column}\" = {place}"));
     }
     if let Some(filter) = request.filter.as_deref() {
-        let Ok(Value::Array(entries)) = serde_json::from_str::<Value>(filter) else { return Err("filter is a JSON list of entries".to_string()) };
-        for entry in &entries {
-            conditions.push(build.entry(entry)?);
-        }
+        conditions.extend(build.filter(filter)?);
     }
     let limit = match request.limit.as_deref() {
         None => READ_LIMIT_DEFAULT,

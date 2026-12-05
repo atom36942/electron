@@ -109,9 +109,9 @@ pub const ROUTE_ROLE: &str = "role";
 pub const ROUTE_ID_MIN: u32 = 1000;
 pub const ROUTE_PATH_TAKEN: [&str; 2] = ["/page/", "/static/"];
 pub const ROUTE_SQL_BYTES_MAX: usize = 64 * 1024;
-// a project's own pages: the folder they are in, the file that makes a folder a page, and what a
-// file may be by its name's ending. All are kept in memory, so they are bounded: one file, all
-// together, how many, and how deep the folders go
+// a project's static files (`function/page.rs`): the folder they are in, the file that makes a
+// folder of it a page, and what a file may be by its name's ending. All are kept in memory, so
+// they are bounded: one file, all together, how many, and how deep the folders go
 pub const STATIC_FOLDER: &str = "static";
 pub const PAGE_INDEX: &str = "index.html";
 pub const STATIC_KIND: [(&str, &str); 18] = [("html", "text/html; charset=utf-8"), ("css", "text/css; charset=utf-8"), ("js", "text/javascript; charset=utf-8"), ("mjs", "text/javascript; charset=utf-8"), ("json", "application/json"), ("map", "application/json"), ("txt", "text/plain; charset=utf-8"), ("csv", "text/csv; charset=utf-8"), ("svg", "image/svg+xml"), ("png", "image/png"), ("jpg", "image/jpeg"), ("jpeg", "image/jpeg"), ("gif", "image/gif"), ("webp", "image/webp"), ("ico", "image/x-icon"), ("woff2", "font/woff2"), ("woff", "font/woff"), ("ttf", "font/ttf")];
@@ -170,8 +170,8 @@ pub const OBJECT_DELETE_ID_MAX: usize = 100;
 pub const USERS_LAST_ACTIVE_SEC: i32 = 60;
 pub const USERS_SYSTEM_COLUMN: [&str; 2] = ["password_changed_at", "last_active_at"];
 // What `access.json` must block on `users` for the two update routes (/my/profile-update,
-// /admin/user-update): each has its own route (the password, the role and the permissions,
-// deactivating and activating), so the server does not start when one is missing there.
+// /admin/user-update): each has its own route (the login name, the password, the role, the
+// permissions, deactivating and activating), so the server does not start when one is missing there.
 pub const USERS_UPDATE_BLOCKED_COLUMN: [&str; 7] = ["username", "password", "role", "permissions", "deactivated_at", "deactivated_by_id", "deactivated_reason"];
 
 // token
@@ -277,8 +277,9 @@ pub const CORS_EXPOSE_HEADER: &str = "retry-after, x-cache, x-request-id";
 // every answer carries these, so a browser does not guess a type, show the answer inside another
 // site's page, or pass its address on
 pub const SECURITY_HEADER: [(&str, &str); 3] = [("x-content-type-options", "nosniff"), ("x-frame-options", "DENY"), ("referrer-policy", "no-referrer")];
-// what a page packed in the program may load: its own code and style (written inside it), images
-// of its own, and calls to any address (the API page's runner sends a pasted request anywhere)
+// what a page may load, Electron's own and a project's: code and style of its own server (also
+// written inside it), images of its own, and calls to any address (the API page's runner sends a
+// pasted request anywhere)
 pub const PAGE_CONTENT_POLICY: &str = "default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; connect-src *; frame-ancestors 'none'; base-uri 'none'; object-src 'none'";
 // a JSON answer of this size or more is sent compressed to a caller that reads gzip
 pub const COMPRESS_BYTES_MIN: usize = 1024;

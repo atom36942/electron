@@ -11,7 +11,7 @@ pub const PAGE_NAME: &str = "api";
 const PAGE_ROUTE: &str = "GET /page/{name}";
 pub const PAGE: &str = include_str!("../static/api.html");
 
-// A route as `router.rs` lists it: its key ("GET /health") and what it takes.
+// A route as `router/mod.rs` lists it: its key ("GET /health") and what it takes.
 pub struct Route {
     pub key: String,
     pub input: Input,

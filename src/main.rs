@@ -26,7 +26,7 @@ pub struct AppState {
     pub openapi: response::Kept,
     // what `GET /info` answers: the same for every caller until the next start
     pub info: response::Kept,
-    // every page by its name, and every file of the project's `page` folder by its path
+    // every page by its name, and every static file by its path (`function/page.rs`)
     pub page: std::collections::HashMap<String, response::Kept>,
     pub file: std::collections::HashMap<String, response::Kept>,
     pub rate_limit_counters: middleware::RateLimitCounters,
@@ -72,7 +72,7 @@ async fn main() {
         Err(errors) => stop(&errors),
     };
     router::users_columns_set(&postgres_schema, &access);
-    // the pages: the three packed inside, and the project's own beside its files
+    // the static files: Electron's three pages, packed inside, and the project's folder `static`
     const HTML: &str = "text/html; charset=utf-8";
     let electron = vec![(openapi::PAGE_NAME, response::Kept::new(openapi::PAGE, HTML)), (pgweb::PAGE_NAME, response::Kept::new(pgweb::PAGE, HTML)), (monitor::PAGE_NAME, response::Kept::new(monitor::PAGE, HTML))];
     let page::Pages { page, file, name: page_name } = match page::read(std::path::Path::new(constant::STATIC_FOLDER), electron) {
@@ -154,7 +154,7 @@ async fn main() {
     let port = port_read();
     let read: std::collections::HashMap<&'static str, read::Tables> = access::READ_ROUTE.iter().map(|(route, users_only)| (*route, access::read_tables(&access, &postgres_schema, route, *users_only))).collect();
     let write = object::writables(&access, &postgres_schema, &access::WRITE_ROUTE);
-    let info = response::Kept::new(serde_json::json!({"status": 1, "message": {"version": env!("CARGO_PKG_VERSION"), "signup_role": signup_role, "label": label, "permission": middleware::permission_names(&api)}}).to_string(), "application/json");
+    let info = response::Kept::new(serde_json::json!({"status": constant::RESPONSE_STATUS_OK, "message": {"version": env!("CARGO_PKG_VERSION"), "signup_role": signup_role, "label": label, "permission": middleware::permission_names(&api)}}).to_string(), "application/json");
     let openapi = response::Kept::new(openapi::document(&router::list_with(&route), &api, &openapi::tables(&read, &write), &page_name), "application/json");
     let app: App = Arc::new(AppState { config, buffer: buffer::Buffer::new(), shared: postgres::Shared::new(pool.clone()), pool, pgweb: pgweb::Pgweb::new(), api, signup_role, openapi, info, page, file, rate_limit_counters: middleware::RateLimitCounters::new(), log: log::Buffer::new(), read, users: access::Users::new(&access, &postgres_schema), write, cache: cache::Store::new(constant::CACHE_BYTES_MAX, constant::CACHE_ANSWER_BYTES_MAX), cors, started: std::time::Instant::now(), memory: monitor::MemoryHistory::default() });
     monitor::memory_sample_start(app.clone());

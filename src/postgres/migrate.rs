@@ -19,8 +19,8 @@ const FUNCTIONS: &str = "
 CREATE OR REPLACE FUNCTION electron_updated_at_set() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN NEW.updated_at = now(); RETURN NEW; END $$;
 CREATE OR REPLACE FUNCTION electron_refuse() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RAISE EXCEPTION '%: %', TG_TABLE_NAME, TG_ARGV[0]; END $$;
 ";
-// Electron writes this as the comment of every index and check it creates. Only what carries it
-// is ever removed: an index or check made by anything else is left alone, like every extra column
+// Electron writes this as the comment of every index, check and parent it creates. Only what
+// carries it is ever removed: one made by anything else is left alone, like every extra column
 // and table. A check's comment goes on with its SQL, the only way to see that the SQL changed.
 const MARK: &str = "electron";
 const CHECK_MARK: &str = "electron: ";
@@ -361,10 +361,11 @@ async fn plan(client: &Client, schema: &Schema, state: &State) -> Result<Plan, t
 }
 
 // Makes the database hold everything the schema lists, and returns what was changed.
-// - Added when missing: an extension, table, column, primary key, unique rule, index, check, guard.
+// - Added when missing: an extension, table, column, primary key, unique rule, index, check, parent,
+//   guard.
 // - Changed: a column renamed through `old_name`; a default set again; a check whose SQL changed.
-// - Removed: an index, unique rule or check Electron made that the schema no longer lists; a guard
-//   switched off. These hold no data. A table or column is never removed, and whatever Electron
+// - Removed: an index, unique rule, check or parent Electron made that the schema no longer lists; a
+//   guard switched off. These hold no data. A table or column is never removed, and whatever Electron
 //   did not make is left alone.
 // - Refused (startup stops): a column that exists with another datatype, null rule or identity.
 // Everything but the indexes is one transaction: all of it is applied, or none. Indexes are then

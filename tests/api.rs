@@ -2425,6 +2425,19 @@ fn a_project_adds_its_own_routes() {
     write("test_count.sql", "SELECT count(*) AS total FROM test WHERE nothing = :code");
     let message = deployment.stops(&postgres_url()).1;
     assert!(message.contains(r#"'sql/test_count.sql': column "nothing" does not exist"#), "got: {message}");
+    // who calls is known only with a token: a statement that uses :caller on a route without one,
+    // and a path one of Electron's routes answers, stop the start too
+    write("test_list.sql", "SELECT title FROM test WHERE code = :code AND created_by_id = :caller");
+    write("test_count.sql", "SELECT 1 AS total");
+    let message = deployment.stops(&postgres_url()).1;
+    assert!(message.contains("'GET /test/list': 'sql/test_list.sql' uses :caller or :role, which only a token gives: is_token must be true"), "got: {message}");
+    write("test_list.sql", "SELECT title -- the titles of a code\nFROM test WHERE code = :code ORDER BY id");
+    let mut taken = api.clone();
+    taken["GET /my/object-read/test"] = entry(1003, true, json!({"sql": "test_list", "input": {"code": "text"}, "is_one_row": false}));
+    deployment.api(&taken.to_string());
+    let message = deployment.stops(&postgres_url()).1;
+    assert!(message.contains("'GET /my/object-read/test': Electron's route 'GET /my/object-read/{table}' answers this path"), "got: {message}");
+    deployment.api(&api.to_string());
     write("test_count.sql", "SELECT count(*) AS total, :caller AS caller, :role AS role FROM test WHERE code = :code AND (:type IS NULL OR type = :type)");
 
     let _server = deployment.serve(PORT);
@@ -2458,7 +2471,7 @@ fn a_project_adds_its_own_routes() {
     sql(&format!("DELETE FROM test WHERE code = '{mark}'"));
 }
 
-// A project's own pages: the folder `page` beside its files. A page is a file, or a folder with
+// A project's own pages: the folder `static` beside its files. A page is a file, or a folder with
 // an index.html whose name is the page's; each opens at /page/<name>, is listed, and may be the
 // one `/` serves. Every file of the folder is sent at /static/<path>.
 #[test]

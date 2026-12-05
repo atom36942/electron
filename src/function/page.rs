@@ -12,9 +12,9 @@ use crate::constant::{STATIC_BYTES_MAX, STATIC_DEPTH_MAX, STATIC_FILE_BYTES_MAX,
 use crate::router::response::Kept;
 
 pub struct Pages {
-    // by name: Electron's own and the project's
+    // the pages by name: Electron's own and the project's
     pub page: HashMap<String, Kept>,
-    // by path inside the folder, with `/` between its parts
+    // every static file by its path inside the folder, with `/` between its parts; the pages are among them
     pub file: HashMap<String, Kept>,
     // every page's name: Electron's first, then the project's by name
     pub name: Vec<String>,
@@ -61,7 +61,7 @@ fn name_is_valid(name: &str) -> bool {
     !name.is_empty() && name.chars().all(|letter| letter.is_ascii_lowercase() || letter.is_ascii_digit() || letter == '-' || letter == '_')
 }
 
-// `electron`: the pages packed inside the program. No folder: the project has no page of its own.
+// `electron`: the pages packed inside the program. No folder: the project has no static file of its own.
 pub fn read(folder: &Path, electron: Vec<(&'static str, Kept)>) -> Result<Pages, Vec<String>> {
     let mut name: Vec<String> = electron.iter().map(|(name, _)| (*name).to_string()).collect();
     // Electron's own pages are static files like a project's: each is also sent at /static/<name>.html
@@ -91,6 +91,8 @@ pub fn read(folder: &Path, electron: Vec<(&'static str, Kept)>) -> Result<Pages,
             [inside, PAGE_INDEX] => Some(inside),
             _ => None,
         };
+        // made once (compressed once), and held by both lists where the file is a page
+        let kept = Kept::new(body, kind);
         if let Some(named) = named {
             if !name_is_valid(named) {
                 errors.push(format!("'{STATIC_FOLDER}/{path}': a page's name is lowercase letters, digits, - and _ (it is in its address)"));
@@ -100,10 +102,10 @@ pub fn read(folder: &Path, electron: Vec<(&'static str, Kept)>) -> Result<Pages,
                 errors.push(format!("'{STATIC_FOLDER}/{path}': page '{named}' is written twice, as a file and as a folder"));
             } else {
                 own.push(named.to_string());
-                page.insert(named.to_string(), Kept::new(body.clone(), kind));
+                page.insert(named.to_string(), kept.clone());
             }
         }
-        file.insert(path, Kept::new(body, kind));
+        file.insert(path, kept);
     }
     if !errors.is_empty() {
         return Err(errors);

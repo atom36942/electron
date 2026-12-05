@@ -1,5 +1,5 @@
 // PgWeb: a database tool beside Electron. Its page (`pgweb/pgweb.html`)
-// sends one `action` at a time to POST /pgweb (the route is in `router.rs`). It connects to any
+// sends one `action` at a time to POST /pgweb (the route is in `router/mod.rs`). It connects to any
 // Postgres URL typed in the page, so it answers only this machine, whatever the settings say; to
 // switch it off, set its route's `is_active` to false in `api.json`. This file holds the connection, the actions that list what the database holds, and
 // what the others share; the table grid is in `pgweb/grid.rs`, the SQL console in

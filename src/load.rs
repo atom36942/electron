@@ -4,7 +4,7 @@
 use std::collections::BTreeMap;
 
 use crate::config::Config;
-use crate::constant::{CACHE_TTL_SEC_MAX, API_FILE, API_METHOD, ENV_FILE, ENV_KEY_PREFIX, ROOT_USER_PASSWORD_LENGTH_MIN, ROOT_USER_ROLE, SCHEMA_FILE, SIGNUP_ROLE_NONE, TOKEN_SECRET_KEY_LENGTH_MIN};
+use crate::constant::{ACCESS_FILE, CACHE_TTL_SEC_MAX, API_FILE, API_METHOD, ENV_FILE, ENV_KEY_PREFIX, ROOT_USER_PASSWORD_LENGTH_MIN, ROOT_USER_ROLE, SCHEMA_FILE, SIGNUP_ROLE_NONE, TOKEN_SECRET_KEY_LENGTH_MIN};
 use crate::router::middleware::{Api, Entry, UserCheckMode};
 use crate::postgres::schema::{self, Schema};
 
@@ -50,7 +50,7 @@ pub fn read(route_keys: &[String]) -> Result<Loaded, Vec<String>> {
     let (config, signup_role) = check(pairs)?;
     let (postgres_schema, label) = schema_read(SCHEMA_FILE)?;
     let (api, route) = api_read(API_FILE, route_keys)?;
-    let access = access_read(crate::constant::ACCESS_FILE, &postgres_schema)?;
+    let access = access_read(ACCESS_FILE, &postgres_schema)?;
     Ok(Loaded { config, source, postgres_schema, label, api, access, route, signup_role })
 }
 
@@ -171,15 +171,20 @@ pub fn written<'de, D: serde::Deserializer<'de>, T: serde::Deserialize<'de>>(des
     <Option<T> as serde::Deserialize>::deserialize(deserializer)
 }
 
+// One of the project's three files, as text.
+fn file_text(path: &str) -> Result<String, Vec<String>> {
+    std::fs::read_to_string(path).map_err(|error| vec![format!("'{path}' cannot be read: {error}")])
+}
+
 fn schema_read(path: &str) -> Result<(Schema, serde_json::Value), Vec<String>> {
-    let text = std::fs::read_to_string(path).map_err(|error| vec![format!("'{path}' cannot be read: {error}")])?;
+    let text = file_text(path)?;
     let schema = crate::core::schema(&text).and_then(|whole| schema::read(&whole)).map_err(|errors| named(path, errors))?;
     let label = crate::core::label(&text, &schema).map_err(|errors| named(path, errors))?;
     Ok((schema, label))
 }
 
 fn access_read(path: &str, schema: &Schema) -> Result<crate::function::access::Access, Vec<String>> {
-    let text = std::fs::read_to_string(path).map_err(|error| vec![format!("'{path}' cannot be read: {error}")])?;
+    let text = file_text(path)?;
     crate::core::access(&text).and_then(|whole| crate::function::access::parse(&whole, schema)).map_err(|errors| named(path, errors))
 }
 
@@ -188,9 +193,16 @@ fn named(path: &str, errors: Vec<String>) -> Vec<String> {
     errors.into_iter().map(|error| format!("'{path}': {error}")).collect()
 }
 
+// Whether a route of Electron's with a part to fill in (`{table}`) answers the key's fixed path.
+fn answers(route: &str, key: &str) -> bool {
+    let (Some((method, pattern)), Some((key_method, path))) = (route.split_once(' '), key.split_once(' ')) else { return false };
+    let (pattern, path): (Vec<&str>, Vec<&str>) = (pattern.split('/').collect(), path.split('/').collect());
+    method == key_method && pattern.len() == path.len() && pattern.iter().zip(&path).all(|(part, given)| part.starts_with('{') || part == given)
+}
+
 // A key that is a route of Electron's is its entry; any other is a route of the project's own.
 fn api_read(path: &str, route_keys: &[String]) -> Result<(Api, Vec<crate::function::route::Written>), Vec<String>> {
-    let text = std::fs::read_to_string(path).map_err(|error| vec![format!("'{path}' cannot be read: {error}")])?;
+    let text = file_text(path)?;
     let whole = crate::core::api(&text).map_err(|errors| named(path, errors))?;
     let entries: BTreeMap<String, serde_json::Value> = serde_json::from_str(&whole).map_err(|error| vec![format!("'{path}' is not a valid api file: {error}")])?;
     let mut api = Api::new();
@@ -200,6 +212,12 @@ fn api_read(path: &str, route_keys: &[String]) -> Result<(Api, Vec<crate::functi
     // Each entry is read alone, so a wrong one is named by its route.
     for (key, value) in entries {
         if !route_keys.contains(&key) {
+            // a fixed path that one of Electron's routes already answers (`/my/object-read/task`
+            // is `/my/object-read/{table}`) would take that route's place for it, past `access.json`
+            if let Some(taken) = route_keys.iter().find(|route| answers(route, &key)) {
+                errors.push(format!("'{key}': Electron's route '{taken}' answers this path: a route of the project's own needs a path of its own"));
+                continue;
+            }
             match crate::function::route::written(&key, value) {
                 Ok(written) => {
                     keys.push(key.clone());
@@ -306,7 +324,7 @@ mod tests {
     }
 
     #[test]
-    fn seven_keys_are_read() {
+    fn every_key_is_read() {
         let config = keys(GOOD).expect("the settings are accepted");
         assert_eq!(config.config_postgres_url, "postgres://localhost/electron_agent?sslmode=disable");
         assert_eq!(config.config_token_secret_key, "0123456789abcdef0123456789abcdef");
@@ -315,6 +333,7 @@ mod tests {
         assert_eq!(config.config_signup_role, "2,3");
         assert!(!config.config_is_behind_proxy);
         assert_eq!(config.config_cors_origin, "none");
+        assert_eq!(config.config_root_page, "none");
     }
 
     #[test]

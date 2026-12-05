@@ -175,9 +175,9 @@ LIMIT 100
 ```
 
 - `sql`: the file's name without `.sql`. `input`: each value a caller may send and its datatype (`{}` for none). `is_one_row`: `true` answers the first row (404 when none), `false` the list.
-- In the statement `:name` is a value of `input` (null when not sent), `:caller` the caller's id, `:role` their role (both null without a token).
+- In the statement `:name` is a value of `input` (null when not sent), `:caller` the caller's id, `:role` their role. A route that uses either needs `is_token: true`, and `is_per_user: true` if it is cached; the start stops otherwise.
 - GET and DELETE read the values from the query string, POST and PUT from a JSON body. A key not in `input` is refused.
-- The path has no `{name}` part and is not under `/page/` or `/static/`.
+- The path has no `{name}` part, is not under `/page/` or `/static/`, and is not one a route of Electron's answers (`/my/object-read/task` is Electron's `/my/object-read/{table}`).
 - `access.json` does not apply to it: the statement itself decides what a caller may see (`WHERE created_by_id = :caller`) and bounds its rows (`LIMIT`).
 - It is prepared at the start, so a statement Postgres does not take stops the start. What Postgres refuses when it runs (a rule of a table, a `RAISE`) is answered 400 with its words.
 - Not there: a file upload, a path value, a job on a timer, a call to another service. Ask Electron.
@@ -187,6 +187,7 @@ LIMIT 100
 - Kinds served: `html`, `css`, `js`, `mjs`, `json`, `map`, `txt`, `csv`, `svg`, `png`, `jpg`, `jpeg`, `gif`, `webp`, `ico`, `woff2`, `woff`, `ttf`. Another kind stops the start.
 - A page is a static file with a short address: `/page/<name>` is `static/<name>.html`, or the `index.html` of a folder `static/<name>/` (the folder's name is the page's). Use the folder form when a page has its own scripts and styles.
 - A page links its own files by their `/static/` address, never by a relative link: `<script src="/static/task/app.js"></script>`.
+- A page loads code, styles, fonts and images only from the server itself (Electron sends every page a `content-security-policy`): put a library's file in `static/`, a link to a CDN is blocked by the browser. Its calls (`fetch`) may go to any address.
 - `config_root_page=<name>` shows it at `/`.
 - A page calls the routes on its own address. It keeps the access and refresh tokens, sends the access token as `Authorization: Bearer ...`, and on a 401 renews with `POST /token-refresh`.
 - A page reads the words for codes, the version, the signup roles and the permissions (`permission`: the id of every route that asks for one, with the route) from `GET /info`.
