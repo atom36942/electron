@@ -492,7 +492,7 @@ A project that is files only installs the program and copies its files:
 
 ```dockerfile
 FROM rust:1 AS build
-RUN cargo install --locked --git https://github.com/atom36942/electron --tag v3.0.0 --root /out
+RUN cargo install --locked --git https://github.com/atom36942/electron --tag v3.0.0 --root /out electron
 
 FROM debian:stable-slim
 COPY --from=build /out/bin/electron /usr/local/bin/electron
