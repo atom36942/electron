@@ -243,15 +243,7 @@ pub async fn check(State(app): State<App>, ConnectInfo(address): ConnectInfo<Soc
     let method = if request.method() == Method::HEAD { Method::GET } else { request.method().clone() };
     let Some(entry) = app.api.get(&format!("{method} {}", path.as_str())) else { return method_not_allowed().into_response() };
     let address = caller(app.config.config_is_behind_proxy, address.ip(), request.headers());
-    // the largest body the route takes: a file's for an import and for a project's route that
-    // takes one, the usual one for any other
-    let body_bytes_max = if path.as_str().contains("/object-import-") {
-        IMPORT_BODY_BYTES_MAX
-    } else if entry.takes_file() {
-        tuned().route_file_mb_max * MB_BYTES
-    } else {
-        REQUEST_BODY_BYTES_MAX
-    };
+    let is_import = path.as_str().contains("/object-import-");
 
     // 2 to 5. the checks, the cache and the route
     let mut user_id = None;
@@ -259,8 +251,21 @@ pub async fn check(State(app): State<App>, ConnectInfo(address): ConnectInfo<Soc
         Ok(response) => response,
         Err(_) => Failure::new(StatusCode::REQUEST_TIMEOUT, format!("the request took longer than {REQUEST_TIMEOUT_SEC} seconds")).into_response(),
     };
-    // a body over the limit is refused before the route reads it: answered in Electron's shape
-    let mut response = if response.status() == StatusCode::PAYLOAD_TOO_LARGE { Failure::new(StatusCode::PAYLOAD_TOO_LARGE, format!("the body is larger than {body_bytes_max} bytes")).into_response() } else { response };
+    // a body over the limit is refused before the route reads it: answered in Electron's shape,
+    // with the largest body the route takes (a file's for an import and for a project's route
+    // that takes one, the usual one for any other)
+    let mut response = if response.status() == StatusCode::PAYLOAD_TOO_LARGE {
+        let body_bytes_max = if is_import {
+            IMPORT_BODY_BYTES_MAX
+        } else if entry.takes_file() {
+            tuned().route_file_mb_max * MB_BYTES
+        } else {
+            REQUEST_BODY_BYTES_MAX
+        };
+        Failure::new(StatusCode::PAYLOAD_TOO_LARGE, format!("the body is larger than {body_bytes_max} bytes")).into_response()
+    } else {
+        response
+    };
     // a request refused before its route ran (a query string or a body that cannot be read) is answered in Electron's shape too
     if response.status().is_client_error() && response.extensions().get::<FailureMessage>().is_none() && response.headers().get(header::CONTENT_TYPE).is_some_and(|kind| kind.as_bytes().starts_with(b"text/plain")) {
         let status = response.status();
@@ -410,7 +415,9 @@ async fn user_check(app: &App, entry: &Entry, headers: &HeaderMap) -> Result<Use
             Failure::new(StatusCode::SERVICE_UNAVAILABLE, "postgres cannot be reached")
         };
         let client = app.shared.get(crate::postgres::Lane::Keyed).await.map_err(failed)?;
-        let found = crate::postgres::rows(&client, &format!("SELECT role, permissions, deactivated_at IS NOT NULL, {} FROM users WHERE id = $1", token::ENDED_SQL), &[(&user.id, tokio_postgres::types::Type::INT8)]).await.map_err(|error| failed(error.to_string()))?;
+        // (the statement is the same for every request: its text is made once)
+        static USER_SQL: std::sync::LazyLock<String> = std::sync::LazyLock::new(|| format!("SELECT role, permissions, deactivated_at IS NOT NULL, {} FROM users WHERE id = $1", token::ENDED_SQL));
+        let found = crate::postgres::rows(&client, &USER_SQL, &[(&user.id, tokio_postgres::types::Type::INT8)]).await.map_err(|error| failed(crate::postgres::described(&error)))?;
         let row = found.first().ok_or_else(|| Failure::new(StatusCode::UNAUTHORIZED, "token invalid"))?;
         if row.get::<_, bool>(2) {
             return Err(Failure::new(StatusCode::FORBIDDEN, "account deactivated"));

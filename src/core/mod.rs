@@ -319,7 +319,7 @@ mod tests {
         assert!(crate::postgres::schema::read(&schema(PLAIN).unwrap()).is_ok());
         // a table of its own is added; a column added to `users` comes after Electron's
         let task = r#"{"task": {"column": [{"name": "id", "datatype": "bigint", "is_not_null": true, "default": null, "identity": "always", "old_name": null}], "primary_key": ["id"], "unique": [], "index": [], "check": [], "parent": [], "is_update_disabled": false, "is_delete_disabled": false}}"#;
-        let city = r#"{"users": {"column": [{"name": "city", "datatype": "text", "is_not_null": false, "default": null, "identity": null, "old_name": null}], "unique": [], "index": [{"method": "btree", "on": "city"}], "check": []}}"#;
+        let city = r#"{"users": {"column": [{"name": "city", "datatype": "text", "is_not_null": false, "default": null, "identity": null, "old_name": null}], "unique": [], "index": [{"method": "btree", "on": "city", "where": null}], "check": []}}"#;
         let mut file: Value = serde_json::from_str(&with("table", task)).unwrap();
         file["extend"] = serde_json::from_str(city).unwrap();
         let read = crate::postgres::schema::read(&schema(&file.to_string()).unwrap()).unwrap();
@@ -408,10 +408,16 @@ mod tests {
     #[test]
     fn the_guide_examples_are_a_project_electron_takes() {
         let blocks: Vec<&str> = GUIDE.split("```json\n").skip(1).map(|block| block.split("```").next().unwrap()).collect();
-        let [tables, words, reach, changed, in_sql, in_code] = blocks[..] else { panic!("the guide has {} json examples, not 6", blocks.len()) };
+        let [tables, own_sql, words, reach, changed, in_sql, in_code] = blocks[..] else { panic!("the guide has {} json examples, not 7", blocks.len()) };
         let schema = crate::postgres::schema::read(&schema(tables).unwrap()).unwrap();
+        // a partial unique rule, and SQL of the project's own beside an extension it needs
+        assert_eq!(schema.table["task"].unique[0].only.as_deref(), Some("deactivated_at IS NULL"));
+        let with_sql = crate::postgres::schema::read(&self::schema(own_sql).unwrap()).unwrap();
+        assert!(with_sql.sql["booking_no_overlap"].contains("IF NOT EXISTS") && with_sql.control.extension == ["btree_gist"]);
         assert_eq!(meta(words, &schema).unwrap()["label"]["task"]["status"]["2"], "Done");
-        crate::function::access::parse(&access(reach).unwrap(), &schema).unwrap();
+        // `users` by the columns allowed, where it is shown to others and where it is changed
+        let reached = crate::function::access::parse(&access(reach).unwrap(), &schema).unwrap();
+        assert_eq!(crate::function::access::users_update_column(&reached, &schema, crate::function::access::MY_PROFILE_UPDATE).into_iter().map(|(name, _)| name).collect::<Vec<_>>(), ["name", "email", "mobile", "city"]);
         // each file of routes goes through the whole check of a project's api.json: Electron's
         // routes changed, a route in SQL with a value of its path, a route in code that is registered
         let keys = crate::router::keys();

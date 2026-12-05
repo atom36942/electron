@@ -146,6 +146,12 @@ impl IntoResponse for Failure {
 #[derive(Clone)]
 pub struct FailureMessage(pub String);
 
+// What a refusal of a write says on a server that only reads (`config_is_read_only`): one message,
+// whichever route was asked and whether Electron or Postgres refused it.
+pub fn read_only() -> Failure {
+    Failure::new(StatusCode::FORBIDDEN, "nothing is written here (config_is_read_only)")
+}
+
 // A statement Postgres itself stopped: it ran past its time, or waited too long for a lock
 // another change holds. Said plainly, so the caller knows to narrow the request or try again.
 pub fn stopped(error: &tokio_postgres::Error) -> Option<Failure> {
@@ -157,27 +163,71 @@ pub fn stopped(error: &tokio_postgres::Error) -> Option<Failure> {
     }
 }
 
-// What Postgres refused of a project's own work, its statement or a query of its code. A value
-// it cannot read as its datatype, a rule of a table and the statement's own refusal (RAISE) are
-// the caller's to correct: 400 with Postgres's words. Anything else is printed (`context`: whose
-// work it was) and answered without its words.
+// What Postgres refused, as every route answers it: Electron's own routes, a project's route in
+// SQL and a query of its code (`Failure::postgres`) alike. What the caller sent or a rule of the
+// schema refused is the caller's to correct: a rule that has a name is said by it, anything else
+// in Postgres's words.
+//   409  a unique rule (`already exists: <rule>`), an exclusion rule (`conflicts with another
+//        row: <rule>`), a row other rows still belong to, a change made at the same moment
+//   400  a check (`check failed: <rule>`), a null (`'<column>' cannot be null`), a parent that
+//        is not there (`no such parent row: <rule>`); and Postgres's own words for any other
+//        refusal of the classes REFUSED_CLASS: a value that is not its datatype, a rule of a
+//        table, a trigger's or a statement's own RAISE, a row too large for an index
+//   403  a write on a server that only reads
+//   504, 503  a statement stopped, rows locked, Postgres out of reach
+// Anything else is the server's or the schema's fault, not the caller's: printed whole
+// (`context`: whose work it was) and answered 500 without its words.
 pub fn refused(context: &str, error: &tokio_postgres::Error) -> Failure {
-    match error.as_db_error() {
-        Some(database) if ["22", "23", "P0"].iter().any(|class| database.code().code().starts_with(class)) => Failure::new(StatusCode::BAD_REQUEST, database.message().to_string()),
-        _ if error.is_closed() => Failure::new(StatusCode::SERVICE_UNAVAILABLE, "postgres cannot be reached"),
-        _ => stopped(error).unwrap_or_else(|| {
-            eprintln!("electron: {context}: {error}");
+    use tokio_postgres::error::SqlState;
+    let Some(database) = error.as_db_error() else {
+        eprintln!("electron: {context}: {error}");
+        return if error.is_closed() { Failure::new(StatusCode::SERVICE_UNAVAILABLE, "postgres cannot be reached") } else { Failure::new(StatusCode::INTERNAL_SERVER_ERROR, "something went wrong") };
+    };
+    let (code, rule) = (database.code(), database.constraint());
+    let named = |words: &str, unnamed: &str| format!("{words}: {}", rule.unwrap_or(unnamed));
+    if code == &SqlState::UNIQUE_VIOLATION {
+        Failure::new(StatusCode::CONFLICT, named("already exists", "a unique rule"))
+    } else if code == &SqlState::EXCLUSION_VIOLATION {
+        Failure::new(StatusCode::CONFLICT, named("conflicts with another row", "an exclusion rule"))
+    } else if code == &SqlState::FOREIGN_KEY_VIOLATION && database.message().starts_with(FOREIGN_KEY_CHILD) {
+        Failure::new(StatusCode::BAD_REQUEST, named("no such parent row", "a parent"))
+    } else if code == &SqlState::FOREIGN_KEY_VIOLATION {
+        Failure::new(StatusCode::CONFLICT, named("rows of another table still belong to it", "a foreign key"))
+    } else if code == &SqlState::CHECK_VIOLATION {
+        Failure::new(StatusCode::BAD_REQUEST, named("check failed", "unknown"))
+    } else if code == &SqlState::NOT_NULL_VIOLATION {
+        Failure::new(StatusCode::BAD_REQUEST, format!("'{}' cannot be null", database.column().unwrap_or("a column")))
+    } else if code == &SqlState::READ_ONLY_SQL_TRANSACTION {
+        read_only()
+    } else if code.code().starts_with(CHANGED_CLASS) {
+        Failure::new(StatusCode::CONFLICT, "another change was made at the same moment: try again")
+    } else if REFUSED_CLASS.iter().any(|class| code.code().starts_with(class)) {
+        Failure::new(StatusCode::BAD_REQUEST, database.message().to_string())
+    } else {
+        stopped(error).unwrap_or_else(|| {
+            eprintln!("electron: {context}: {}", crate::postgres::described(error));
             Failure::new(StatusCode::INTERNAL_SERVER_ERROR, "something went wrong")
-        }),
+        })
     }
 }
 
-// A path no route has, or a route that is switched off.
-// A route the server has, whose `api.json` entry has `is_active` false: said so, since "not found" sends whoever set it up looking for a wrong path.
+// The SQLSTATE classes whose refusal is the caller's or the schema's doing, answered 400 in
+// Postgres's words: 22 a value (not its datatype, out of range, too long), 23 a rule of a table,
+// P0 a RAISE of a trigger or of the statement itself, 44 a view's check, 54 a limit of Postgres a
+// value passed (a row too large for its index). And the class of two changes that met: 40.
+const REFUSED_CLASS: [&str; 5] = ["22", "23", "P0", "44", "54"];
+const CHANGED_CLASS: &str = "40";
+// how Postgres starts its words when a row names a parent that is not there (the other foreign
+// key refusal is a parent removed while rows still belong to it)
+const FOREIGN_KEY_CHILD: &str = "insert or update";
+
+// A route the server has, whose `api.json` entry has `is_active` false: said so, since "not
+// found" sends whoever set it up looking for a wrong path.
 pub fn route_off() -> Failure {
     Failure::new(StatusCode::NOT_FOUND, "route is switched off")
 }
 
+// A path no route has.
 pub fn route_not_found() -> Failure {
     Failure::new(StatusCode::NOT_FOUND, "route not found")
 }

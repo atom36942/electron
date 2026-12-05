@@ -87,8 +87,8 @@ At every start the database is made to match the file: what is missing is added,
         {"name": "title", "datatype": "text", "is_not_null": true, "default": null, "identity": null, "old_name": null}
       ],
       "primary_key": ["id"],
-      "unique": [],
-      "index": [{"method": "btree", "on": "created_by_id, id"}],
+      "unique": [{"column": ["created_by_id", "title"], "where": "deactivated_at IS NULL"}],
+      "index": [{"method": "btree", "on": "created_by_id, id", "where": null}],
       "check": [{"name": "task_status_known", "sql": "status in (1, 2)"}],
       "parent": [],
       "is_update_disabled": false,
@@ -103,7 +103,7 @@ At every start the database is made to match the file: what is missing is added,
       ],
       "primary_key": ["id"],
       "unique": [],
-      "index": [{"method": "btree", "on": "task_id, id"}],
+      "index": [{"method": "btree", "on": "task_id, id", "where": null}],
       "check": [],
       "parent": [{"column": "task_id", "table": "task"}],
       "is_update_disabled": false,
@@ -122,17 +122,41 @@ At every start the database is made to match the file: what is missing is added,
 
 - `table`: the project's own tables, each whole. A table of Electron's written here stops the start.
 - `extend`: what is added to a table of Electron's (`users`, `message`, `log_api`, `test`): columns, unique rules, indexes, checks, each a list of only what is added.
-- `parent`: the rows belong to a row of another table (a comment to its task): the column holds that row's key, a key no row has is refused (400 `no such parent row`), and the rows are removed with the row they belong to. Never write a trigger or a second call to delete children. The column needs a btree index that starts with it, and the other table a one-column primary key of the same datatype.
-- `deactivated_at` (`timestamptz`) and `deactivated_by_id` (`bigint`): a table whose rows are switched off and on has the first, and the second when who did it is kept. Only the deactivate and activate routes write them (see Who reaches what). There is no `deleted_at`: a delete removes the row.
-- `extension`: Postgres extensions the project's own indexes need (`pg_trgm` for a fast "contains" search). Electron needs none. On a hosted database an admin may have to allow one first.
-- `sql`: name → a statement run at every start, inside the same transaction, so it must be safe to run again. For what the keys above cannot say.
+- `extension`: Postgres extensions the project's own indexes and rules need (`pg_trgm` for a fast "contains" search, `btree_gist` for an exclusion rule). Electron needs none. On a hosted database an admin may have to allow one first.
 - Datatypes: `text`, `smallint`, `integer`, `bigint`, `numeric`, `double precision`, `boolean`, `date`, `timestamptz`, `jsonb`, `uuid`, `text[]`, `integer[]`, `bigint[]`.
-- Index `method`: `btree`, `gin`, `gist`, `hash`, `brin`; `on` is what SQL writes inside the brackets (`"created_at desc"`).
 - `default` is SQL text (`"now()"`, `"1"`) or `null`. `identity` is `"always"`, `"by_default"` or `null`. `old_name` renames a column: write the previous name once.
 - Columns no caller ever sends, filled by the database or Electron when the table has them: `id`, `created_at`, `created_by_id`, `updated_at`, `updated_by_id`. Give a table the ones it needs, written as in the example (`updated_at` and `updated_by_id` are a nullable `timestamptz` and `bigint`).
-- `deleted_at` and `deleted_by_id` are refused: a delete removes the row.
-- A table written through the update or delete routes needs a one-column primary key.
+- `deactivated_at` (`timestamptz`) and `deactivated_by_id` (`bigint`): a table whose rows are switched off and on has the first, and the second when who did it is kept. Only the deactivate and activate routes write them. `deleted_at` and `deleted_by_id` are refused: a delete removes the row.
+- A table written through the update, deactivate or delete routes needs a one-column primary key.
 - Refused at the start: a column that exists with another datatype or null rule, and a new `is_not_null` column without a default on a table that has rows.
+
+| Rule of a table | Written | What it does |
+|---|---|---|
+| `unique` | `{"column": ["code"], "where": null}` | No two rows hold the same values in the columns: 409 `already exists: <table>_<columns>_unique`. With `where` (a condition in SQL) it holds only among the rows that meet it: above, one title a user among their tasks that are on |
+| `index` | `{"method": "btree", "on": "created_at desc", "where": null}` | `method`: `btree`, `gin`, `gist`, `hash`, `brin`. `on` is what SQL writes inside the index's brackets (`"lower(email), role"`, `"title gin_trgm_ops"`) and nothing more. `where` is `null`, or the condition of the rows a partial index holds (`"status = 1"`) |
+| `check` | `{"name": "task_status_known", "sql": "status in (1, 2)"}` | A row that fails it is refused: 400 `check failed: <name>` |
+| `parent` | `{"column": "task_id", "table": "task"}` | The rows belong to a row of another table: a key no row has is refused (400 `no such parent row: <table>_<column>_parent`), and the rows are removed with the row they belong to. Never write a trigger or a second call to delete children. The column needs a btree index that starts with it (`where` null), and the other table a one-column primary key of the same datatype |
+
+### What the keys cannot say (`sql`)
+`sql` maps a name to SQL of the project's own, for what no key above expresses: an exclusion rule, a range, a generated column, a view. This one forbids two bookings of a room at the same time (the table `booking` is written under `table` as usual):
+
+```json
+{
+  "extension": ["btree_gist"],
+  "table": {},
+  "extend": {},
+  "sql": {
+    "booking_no_overlap": "DO $$ BEGIN IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conname = 'booking_no_overlap') THEN ALTER TABLE booking ADD CONSTRAINT booking_no_overlap EXCLUDE USING gist (room_id WITH =, tstzrange(start_at, end_at) WITH &&) WHERE (status = 1); END IF; END $$"
+  }
+}
+```
+
+- When it runs: at every start, last. First the tables, columns, checks and parents, then the unique rules and indexes, then every entry of `sql` in the order of their names, all in one transaction. So an entry may lean on any table, unique rule or index of the file (`ON CONFLICT (code) DO NOTHING` for rows a project starts with).
+- It runs again at every start, so it must be safe to run again: `CREATE OR REPLACE`, `IF NOT EXISTS`, `ON CONFLICT DO NOTHING`, or the `DO $$ ... IF NOT EXISTS ... $$` form above.
+- An entry Postgres refuses stops the start, named, with Postgres's words. No entry of `sql` is applied then; the tables and indexes of the file are. `schema-plan` lists the entries and does not try them.
+- What an entry made is not removed when the entry is: drop it in another entry.
+- Electron knows only what the keys say. A column of another datatype (a range, a generated column) is not a column of `schema.json`: the object routes neither read nor write it, so it is reached by a route of the project's own. A rule made here still guards every write: an exclusion rule answers 409 `conflicts with another row: <its name>`, a trigger's `RAISE` 400 with its words.
+- A trigger only guards. What happens when a row is written (a second row, a sum kept up to date) is a route of the project's own, in one statement.
 
 ## Everything else (`meta.json`)
 What is not a table (`schema.json`), a route (`api.json`) or who reaches what (`access.json`) is a key of this file, so a project never needs one more file. `GET /info` sends the whole file as `meta`, so a page reads anything written here with no route of the project's own.
@@ -158,26 +182,61 @@ A table is reached only by the routes it is written under. A route written here 
 
 ```json
 {
-  "GET /private/object-read/{table}": {"task": {"blocked_column": []}},
+  "GET /private/object-read/{table}": {"task": {"blocked_column": []}, "task_comment": {"blocked_column": []}, "users": {"allowed_column": ["id", "name"]}},
   "GET /my/object-read/{table}":      {"task": {"blocked_column": [], "owner_column": ["created_by_id"]}},
   "POST /my/object-create/{table}":   {"task": {"blocked_column": ["status"]}},
   "PUT /my/object-update/{table}":    {"task": {"blocked_column": [], "owner_column": ["created_by_id"]}},
   "PUT /my/object-deactivate/{table}": {"task": {"blocked_column": [], "owner_column": ["created_by_id"]}},
   "PUT /admin/object-activate/{table}": {"task": {"blocked_column": []}},
   "DELETE /my/object-delete/{table}": {"task": {"blocked_column": [], "owner_column": ["created_by_id"]}},
-  "GET /private/user-read":           {"users": {"allowed_column": ["id", "username", "name", "city"]}}
+  "GET /private/user-read":           {"users": {"allowed_column": ["id", "username", "name", "city"]}},
+  "PUT /my/profile-update":           {"users": {"allowed_column": ["name", "email", "mobile", "city"]}}
 }
 ```
 
-- `blocked_column`: never answered on a read, refused when sent on a write. Always written, `[]` for none (a delete, a deactivate and an activate take no column, so theirs is always `[]`).
-- `owner_column`: on a `/my` read, group, export, update, deactivate or delete, the bigint columns that hold whose row it is. Mandatory there, refused elsewhere.
-- Switching rows off and on: `PUT /my/object-deactivate/{table}` (the caller's own rows), `PUT /admin/object-deactivate/{table}` and `PUT /admin/object-activate/{table}`. A table is written under one only when it has `deactivated_at` (`timestamptz`) and a one-column primary key; the start stops otherwise. There is no `/my/object-activate`: only an admin switches a row on again, as for a user.
-- No create, update or import takes `deactivated_at` or `deactivated_by_id`, on any table (400 `'deactivated_at' is not accepted`): the deactivate and activate routes are the one way to write them.
-- A read is not changed by it: a row that is switched off is still answered, with its `deactivated_at`. A page that wants only the rows that are on sends the filter `["deactivated_at", "is null"]`.
-- `users` under a `/public` or `/private` read names `allowed_column` instead: only those are answered, so a column added to `users` is shown to nobody until it is written there. `password` is never readable.
-- Deactivated users are not answered there, unless `deactivated_at` is among the `allowed_column`: then every user is answered, and the page leaves the deactivated out with `["deactivated_at", "is null"]` where it wants only the active (a list to pick an assignee from) and keeps them where it shows a name on old work.
+Under a route, each table has these keys:
+
+| Key | Where | Meaning |
+|---|---|---|
+| `blocked_column` | Every table (but `users` where the next key applies). Always written, `[]` for none | A block list: these columns are never answered on a read and refused when sent on a write (400 `'<column>' is not accepted`). Every other column is open, one added later too. A delete, a deactivate and an activate take no column: `[]` |
+| `allowed_column` | Only `users`, under the routes of the next table | An allow list: the only columns answered or taken. A column added to `users` is closed there until it is written |
+| `owner_column` | Every table under a `/my` read, group, export, update, deactivate or delete. Mandatory there, refused elsewhere | The `bigint` columns that hold whose row it is (`["created_by_id", "assigned_to_id"]`). A row is the caller's when the column used holds their id: the first, or the one the caller names with `owner=` |
+| `buffer_rows` | Optional, a table under a create route | The table may be created with `mode=buffer`, and this many rows waiting are written at once (1 to 10000). See Buffered create |
+
+`users` is the one table written both ways:
+
+| `users` written under | It names | What that means |
+|---|---|---|
+| `GET /public/user-read`, `GET /private/user-read` | `allowed_column` | What others see of a user. As shipped: nothing without a token (the route is off), and `id`, `username`, `name` to a logged-in user |
+| `GET /public/object-read/{table}`, `GET /private/object-read/{table}`, `GET /my/object-read/{table}` | `allowed_column` | What a `relation` shows of another user (a task's maker). Not written: no relation reaches `users` there |
+| `PUT /my/profile-update`, `PUT /admin/user-update` | `allowed_column` | The columns the route takes. As shipped `name`, `email`, `mobile`, and for an admin also `parent_id`. Never `username`, `password`, `role`, `permissions`, `deactivated_at`, `deactivated_by_id`, `deactivated_reason`: each has its own route |
+| `GET /my/profile`, `GET /admin/user-read`, `GET /admin/object-read/{table}` | `blocked_column` | The caller's own row, and an admin's reads: every column but the blocked. `password` is always blocked |
+
+- A column added to `users` under `extend` is therefore shown to no other user and changed by nobody, the user themselves included, until the project writes it in a list. Before writing it under `PUT /my/profile-update`, ask whether a user may set it for themselves (a company, a plan, a level: no).
+- Deactivated users are not answered to others, unless `deactivated_at` is among the `allowed_column` of a user read: then every user is answered, and the page leaves the deactivated out with `["deactivated_at", "is null"]` where it wants only the active (a list to pick an assignee from) and keeps them where it shows a name on old work.
+- `users` is never written under an object write, group or export route (it has its own routes), and `log_api` never under an object write.
 - The `/public/object-...` routes are switched off as Electron ships them. Switch one on in `api.json` (`{"is_active": true}`) only when anyone without a login must reach a table, and write that table under it here.
-- The four tiers: `/public` (no token), `/private` (any logged-in user), `/my` (the caller's own rows), `/admin` (a user whose `permissions` hold the route's id; `admin` holds them all).
+- Switching rows off and on needs the table to have `deactivated_at` (`timestamptz`) and a one-column primary key. There is no `/my/object-activate`: only an admin switches a row on again, as for a user.
+
+### Who may call, and who may see a row
+| Tier | Who may call (`api.json`) | Which rows |
+|---|---|---|
+| `/public` | Anyone, no token | Every row of the table |
+| `/private` | Any logged-in user | Every row of the table |
+| `/my` | Any logged-in user | The caller's own: the rows whose owner column holds their id |
+| `/admin` | A user whose `permissions` hold the route's id (`admin` holds them all) | Every row of the table |
+
+- A role (`"role": [3]`) and a permission (`is_permission`) are set on a route, so they hold for every table written under it: whoever may call `PUT /admin/object-update/{table}` may change each of them. Who may call is never per table.
+- The generic routes know only these three answers to "which rows": everyone's, my own, all. A rule that depends on another table (a member of the project, a user of the same company, a manager of the row's maker) is not one of them. Write it as a route of the project's own, in its SQL:
+
+```sql
+-- sql/project_task.sql: the tasks of a project, for its members alone
+SELECT t.id, t.title, t.status FROM task t
+WHERE t.project_id = :project_id AND EXISTS (SELECT 1 FROM project_member m WHERE m.project_id = t.project_id AND m.user_id = :caller)
+ORDER BY t.id DESC LIMIT 100
+```
+
+- And then do not also write that table under a generic route that answers more (`GET /private/object-read/{table}` would answer every project's tasks to every user): leave it out of `access.json` there, or keep only the `/my` and `/admin` entries.
 
 ## Routes (`api.json`)
 The rule for every route, Electron's own, a route in SQL and a route in code: it has exactly one entry in `api.json`, with every key written, and Electron checks each request against that entry before the route's work runs: is it active, the token, the role, the permission, the rate limit, the cache, the log. No route is served without an entry, and no entry is without a route: the start stops otherwise. What a caller may see or change inside the route (which rows) is the route's own work, written in its SQL or its code.
@@ -262,7 +321,7 @@ RETURNING id, status, title
 
 - In the statement `:name` is a value of `input` (null when not sent), `:caller` the caller's id, `:role` their role. A route that uses either needs `is_token: true`, and `is_per_user: true` if it is cached; the start stops otherwise.
 - `access.json` does not apply to it: the statement itself decides what a caller may see (`WHERE created_by_id = :caller`) and bounds its rows (`LIMIT`).
-- It is prepared at the start, so a statement Postgres does not take stops the start. What Postgres refuses when it runs (a value that is not its datatype, a rule of a table, a `RAISE`) is answered 400 with its words.
+- It is prepared at the start, so a statement Postgres does not take stops the start. What Postgres refuses when it runs is answered as Electron's own routes answer it (see What is refused): a rule of a table by its name, a value that is not its datatype and a `RAISE` in Postgres's words.
 - A `.sql` file no route names stops the start.
 - It answers JSON: its rows. An answer that is a file is a route in code.
 
@@ -423,7 +482,7 @@ Everything is at the root of the crate `electron`. Nothing else of Electron is p
 | `Answer::json(message)` | `{"status": 1, "message": message}` from anything `serde` writes as JSON |
 | `Answer::file(bytes, content_type, name)` | The bytes as they are. With `Some(name)` it is a download, never kept by the cache |
 | `Failure::new(code, message)` | `{"status": 0, "message": message}` with the HTTP code |
-| `Failure::postgres(error)` | What Postgres refused, as a route in SQL answers it: 400 with its words for a wrong value, a rule of a table or a `RAISE`; else 500, printed |
+| `Failure::postgres(error)` | What Postgres refused, as every route answers it (see What is refused): a rule of a table by its name, a wrong value or a `RAISE` in its words; anything else 500, printed whole |
 | `StatusCode` | The HTTP codes (`StatusCode::BAD_REQUEST`) |
 | `Job::setting(name)`, `Job::postgres()` | The same two for a job; `postgres()` fails with a `String` |
 | `serde_json`, `tokio_postgres` | The two crates, as Electron is built with them |
@@ -479,23 +538,165 @@ CMD ["myproject"]
 - Files are read once at the start and kept in memory: at most 5 MB a file, 64 MB and 2000 files together, folders 8 deep. A name Electron has (`api`, `pgweb`, `monitor`) stops the start.
 
 ## Calling the routes
-- Every answer is `{"status": 1, "message": ...}` when it worked and `{"status": 0, "message": "<why>"}` when not, with the HTTP code (400 a bad request, 401 no valid token, 403 not allowed, 404 not found, 409 already exists, 429 too many calls).
+`/page/api` lists every route, the project's too, with what each takes and a runner to try it. Read it before writing a call.
+
+- Every answer is `{"status": 1, "message": ...}` when it worked and `{"status": 0, "message": "<why>"}` when not, with the HTTP code.
 - `POST /signup` and `POST /login` take `username`, `password`, `role` and answer an access token (1 hour) and a refresh token (30 days).
 - `POST /my/logout` ends the caller's sessions and answers `"logged out"`: every refresh token made before it is refused at `/token-refresh` (401 `logged out: log in again`), as after a password change (401 `password changed: log in again`). An access token made before it is refused at once on a route with `user_check_mode` `postgres`, and lives until it ends (1 hour at most) on a route with `token`. A token made up to 5 seconds before the logout still passes (the server's clock and the database's differ). `PUT /admin/user-logout` (`{"id": 7}`) does the same to another user.
-- A read of a table takes `column`, `filter`, `order`, `limit`, `after` in its query string, and answers `{"rows": [...], "after": "..."}`; send `after` back for the next page. `relation` brings rows or counts of another table into each row.
+
+### What is refused
+The same from every route: Electron's own, a route in SQL, and a route in code through `Failure::postgres`.
+
+| Code | Message | When |
+|---|---|---|
+| 400 | `'<name>' is required`, `'<name>' is not accepted`, `'<name>' must be a whole number` | What was sent is not what the route takes; every problem is named |
+| 400 | `check failed: <check>` | A `check` of the table |
+| 400 | `'<column>' cannot be null` | An `is_not_null` column left empty |
+| 400 | `no such parent row: <table>_<column>_parent` | A `parent` column names a row that is not there |
+| 400 | Postgres's own words | A value that is not its column's datatype; a trigger's or a statement's `RAISE` |
+| 401 | `token missing`, `token invalid`, `token expired` | Renew with `POST /token-refresh`, or log in |
+| 403 | `role not allowed`, `permission missing`, `account deactivated`, `nothing is written here (config_is_read_only)` | |
+| 404 | `row not found`, `route is switched off`, `route not found` | A row of another user answers like a row that is not there |
+| 409 | `already exists: <unique rule>`, `username already exists` | A `unique` rule |
+| 409 | `conflicts with another row: <rule>` | An exclusion rule made in `sql` |
+| 413, 429 | | A body too large; too many calls (`Retry-After` says when) |
+| 503, 504 | | Postgres out of reach or the rows locked; a statement stopped after 30 seconds |
+| 500 | `something went wrong` | A fault of the server or the schema. The server's output has Postgres's code, words, detail and rule |
+
+### Reading rows
+`GET /<tier>/object-read/<table>`, and the user reads (`/private/user-read`, `/admin/user-read`), take the same keys in the query string and answer `{"rows": [...], "after": "..." or null}`.
 
 ```
-GET /my/object-read/task?column=id,title,status&filter=[["status","in",[1,2]],["title","ilike","%pay%"]]&order=id desc&limit=50
+GET /my/object-read/task?column=id,title,status&filter=[["status","in",[1,2]],["title","ilike","%pay%"]]&order=status,id desc&limit=50
 ```
 
-- A create or update body is one row (`{"title": "Pay"}`; an update also names `id`) or up to 100 (`{"obj_list": [{...}, {...}]}`), all or none.
-- Rows are switched off and on by their own routes, 1 to 100 ids a call, each once, all or none: `PUT /my/object-deactivate/task` with `{"id": [5, 6, 7]}` answers `{"deactivated": 3}`, and `PUT /admin/object-activate/task` answers `{"activated": 3}`. When one row is not there, is not the caller's on `/my`, or is already in that state, nothing is changed (404 `1 of 3 rows not found or already deactivated: nothing is changed`). It writes `deactivated_at`, and `deactivated_by_id` where the table has it; activating clears both.
-- `GET /<tier>/object-group/<table>?group=status` counts the rows by a column's values (a dashboard, a filter's choices); `group` takes up to 3 columns. A list column is counted by the values its lists hold: `group=tags` answers every tag in use with how many times.
+| Key | Value | Not sent |
+|---|---|---|
+| `column` | Names, comma separated | Every column the route may read |
+| `filter` | A JSON list of conditions; every one must hold | Every row |
+| `order` | `column` or `column desc`, comma separated; not a list or JSON column | The table's key, descending (the newest first) |
+| `limit` | 1 to 1000 | 100 |
+| `after` | The `after` of the answer before, as it came | The first page |
+| `relation` | A JSON list of relations (see below), 5 at most | None |
+| `owner` | Only on `/my`: one of the table's `owner_column` | The first of them |
+
+- Pages: send `after` back for the next page; it is `null` on the last. There is no page number and no total: page 500 costs what page 1 does. An order should start with an indexed column.
+- A condition is `["column", "operator", value]`, the value as JSON. A group is `{"or": [conditions]}` or `{"and": [conditions]}` and may hold groups: `[["status","=",1],{"or":[["title","ilike","%pay%"],["tags","contains",["urgent"]]]}]`. At most 20 conditions, and 1000 values in one list.
+
+| Operator | Value | Columns |
+|---|---|---|
+| `=`, `!=`, `>`, `>=`, `<`, `<=` | One value: `["status", "=", 1]`, `["created_at", ">=", "2026-01-01"]` | Any but a list or JSON column |
+| `in`, `not in` | A list: `["id", "in", [1, 2, 3]]` | The same |
+| `between` | A list of two, both included: `["created_at", "between", ["2026-01-01", "2026-02-01"]]` | The same |
+| `like`, `ilike` | A pattern with `%`: `["title", "ilike", "%pay%"]` (`ilike` ignores case) | `text` |
+| `is null`, `is not null` | None: `["deactivated_at", "is null"]` | Any |
+| `contains` | A list, all of whose values the column holds: `["tags", "contains", ["a", "b"]]`; for `jsonb`, a JSON value: `["metadata", "contains", {"plan": "pro"}]` | A list column, `jsonb` |
+| `overlap` | A list, one of whose values the column holds: `["tags", "overlap", ["a", "b"]]` | A list column |
+
+- A column the route may not read cannot be answered, filtered on or ordered by (400 `column 'email' cannot be read`). A row that is switched off is answered like any other: send `["deactivated_at", "is null"]` for the rows that are on.
 - A board with one column a status is one read a status, all sent together (`filter=[["status","=",1]]`, each with its own `after`).
-- `/page/api` lists every route, the project's too, with what each takes and a runner to try it. Read it before writing a call.
+
+### Relation
+`relation` brings into each row something of another table, in the same call: a task's maker, its last comments, how many it has.
+
+```
+GET /private/object-read/task?relation=[{"table":"users","from":"created_by_id","to":"id","take":"row","column":"id,name"},{"table":"task_comment","from":"id","to":"task_id","take":"rows","limit":3},{"table":"task_comment","from":"id","to":"task_id","take":"count"}]
+```
+
+answers rows like `{"id": 5, "title": "Pay", "users": {"id": 7, "name": "Asha"}, "task_comment": [{...}, {...}], "task_comment_count": 12}`.
+
+A relation is `{"table", "from", "to", "take"}`: the other table, the column of this table, the column of the other table it is matched with (the same datatype), and what is taken.
+
+| `take` | Also takes | Key added to the row | Its value |
+|---|---|---|---|
+| `row` | `column` (names, comma separated) | `<table>` | The one row found, or `null` |
+| `rows` | `column`; `limit` (10, at most 100) | `<table>` | A list, the newest first |
+| `count` | | `<table>_count` | How many |
+| `sum`, `avg`, `min`, `max` | `of`, the column (a number for `sum` and `avg`) | `<table>_sum`, ... | That value |
+
+- The other table must be written under the same route in `access.json`, and only the columns it may read there are reached. Not written: 400 `relation: table 'x' cannot be read`.
+- Under `/my` a relation brings only the caller's own rows of the other table (by that table's first `owner_column`). So a relation there cannot show the comments other users wrote on the caller's task: that is a route of the project's own, or the `/private` read.
+- `users` under an object read is only what a relation may bring: the columns allowed there, and never a deactivated user except for an admin.
+- Index the `to` column (`"on": "task_id, id"`): it is looked up once for each row.
+
+### Group
+`GET /<tier>/object-group/<table>?group=status` counts the rows by the values of columns: a dashboard's numbers, the choices of a filter.
+
+```
+GET /my/object-group/task?group=status,type&sum=amount&filter=[["deactivated_at","is null"]]
+```
+
+answers `{"rows": [{"status": 1, "type": 2, "count": 4, "amount_sum": 90}], "is_more": false}`, the largest group first.
+
+| Key | Value |
+|---|---|
+| `group` | Required: one to three columns. A list column is counted by the values its lists hold (`group=tags`: every tag in use, with how many times); not a JSON column |
+| `sum`, `avg`, `min`, `max` | Each one column; it adds `<column>_sum`, ... to every row. `sum` and `avg` of a number column |
+| `filter` | As for a read |
+| `limit` | How many groups: 100, at most 1000. `is_more` says some were left out |
+| `owner` | On `/my`, as for a read |
+
+- Groups have no pages: there is no `after`. Narrow them with `filter`.
+- It reads every matching row and is stopped after 5 seconds (504). On a large table give the route a `cache` in `api.json`.
+- A table is grouped where it is written under the group route in `access.json`, which is its own entry.
+
+### Writing rows
+| Action | Route | Sent | Answer |
+|---|---|---|---|
+| Create | `POST /my/object-create/<table>` (also `/public`, `/admin`) | One row: `{"title": "Pay"}` | The row |
+| Update | `PUT /my/object-update/<table>` (also `/admin`) | The key and what changes: `{"id": 5, "title": "Paid"}` | The row as it is now |
+| Deactivate | `PUT /my/object-deactivate/<table>` (also `/admin`) | `{"id": [5, 6, 7]}` | `{"deactivated": 3}` |
+| Activate | `PUT /admin/object-activate/<table>` | `{"id": [5, 6, 7]}` | `{"activated": 3}` |
+| Delete | `DELETE /my/object-delete/<table>?id=5,6,7` (also `/admin`) | Nothing: the ids are in the query string | `{"deleted": 3}` |
+| Import | `POST /admin/object-import-create/<table>`, `PUT /admin/object-import-update/<table>`, `POST /admin/object-import-delete/<table>` | A CSV file as the body (`Content-Type: text/csv`), its first line the columns | `{"created": 900}` |
+| Export | `GET /<tier>/object-export/<table>` | A read's `column`, `filter`, `order`, `limit` | A CSV file, every row found |
+
+- A body takes the table's columns but the ones Electron fills (`id`, `created_at`, `created_by_id`, `updated_at`, `updated_by_id`), the two that switch a row off, and the route's `blocked_column`. A column not sent takes its default on a create and is unchanged on an update; `null` writes null. A text is never empty or only spaces.
+- Several rows in one call: `{"obj_list": [{...}, {...}]}` on a create or an update, 1 to 100 rows, every row naming the same columns. All or none; the answer is the list of rows, and a refusal names its row (`obj_list row 2: ...`).
+- What a create or an update answers is the row as that tier reads the table: without the `blocked_column` of the tier's `object-read` entry. Where the tier does not read the table (it is not written under that read route), only its key: `{"id": 5}`.
+- `created_by_id` is the caller on `/my` and `/admin` and empty on `/public`; `updated_by_id` is whoever changed the row.
+- On `/my` an update, a deactivate and a delete reach only the caller's own rows (`owner=` picks the column, as for a read). Another user's row answers 404 `row not found`, like a row that is not there.
+- Ids: 1 to 100 a call, each once. All or none: when one row is not there, is not the caller's, or (for a deactivate or an activate) is already in that state, nothing is changed (404 `1 of 3 rows not found: nothing is deleted`, `1 of 3 rows not found or already deactivated: nothing is changed`).
+- A deactivate writes `deactivated_at`, and `deactivated_by_id` where the table has it; an activate clears both. No create, update or import takes either column.
+- An import is all or none, at most 100,000 rows and 50 MB. Create: every line is a new row. Update: each line names its row by the key and changes the file's other columns. Delete: the file holds the key alone. A line Postgres cannot read is named (400 `line 3: ...`).
+
+### Buffered create
+For rows that come in great number and are each worth little (events, readings): `POST /<tier>/object-create/<table>?mode=buffer` answers `"buffered"` at once, and the rows are written together a little later.
+
+- Only where the table's entry under that create route has `buffer_rows` (`{"event": {"blocked_column": [], "buffer_rows": 500}}`); anywhere else 400. One row or `obj_list`, as for any create.
+- Written when `buffer_rows` of the table wait, and every 5 seconds whatever their number (`constant_object_buffer_flush_sec`). `created_at` is when a row is written.
+- The answer holds no row and no id.
+- Refused as it arrives, like any create: a column the route does not take, a value of the wrong kind, and an `is_not_null` column without a default left out or `null` (400 `'title' cannot be null`).
+- Refused only when it is written: a `check`, a `unique` rule, a `parent` that is not there, a value Postgres cannot read as its datatype. That row alone is dropped, and said in the server's output (`electron: buffer: a row of 'event' cannot be written and is left out: ...`), never to its caller. Do not buffer rows whose refusal the caller must hear of.
+- At most 100,000 rows wait; past that (the database is out of reach) a create answers 503. A server asked to stop writes what waits first; one that is killed loses at most the last 5 seconds.
+
+## Security checklist for a project
+What the generic routes do not decide for a project. Go through it before the first user logs in.
+
+| Check | Why |
+|---|---|
+| A table under `POST /my/object-create/{table}` may get a row from every logged-in user | The route knows no "who may add": list there only a table any user may add to (their own task, their own comment). A shared table (a catalog, a setting, a project) is created by an admin (`/admin/object-create`) or by a route of the project's own |
+| A foreign column a user sends (`project_id`, `property_id`, `assigned_to_id`) is not checked | `parent` only says the row is there, not that it is the caller's. Block the column on the create and the update (`blocked_column`) and set it in a route of the project's own that checks, or accept that any user may attach a row to any parent |
+| An owner changes every column of their row that is not blocked | Block what the owner must not move on `PUT /my/object-update/{table}`: a status someone else sets, a price, the other owner columns |
+| `GET /private/object-read/{table}` answers every row to every logged-in user of every role | For rows only some may see (a tenant, a team), use `/my` or a route of the project's own (see Who may call, and who may see a row), and do not list the table there |
+| `GET /private/user-read` shows every active user, `POST /my/message-send` reaches any user by id | Where users must not see or reach each other (customers of a shop, tenants), switch them off in `api.json` (`{"is_active": false}`), with the other `/my/message-...` routes |
+| A column added to `users` is in no `allowed_column` until written | Write it under `PUT /my/profile-update` only when a user may set it for themselves; never a company, a plan or anything that decides what they reach |
+| `config_signup_role` lists the roles anyone may give themselves | Only the role of an ordinary user. A staff role is given by an admin (`/admin/user-create`, `/admin/user-role-update`) |
+| A role or a permission taken away, and a deactivation, reach a `token` route when the access token ends (1 hour) | Give a route `"user_check_mode": "postgres"` where it must hold at once (it costs one read a call), or shorten `constant_access_token_expire_sec` |
+| A route of the project's own decides its rows itself | Every statement that reads or changes a user's data has `:caller` in its `WHERE`, and a `LIMIT` |
+| `/public` routes, `static/` and `meta.json` are open to anyone | Give each `/public` route a `rate_limit`; nothing private in a static file or in `meta.json` |
 
 ## Upgrading
 - Files only: install the newer version of `electron` and start again.
 - With code: change the `tag` of `electron` in `Cargo.toml`, run `cargo update -p electron`, and build. A new minor or patch version compiles as it is; a major one may change what the program uses, and says so.
 - In both, the project's files change only when a major version says so. Run `schema-plan` first, then read the guide again: it is the new version's.
-- From 2.x to 3.0.0: every route of the project's own in `api.json` gets the key `code` (`null`), and each value of its `input` is written `{"datatype": "...", "is_required": false}` in place of the datatype alone. A list sent in a query string is a JSON list (`tags=["a","b"]`).
+
+From 2.x to 3.0.0:
+
+| File | Change |
+|---|---|
+| `api.json` | Every route of the project's own gets the key `code` (`null`), and each value of its `input` is written `{"datatype": "...", "is_required": false}` in place of the datatype alone |
+| `schema.json` | Every index gets the key `where` (`null`): `{"method": "btree", "on": "status, id", "where": null}`. A unique rule is an object: `["code", "type"]` becomes `{"column": ["code", "type"], "where": null}`. The start stops and names each table still written the old way |
+| `schema.json` | `sql` now runs after the unique rules and indexes, in a transaction of its own |
+| `access.json` | `users` names `allowed_column` under `PUT /my/profile-update`, `PUT /admin/user-update` and `GET /my/object-read/{table}`, where it named `blocked_column`. A project that did not write these entries changes nothing, and a column it added to `users` is no longer taken by the two updates until it is written there |
+| Calls | A list sent in a query string is a JSON list (`tags=["a","b"]`). A route in SQL answers a rule of a table as Electron's routes do (`already exists: <rule>`, 409), not in Postgres's words. A delete past 100 ids says `'id' holds 1 to 100 values` |

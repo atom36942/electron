@@ -29,12 +29,12 @@
         {"name": "parent_id", "datatype": "bigint", "is_not_null": false, "default": null, "identity": null, "old_name": null}
       ],
       "primary_key": ["id"],
-      "unique": [["username", "role"]],
+      "unique": [{"column": ["username", "role"], "where": null}],
       "index": [
-        {"method": "btree", "on": "created_at"},
-        {"method": "btree", "on": "email"},
-        {"method": "btree", "on": "mobile"},
-        {"method": "btree", "on": "parent_id"}
+        {"method": "btree", "on": "created_at", "where": null},
+        {"method": "btree", "on": "email", "where": null},
+        {"method": "btree", "on": "mobile", "where": null},
+        {"method": "btree", "on": "parent_id", "where": null}
       ],
       "check": [
         {"name": "users_username_length", "sql": "length(username) between 3 and 100"},
@@ -66,8 +66,8 @@
       "primary_key": ["id"],
       "unique": [],
       "index": [
-        {"method": "btree", "on": "created_at"},
-        {"method": "btree", "on": "created_by_id, created_at"}
+        {"method": "btree", "on": "created_at", "where": null},
+        {"method": "btree", "on": "created_by_id, created_at", "where": null}
       ],
       "check": [
         {"name": "log_api_method_code", "sql": "method between 1 and 5"}
@@ -92,8 +92,8 @@
       "primary_key": ["id"],
       "unique": [],
       "index": [
-        {"method": "btree", "on": "created_by_id, received_by_id, id"},
-        {"method": "btree", "on": "received_by_id, created_by_id, id"}
+        {"method": "btree", "on": "created_by_id, received_by_id, id", "where": null},
+        {"method": "btree", "on": "received_by_id, created_by_id, id", "where": null}
       ],
       "check": [
         {"name": "message_description_length", "sql": "length(description) <= 5000"}
@@ -126,18 +126,18 @@
         {"name": "metadata", "datatype": "jsonb", "is_not_null": false, "default": null, "identity": null, "old_name": null}
       ],
       "primary_key": ["id"],
-      "unique": [["code", "type"], ["code", "slug"]],
+      "unique": [{"column": ["code", "type"], "where": null}, {"column": ["code", "slug"], "where": null}],
       "index": [
-        {"method": "btree", "on": "created_at"},
-        {"method": "btree", "on": "created_by_id, id"},
-        {"method": "btree", "on": "type"},
-        {"method": "btree", "on": "status, type"},
-        {"method": "btree", "on": "slug"},
-        {"method": "btree", "on": "email"},
-        {"method": "gin", "on": "tags"},
-        {"method": "gin", "on": "tags_int"},
-        {"method": "gin", "on": "tags_bigint"},
-        {"method": "gin", "on": "metadata"}
+        {"method": "btree", "on": "created_at", "where": null},
+        {"method": "btree", "on": "created_by_id, id", "where": null},
+        {"method": "btree", "on": "type", "where": null},
+        {"method": "btree", "on": "status, type", "where": null},
+        {"method": "btree", "on": "slug", "where": null},
+        {"method": "btree", "on": "email", "where": null},
+        {"method": "gin", "on": "tags", "where": null},
+        {"method": "gin", "on": "tags_int", "where": null},
+        {"method": "gin", "on": "tags_bigint", "where": null},
+        {"method": "gin", "on": "metadata", "where": null}
       ],
       "check": [
         {"name": "test_email_format", "sql": "email ~ '^[a-zA-Z0-9+_.-]+@[a-zA-Z0-9.-]+$'"},

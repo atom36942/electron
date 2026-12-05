@@ -65,7 +65,7 @@ pub fn read(route_keys: &[String], declared: &Declared) -> Result<Loaded, Vec<St
     let postgres_schema = schema_read(SCHEMA_FILE)?;
     let meta = crate::core::meta(&file_text(META_FILE)?, &postgres_schema).map_err(|errors| named(META_FILE, errors))?;
     let (api, route) = api_read(&file_text(API_FILE)?, route_keys, declared.code).map_err(|errors| named(API_FILE, errors))?;
-    let unused = crate::function::route::unused(std::path::Path::new(ROUTE_FOLDER), &route);
+    let unused = crate::function::statement::unused(std::path::Path::new(ROUTE_FOLDER), &route);
     if !unused.is_empty() {
         return Err(unused);
     }

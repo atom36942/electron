@@ -42,7 +42,7 @@ async fn texts(app: &AppState, statements: &[(&str, &[&(dyn ToSql + Sync)])]) ->
     let failed = |error: tokio_postgres::Error| match error.as_db_error() {
         Some(database) if database.code() == &tokio_postgres::error::SqlState::QUERY_CANCELED => Failure::new(StatusCode::GATEWAY_TIMEOUT, format!("the read was stopped after {MONITOR_TIMEOUT_SEC} seconds: ask for a shorter time")),
         _ => {
-            eprintln!("electron: monitor: {error}");
+            eprintln!("electron: monitor: {}", crate::postgres::described(&error));
             Failure::new(StatusCode::INTERNAL_SERVER_ERROR, "something went wrong")
         }
     };

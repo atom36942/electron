@@ -5,7 +5,6 @@
 use std::collections::HashMap;
 
 use axum::http::StatusCode;
-use tokio_postgres::error::SqlState;
 use tokio_postgres::types::{ToSql, Type};
 
 use crate::function::access::{Access, Write};
@@ -20,7 +19,7 @@ pub struct Writable {
     // the body: every column of the table but the ones Electron fills itself, the two that say
     // a row is switched off (`DEACTIVATED_COLUMN`: their own routes write them) and the blocked
     // ones; for an update also the table's key, which says which row. None where the route
-    // switches rows off or on: it takes their keys alone
+    // removes rows or switches them off or on: it takes their keys alone
     input: Input,
     // the row answered, as the tier reads the table
     row: String,
@@ -36,6 +35,9 @@ pub struct Writable {
     is_deactivator_set: bool,
     // the table's `buffer_rows` under a create route: it may be written later, this many at once
     buffer_rows: Option<usize>,
+    // the columns that hold no null, each with whether the database fills it when it is not sent
+    // (a default, an identity): what a create written later is checked against as it arrives
+    not_null: Vec<(String, bool)>,
 }
 
 impl Writable {
@@ -69,7 +71,7 @@ pub fn writables(access: &Access, schema: &Schema, routes: &[(&'static str, &'st
             let field = |name: &str, datatype: &str, is_required: bool| Field { name: Box::leak(name.to_string().into_boxed_str()), kind: Kind::of(datatype), is_required, default: None, options: &[] };
             let mut fields: Vec<Field> = table.column.iter().filter(|column| key.as_ref() == Some(&column.name)).map(|column| field(&column.name, &column.datatype, true)).collect();
             fields.extend(table.column.iter().filter(|column| !SYSTEM_COLUMN.contains(&column.name.as_str()) && !DEACTIVATED_COLUMN.contains(&column.name.as_str()) && !rule.blocked_column.contains(&column.name) && key.as_ref() != Some(&column.name)).map(|column| field(&column.name, &column.datatype, false)));
-            if *write == Write::Switch {
+            if *write == Write::Named {
                 fields.clear();
             }
             let hidden: Vec<String> = match access.get(*read).and_then(|entry| entry.get(name)) {
@@ -90,6 +92,7 @@ pub fn writables(access: &Access, schema: &Schema, routes: &[(&'static str, &'st
                     is_updater_set: has(UPDATER_COLUMN),
                     is_deactivator_set: has(DEACTIVATED_BY_COLUMN),
                     buffer_rows: rule.buffer_rows,
+                    not_null: table.column.iter().filter(|column| column.is_not_null).map(|column| (column.name.clone(), column.default.is_some() || column.identity.is_some())).collect(),
                 },
             );
         }
@@ -107,20 +110,10 @@ pub fn owner_of<'a>(listed: &'a [String], named: Option<&str>) -> Result<&'a str
     }
 }
 
-// What Postgres refused, in the caller's words: a rule of `schema.json` names itself.
+// What Postgres refused, as every route answers it (`response::refused`): a rule of `schema.json`
+// names itself.
 fn refused(error: tokio_postgres::Error) -> Failure {
-    match error.as_db_error() {
-        Some(database) if database.code() == &SqlState::UNIQUE_VIOLATION => Failure::new(StatusCode::CONFLICT, format!("already exists: {}", database.constraint().unwrap_or("a unique rule"))),
-        Some(database) if database.code() == &SqlState::FOREIGN_KEY_VIOLATION => Failure::new(StatusCode::BAD_REQUEST, format!("no such parent row: {}", database.constraint().unwrap_or("a parent"))),
-        Some(database) if database.code() == &SqlState::CHECK_VIOLATION => Failure::new(StatusCode::BAD_REQUEST, format!("check failed: {}", database.constraint().unwrap_or("unknown"))),
-        Some(database) if database.code() == &SqlState::NOT_NULL_VIOLATION => Failure::new(StatusCode::BAD_REQUEST, format!("'{}' cannot be null", database.column().unwrap_or("a column"))),
-        // a value Postgres cannot turn into the column's type: its own words say which and why
-        Some(database) if database.code().code().starts_with("22") => Failure::new(StatusCode::BAD_REQUEST, database.message().to_string()),
-        _ => crate::router::response::stopped(&error).unwrap_or_else(|| {
-            eprintln!("electron: object: {error}");
-            Failure::new(StatusCode::INTERNAL_SERVER_ERROR, "something went wrong")
-        }),
-    }
+    crate::router::response::refused("object", &error)
 }
 
 fn refuse(message: impl Into<String>) -> Failure {
@@ -129,7 +122,7 @@ fn refuse(message: impl Into<String>) -> Failure {
 
 fn writable<'a>(app: &'a AppState, route: &str, table: &str, action: &str) -> Result<&'a Writable, Failure> {
     if app.config.config_is_read_only {
-        return Err(Failure::new(StatusCode::FORBIDDEN, "nothing is written here (config_is_read_only)"));
+        return Err(crate::router::response::read_only());
     }
     app.write.get(route).and_then(|tables| tables.get(table)).ok_or_else(|| refuse(format!("table '{table}' cannot be {action}")))
 }
@@ -189,6 +182,9 @@ fn rows_answered(found: &[tokio_postgres::Row], is_list: bool) -> Vec<u8> {
 // list of rows, as the tier reads the table.
 // `is_buffered` (`mode=buffer`): the rows are checked now and written later with others
 // (`buffer.rs`), where the table's entry has `buffer_rows`; the answer is then only "buffered".
+// Checked now: what the body's check says of every create, and a column that holds no null left
+// empty. Any other rule of the table (a check, a unique rule, a parent, a value Postgres cannot
+// read) is met only when the row is written: that row is then left out and printed.
 pub async fn create(app: &AppState, route: &str, table: &str, body: &str, caller: Option<i64>, is_buffered: bool) -> Result<Vec<u8>, Failure> {
     let writable = writable(app, route, table, "created in")?;
     let (mut rows, is_list) = rows_given(writable, body)?;
@@ -201,6 +197,13 @@ pub async fn create(app: &AppState, route: &str, table: &str, body: &str, caller
         if let (true, Some(caller)) = (writable.is_creator_set, caller) {
             for row in &mut rows {
                 row.insert(CREATOR_COLUMN.to_string(), caller.into());
+            }
+        }
+        // what the table would refuse and can be known now is refused now, in the words of a
+        // create written at once: the caller of a row written later is never told afterwards
+        for row in &rows {
+            if let Some((column, _)) = writable.not_null.iter().find(|(column, is_filled)| row.get(column).map_or(!is_filled, serde_json::Value::is_null)) {
+                return Err(refuse(format!("'{column}' cannot be null")));
             }
         }
         let columns = rows[0].keys().cloned().collect();
@@ -282,17 +285,18 @@ pub async fn delete(app: &AppState, route: &str, table: &str, ids: &str, caller:
     let writable = writable(app, route, table, "deleted from")?;
     let key = writable.key.as_deref().ok_or_else(|| refuse(format!("table '{table}' cannot be deleted from")))?;
     let owner = owner.map(|named| owner_of(&writable.owner, named)).transpose()?;
+    // said by the name the caller sent them under (`id`), as a deactivate says its own
     let keys: Vec<&str> = ids.split(',').map(str::trim).collect();
     if keys.len() > OBJECT_ID_MAX {
-        return Err(refuse(format!("'{key}' holds at most {OBJECT_ID_MAX} values")));
+        return Err(refuse(format!("'{OBJECT_ID_KEY}' holds 1 to {OBJECT_ID_MAX} values")));
     }
     let is_number = Kind::of(&writable.key_datatype) == Kind::Int;
     for (position, value) in keys.iter().enumerate() {
         if value.is_empty() || (is_number && value.parse::<i64>().is_err()) {
-            return Err(refuse(format!("'{key}' is {}, comma separated", if is_number { "whole numbers" } else { "values" })));
+            return Err(refuse(format!("'{OBJECT_ID_KEY}' is {}, comma separated", if is_number { "whole numbers" } else { "values" })));
         }
         if keys[..position].contains(value) {
-            return Err(refuse(format!("'{key}' names {value} twice")));
+            return Err(refuse(format!("'{OBJECT_ID_KEY}' names {value} twice")));
         }
     }
     // one statement, so all or nothing: the rows are removed only when every key named is found
@@ -513,13 +517,14 @@ pub async fn import(app: &AppState, route: &str, table: &str, mode: Import, body
     Ok(written)
 }
 
-// What Postgres refused of the file itself, with the line it was on.
+// What Postgres refused of the file itself, with the line it was on. A refusal that names no
+// line is not about what a line holds (the copy was stopped, the connection lost): it is
+// answered as any other.
 fn refused_line(error: tokio_postgres::Error) -> Failure {
-    let Some(database) = error.as_db_error() else { return refused(error) };
-    let line = database.where_().and_then(|place| place.split("line ").nth(1)).and_then(|rest| rest.split(|character: char| !character.is_ascii_digit()).next()).filter(|line| !line.is_empty());
+    let line = error.as_db_error().and_then(|database| Some((database.message(), database.where_()?.split("line ").nth(1)?.split(|character: char| !character.is_ascii_digit()).next().filter(|line| !line.is_empty())?)));
     match line {
-        Some(line) => refuse(format!("line {line}: {}", database.message())),
-        None => refuse(database.message().to_string()),
+        Some((message, line)) => refuse(format!("line {line}: {message}")),
+        None => refused(error),
     }
 }
 
@@ -540,7 +545,7 @@ mod tests {
             let table = &all[route]["test"];
             let names: Vec<&str> = table.fields().iter().map(|field| field.name).collect();
             assert!(!names.iter().any(|name| DEACTIVATED_COLUMN.contains(name)), "{route}: {names:?}");
-            assert_eq!(names.contains(&"title"), write != Write::Switch, "{route}");
+            assert_eq!(names.contains(&"title"), write != Write::Named, "{route}");
             assert_eq!(table.key.as_deref(), (write != Write::Create).then_some("id"), "{route}");
         }
         for route in [MY_OBJECT_DEACTIVATE, ADMIN_OBJECT_DEACTIVATE, ADMIN_OBJECT_ACTIVATE] {

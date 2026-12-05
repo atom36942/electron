@@ -44,7 +44,7 @@ pub fn password_is(password: &str, stored: &str) -> bool {
 // `api.json` lists them now. It is then a user like any other: every check applies to it.
 // Returns what was done.
 pub async fn root_set(pool: &Pool, password: &str, permissions: &[i32]) -> Result<String, String> {
-    let failed = |error: tokio_postgres::Error| format!("root user cannot be set: {error}");
+    let failed = |error: tokio_postgres::Error| format!("root user cannot be set: {}", crate::postgres::described(&error));
     let mut client = pool.get().await.map_err(|error| format!("postgres cannot be reached: {error}"))?;
     let existing = client.query_opt("SELECT password, permissions FROM users WHERE id = $1", &[&ROOT_USER_ID]).await.map_err(failed)?;
     let Some(row) = existing else {
@@ -96,16 +96,22 @@ fn internal(error: impl std::fmt::Display) -> Failure {
     Failure::new(StatusCode::INTERNAL_SERVER_ERROR, "something went wrong")
 }
 
-// What Postgres refused, in the caller's words: a rule of `schema.json` names itself.
+// What Postgres refused, as every route answers it (`response::refused`). The one rule said in
+// other words is the table's own: a login name already taken in its role.
 fn refused(error: tokio_postgres::Error) -> Failure {
+    static USERNAME_RULE: std::sync::LazyLock<String> = std::sync::LazyLock::new(|| crate::postgres::schema::unique_name(crate::postgres::schema::TABLE_USERS, &USERNAME_UNIQUE.map(str::to_string), None));
     match error.as_db_error() {
-        Some(database) if database.code() == &SqlState::UNIQUE_VIOLATION => Failure::new(StatusCode::CONFLICT, "username already exists"),
-        Some(database) if database.code() == &SqlState::CHECK_VIOLATION => Failure::new(StatusCode::BAD_REQUEST, format!("check failed: {}", database.constraint().unwrap_or("unknown"))),
-        Some(database) if database.code() == &SqlState::NOT_NULL_VIOLATION => Failure::new(StatusCode::BAD_REQUEST, format!("'{}' cannot be null", database.column().unwrap_or("a column"))),
-        // a value Postgres cannot turn into the column's type: its own words say which and why
-        Some(database) if database.code().code().starts_with("22") => Failure::new(StatusCode::BAD_REQUEST, database.message().to_string()),
-        _ => internal(error),
+        Some(database) if database.code() == &SqlState::UNIQUE_VIOLATION && database.constraint() == Some(USERNAME_RULE.as_str()) => Failure::new(StatusCode::CONFLICT, "username already exists"),
+        _ => crate::router::response::refused("users", &error),
     }
+}
+
+// the unique rule of `users` that makes a login name one user's in a role
+const USERNAME_UNIQUE: [&str; 2] = ["username", "role"];
+
+// A user's row is written only on the main database.
+fn writes(app: &AppState) -> Result<(), Failure> {
+    if app.config.config_is_read_only { Err(crate::router::response::read_only()) } else { Ok(()) }
 }
 
 // `lane`: a user found by a key and read (`Lane::Keyed`), or a user's row written (`Lane::Write`).
@@ -145,6 +151,7 @@ pub async fn signup(app: &AppState, username: &str, password: &str, role: i64) -
     let Some(role) = i16::try_from(role).ok().filter(|role| app.signup_role.contains(role)) else {
         return Err(Failure::new(StatusCode::FORBIDDEN, if app.signup_role.is_empty() { "signup is not allowed".to_string() } else { format!("signup is not allowed for role {role}") }));
     };
+    writes(app)?;
     password_check(password)?;
     // hashed before a connection is taken: waiting for a turn to hash never holds one
     let hashed = hash(password).await?;
@@ -156,6 +163,7 @@ pub async fn signup(app: &AppState, username: &str, password: &str, role: i64) -
 // `POST /admin/user-create`: a user of any role but the root user's, made by an admin. Only what
 // a login needs is given here; the rest of the row is changed by its own routes.
 pub async fn create(app: &AppState, admin: i64, username: &str, password: &str, role: i64) -> Result<Vec<u8>, Failure> {
+    writes(app)?;
     let role = role_given(role)?;
     password_check(password)?;
     let hashed = hash(password).await?;
@@ -262,10 +270,11 @@ async fn not_written(client: &deadpool_postgres::Object, id: i64, changer: Chang
 
 // `PUT /my/profile-update` and `PUT /admin/user-update`: the columns the body gave, each
 // with its new value, or null to clear it. Which columns a body may hold is the route's
-// declaration: every column of `users` but the ones Electron fills itself and the ones
-// `access.json` blocks for that route. Postgres turns each JSON value into its column's type, so
-// a column added to `schema.json` needs no code. Answers the row as the changer reads it.
+// declaration: the columns `access.json` allows for that route (and for the routes that change
+// one column each, that column). Postgres turns each JSON value into its column's type, so a
+// column added to `schema.json` needs no code. Answers the row as the changer reads it.
 pub async fn update(app: &AppState, id: i64, changer: Changer, given: &serde_json::Map<String, serde_json::Value>) -> Result<Vec<u8>, Failure> {
+    writes(app)?;
     if given.is_empty() {
         return Err(Failure::new(StatusCode::BAD_REQUEST, "send at least one column to change"));
     }
@@ -295,6 +304,7 @@ pub async fn update(app: &AppState, id: i64, changer: Changer, given: &serde_jso
 // `PUT /my/password-update` and `PUT /admin/user-password-update`: a new password for the user.
 // Every refresh token made before stops working; the owner gets a new pair from this.
 pub async fn password_update(app: &AppState, id: i64, changer: Changer, password: &str) -> Result<Pair, Failure> {
+    writes(app)?;
     if id == ROOT_USER_ID {
         return Err(Failure::new(StatusCode::FORBIDDEN, "the root user's password is config_root_user_password"));
     }
@@ -312,6 +322,7 @@ pub async fn password_update(app: &AppState, id: i64, changer: Changer, password
 // and why. A deactivated user cannot log in, renew a token or change their own row; only an admin
 // brings them back.
 pub async fn deactivate(app: &AppState, id: i64, changer: Changer, reason: &str) -> Result<(), Failure> {
+    writes(app)?;
     if id == ROOT_USER_ID {
         return Err(Failure::new(StatusCode::FORBIDDEN, "the root user cannot be deactivated"));
     }
@@ -326,6 +337,7 @@ pub async fn deactivate(app: &AppState, id: i64, changer: Changer, reason: &str)
 // `PUT /admin/user-activate`: a deactivated account is switched on again; who deactivated it and why
 // are cleared with it.
 pub async fn activate(app: &AppState, id: i64, admin: i64) -> Result<(), Failure> {
+    writes(app)?;
     let client = client(app, crate::postgres::Lane::Write).await?;
     let statement = "UPDATE users u SET deactivated_at = NULL, deactivated_by_id = NULL, deactivated_reason = NULL, updated_by_id = $2 WHERE u.id = $1 AND u.deactivated_at IS NOT NULL";
     match client.execute(&kept(&client, statement).await?, &[&id, &admin]).await.map_err(refused)? {
@@ -343,6 +355,7 @@ pub async fn activate(app: &AppState, id: i64, admin: i64) -> Result<(), Failure
 // a route that reads the user (`user_check_mode` `postgres`), and when it ends on any other. Any
 // user, the root user too: they log in again, so nobody is locked out by it.
 pub async fn logout(app: &AppState, id: i64, changer: Changer) -> Result<(), Failure> {
+    writes(app)?;
     let client = client(app, crate::postgres::Lane::Write).await?;
     match (client.execute(&kept(&client, "UPDATE users SET session_ended_at = now() WHERE id = $1").await?, &[&id]).await.map_err(refused)?, changer) {
         (0, Changer::Owner) => Err(Failure::new(StatusCode::UNAUTHORIZED, "token invalid")),

@@ -34,7 +34,7 @@ pub struct Control {
 pub struct Table {
     pub column: Vec<Column>,
     pub primary_key: Vec<String>,
-    pub unique: Vec<Vec<String>>,
+    pub unique: Vec<Unique>,
     pub index: Vec<Index>,
     pub check: Vec<Check>,
     pub parent: Vec<Parent>,
@@ -63,12 +63,25 @@ pub enum Identity {
     ByDefault,
 }
 
+// No two rows hold the same values in `column`. `where` is null, or the SQL condition of the rows
+// the rule holds among (a partial unique index: one open booking a slot, `"status = 1"`).
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Unique {
+    pub column: Vec<String>,
+    #[serde(rename = "where", deserialize_with = "written")]
+    pub only: Option<String>,
+}
+
 // `on` is what SQL writes inside the brackets: "email", "created_at desc", "title gin_trgm_ops".
+// `where` is null, or the SQL condition of the rows the index holds (a partial index).
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Index {
     pub method: String,
     pub on: String,
+    #[serde(rename = "where", deserialize_with = "written")]
+    pub only: Option<String>,
 }
 
 // `name` is the constraint's name in Postgres, which names it when it refuses a row.
@@ -204,19 +217,31 @@ fn check(schema: &Schema) -> Vec<String> {
                 errors.push(format!("table '{table_name}' primary_key column '{name}' needs is_not_null true"));
             }
         }
-        for unique in &table.unique {
-            if unique.is_empty() {
-                errors.push(format!("table '{table_name}' unique has an empty list"));
+        // what is written goes into SQL between brackets Electron writes: it must stay inside them
+        let enclosed = |what: &str, key: &str, sql: &str, errors: &mut Vec<String>| {
+            if sql.trim().is_empty() {
+                errors.push(format!("table '{table_name}' {what} has an empty {key}{}", if key == "where" { ": write the condition, or null" } else { "" }));
+            } else if !brackets_close(sql) {
+                errors.push(format!("table '{table_name}' {what} {key} '{sql}' closes a bracket it did not open, or leaves one open: it is only what stands inside the brackets Electron writes around it (the rows a partial index holds are written under 'where')"));
             }
-            listed("unique", unique, &mut errors);
-            index_names.push(unique_name(table_name, unique));
+        };
+        for unique in &table.unique {
+            if unique.column.is_empty() {
+                errors.push(format!("table '{table_name}' unique has an empty column list"));
+            }
+            listed("unique", &unique.column, &mut errors);
+            if let Some(only) = &unique.only {
+                enclosed("unique", "where", only, &mut errors);
+            }
+            index_names.push(unique_name(table_name, &unique.column, unique.only.as_deref()));
         }
         for index in &table.index {
             if !POSTGRES_INDEX_METHOD.contains(&index.method.as_str()) {
                 errors.push(format!("table '{table_name}' index method '{}' must be one of {}", index.method, POSTGRES_INDEX_METHOD.join(", ")));
             }
-            if index.on.trim().is_empty() {
-                errors.push(format!("table '{table_name}' index has an empty on"));
+            enclosed("index", "on", &index.on, &mut errors);
+            if let Some(only) = &index.only {
+                enclosed("index", "where", only, &mut errors);
             }
             index_names.push(index_name(table_name, index));
         }
@@ -256,8 +281,9 @@ fn check(schema: &Schema) -> Vec<String> {
             // removing a parent row looks its children up by this column: without an index that
             // starts with it, every delete would read the whole table
             let starts = |on: &str| on.split(',').next().is_some_and(|first| first.trim().trim_matches('"') == name);
-            if !(table.index.iter().any(|index| index.method == "btree" && starts(&index.on)) || table.unique.iter().any(|unique| unique.first() == Some(name)) || table.primary_key.first() == Some(name)) {
-                errors.push(format!("table '{table_name}' parent column '{name}' needs a btree index that starts with it (\"on\": \"{name}\")"));
+            // (one that holds every row: a partial one does not find the rows it leaves out)
+            if !(table.index.iter().any(|index| index.method == "btree" && index.only.is_none() && starts(&index.on)) || table.unique.iter().any(|unique| unique.only.is_none() && unique.column.first() == Some(name)) || table.primary_key.first() == Some(name)) {
+                errors.push(format!("table '{table_name}' parent column '{name}' needs a btree index that starts with it (\"on\": \"{name}\", \"where\": null)"));
             }
         }
 
@@ -302,22 +328,48 @@ pub const COLUMN_UPDATED_AT: &str = "updated_at";
 pub const TABLE_USERS: &str = "users";
 const ROOT_USER_COLUMN: [(&str, &str); 5] = [("id", "bigint"), ("username", "text"), ("password", "text"), ("role", "smallint"), ("permissions", "integer[]")];
 
-// The name of the index behind a `unique` entry, and of an `index` entry: made from what it
-// covers, so the same entry always finds its own index again.
-pub fn unique_name(table: &str, columns: &[String]) -> String {
-    name_fit(&format!("{table}_{}_unique", columns.join("_")))
+// SQL written in a key that Electron puts between brackets (`(<on>)`, `WHERE (<where>)`) stays
+// between them: every bracket it closes it opened, and it leaves none open. Brackets inside a
+// text ('...') or a quoted name ("...") are not counted. Nothing else of the SQL is read: what
+// it means is Postgres's to say, asked on an empty trial table before anything is applied.
+fn brackets_close(sql: &str) -> bool {
+    let (mut depth, mut quote) = (0usize, None);
+    for character in sql.chars() {
+        match (quote, character) {
+            (Some(open), _) if character == open => quote = None,
+            (Some(_), _) => {}
+            (None, '\'' | '"') => quote = Some(character),
+            (None, '(') => depth += 1,
+            (None, ')') if depth == 0 => return false,
+            (None, ')') => depth -= 1,
+            (None, _) => {}
+        }
+    }
+    depth == 0 && quote.is_none()
 }
 
-pub fn index_name(table: &str, index: &Index) -> String {
+// SQL as a part of a name: its letters and digits in lowercase, everything between them one `_`.
+fn slug(sql: &str) -> String {
     let mut slug = String::new();
-    for character in index.on.chars() {
+    for character in sql.chars() {
         if character.is_ascii_alphanumeric() {
             slug.push(character.to_ascii_lowercase());
         } else if !slug.ends_with('_') && !slug.is_empty() {
             slug.push('_');
         }
     }
-    name_fit(&format!("{table}_{}_{}", slug.trim_end_matches('_'), index.method))
+    slug.trim_end_matches('_').to_string()
+}
+
+// The name of the index behind a `unique` entry, and of an `index` entry: made from what it
+// covers and, for a partial one, its condition, so the same entry always finds its own index
+// again and one whose condition changed is another index (the old one is removed, the new built).
+pub fn unique_name(table: &str, columns: &[String], only: Option<&str>) -> String {
+    name_fit(&format!("{table}_{}{}_unique", columns.join("_"), only.map(|only| format!("_where_{}", slug(only))).unwrap_or_default()))
+}
+
+pub fn index_name(table: &str, index: &Index) -> String {
+    name_fit(&format!("{table}_{}{}_{}", slug(&index.on), index.only.as_deref().map(|only| format!("_where_{}", slug(only))).unwrap_or_default(), index.method))
 }
 
 // The name of the rule that ties a row to its parent, which Postgres gives when it refuses a row.
@@ -363,7 +415,7 @@ mod tests {
     #[test]
     fn good_schema_passes() {
         let columns = r#"{"name": "id", "datatype": "bigint", "is_not_null": true, "default": null, "identity": "always", "old_name": null}, {"name": "title", "datatype": "text", "is_not_null": true, "default": "'none'", "identity": null, "old_name": "name"}"#;
-        let rules = r#""primary_key": ["id"], "unique": [["title"]], "index": [{"method": "btree", "on": "lower(title)"}], "check": [{"name": "title_short", "sql": "length(title) <= 100"}], "parent": [], "is_update_disabled": false, "is_delete_disabled": false"#;
+        let rules = r#""primary_key": ["id"], "unique": [{"column": ["title"], "where": null}, {"column": ["title"], "where": "id > 0"}], "index": [{"method": "btree", "on": "lower(title)", "where": null}, {"method": "btree", "on": "lower(title)", "where": "title <> ')'"}], "check": [{"name": "title_short", "sql": "length(title) <= 100"}], "parent": [], "is_update_disabled": false, "is_delete_disabled": false"#;
         assert_eq!(schema(&schema_text(columns, rules)), Vec::<String>::new());
     }
 
@@ -401,7 +453,7 @@ mod tests {
             r#"{"name": "z", "datatype": "text", "is_not_null": false, "default": " ", "identity": null, "old_name": "x"}"#.to_string(),
         ]
         .join(", ");
-        let rules = r#""primary_key": ["x", "missing"], "unique": [[], ["x", "x"]], "index": [{"method": "fast", "on": ""}, {"method": "btree", "on": "x"}, {"method": "btree", "on": "x"}], "check": [{"name": "Bad", "sql": ""}, {"name": "ok", "sql": "x <> ''"}, {"name": "ok", "sql": "x <> ''"}], "parent": [], "is_update_disabled": false, "is_delete_disabled": true"#;
+        let rules = r#""primary_key": ["x", "missing"], "unique": [{"column": [], "where": null}, {"column": ["x", "x"], "where": " "}], "index": [{"method": "fast", "on": "", "where": null}, {"method": "btree", "on": "x", "where": null}, {"method": "btree", "on": "x", "where": null}, {"method": "btree", "on": "x, z) WHERE (z = '1'", "where": null}, {"method": "btree", "on": "lower(x", "where": "z = 1) OR (true"}], "check": [{"name": "Bad", "sql": ""}, {"name": "ok", "sql": "x <> ''"}, {"name": "ok", "sql": "x <> ''"}], "parent": [], "is_update_disabled": false, "is_delete_disabled": true"#;
         let text = schema_text(&columns, rules).replace(r#""extension": []"#, r#""extension": ["pg trgm"]"#).replace(r#""sql": {}"#, r#""sql": {"a b": "", "ok": "SELECT 1"}"#);
         assert_eq!(schema(&text), [
             "control extension 'pg trgm' must be lowercase letters, digits and _, starting with a letter",
@@ -415,10 +467,14 @@ mod tests {
             "table 'a' column 'z' old_name 'x' is a column of the table",
             "table 'a' primary_key column 'missing' is not a column of the table",
             "table 'a' primary_key column 'x' needs is_not_null true",
-            "table 'a' unique has an empty list",
+            "table 'a' unique has an empty column list",
             "table 'a' unique column 'x' is listed twice",
+            "table 'a' unique has an empty where: write the condition, or null",
             "table 'a' index method 'fast' must be one of btree, gin, gist, hash, brin",
             "table 'a' index has an empty on",
+            "table 'a' index on 'x, z) WHERE (z = '1'' closes a bracket it did not open, or leaves one open: it is only what stands inside the brackets Electron writes around it (the rows a partial index holds are written under 'where')",
+            "table 'a' index on 'lower(x' closes a bracket it did not open, or leaves one open: it is only what stands inside the brackets Electron writes around it (the rows a partial index holds are written under 'where')",
+            "table 'a' index where 'z = 1) OR (true' closes a bracket it did not open, or leaves one open: it is only what stands inside the brackets Electron writes around it (the rows a partial index holds are written under 'where')",
             "table 'a' check name 'Bad' must be lowercase letters, digits and _, starting with a letter, at most 63 characters",
             "table 'a' check 'Bad' has an empty sql",
             "table 'a' check 'ok' is listed twice",
@@ -431,9 +487,12 @@ mod tests {
 
     #[test]
     fn a_long_name_is_cut_and_stays_distinct() {
-        let index = |on: &str| Index { method: "btree".to_string(), on: on.to_string() };
+        let index = |on: &str| Index { method: "btree".to_string(), on: on.to_string(), only: None };
         assert_eq!(index_name("users", &index("lower(email), role")), "users_lower_email_role_btree");
-        assert_eq!(unique_name("users", &["username".to_string(), "role".to_string()]), "users_username_role_unique");
+        assert_eq!(unique_name("users", &["username".to_string(), "role".to_string()], None), "users_username_role_unique");
+        // a partial one is named with its condition, so another condition is another index
+        assert_eq!(index_name("slot", &Index { method: "btree".to_string(), on: "resource_id, start_at".to_string(), only: Some("status = 1".to_string()) }), "slot_resource_id_start_at_where_status_1_btree");
+        assert_eq!(unique_name("slot", &["resource_id".to_string()], Some("deactivated_at IS NULL")), "slot_resource_id_where_deactivated_at_is_null_unique");
         let long = "a".repeat(80);
         let (first, second) = (index_name("users", &index(&long)), index_name("users", &index(&format!("{long}b"))));
         assert_eq!(first.len(), POSTGRES_NAME_LENGTH_MAX);
@@ -452,16 +511,18 @@ mod tests {
             let note = table(format!("{}, {}, {}", column("id", "bigint"), column("post_id", "bigint"), column("code", "text")), r#""id""#, index, parent, is_delete_disabled);
             read(&format!(r#"{{"control": {{"extension": [], "is_updated_at_set": true, "is_truncate_disabled": true, "is_root_user_set": false}}, "table": {{"post": {post}, "pair": {pair}, "note": {note}}}, "sql": {{}}}}"#))
         };
-        const INDEX: &str = r#"{"method": "btree", "on": "post_id, id"}"#;
+        const INDEX: &str = r#"{"method": "btree", "on": "post_id, id", "where": null}"#;
         let good = schema(r#"{"column": "post_id", "table": "post"}"#, INDEX, false).expect("a parent that fits is accepted");
         assert_eq!(parent_name("note", &good.table["note"].parent[0].column), "note_post_id_parent");
         let refused = |parent: &str, index: &str, is_delete_disabled: bool| schema(parent, index, is_delete_disabled).unwrap_err();
-        assert_eq!(refused(r#"{"column": "post_id", "table": "post"}"#, "", false), ["table 'note' parent column 'post_id' needs a btree index that starts with it (\"on\": \"post_id\")"]);
+        assert_eq!(refused(r#"{"column": "post_id", "table": "post"}"#, "", false), ["table 'note' parent column 'post_id' needs a btree index that starts with it (\"on\": \"post_id\", \"where\": null)"]);
+        // a partial index leaves rows out, so it does not serve
+        assert_eq!(refused(r#"{"column": "post_id", "table": "post"}"#, r#"{"method": "btree", "on": "post_id", "where": "id > 5"}"#, false), ["table 'note' parent column 'post_id' needs a btree index that starts with it (\"on\": \"post_id\", \"where\": null)"]);
         assert_eq!(refused(r#"{"column": "post_id", "table": "post"}"#, INDEX, true), ["table 'note' is never deleted from (is_delete_disabled), so its rows cannot go with a parent's"]);
         assert_eq!(refused(r#"{"column": "post_id", "table": "nothing"}"#, INDEX, false), ["table 'note' parent table 'nothing' is not a table of the schema"]);
         assert_eq!(refused(r#"{"column": "post_id", "table": "pair"}"#, INDEX, false), ["table 'note' parent table 'pair' needs a primary key of one column"]);
         assert_eq!(refused(r#"{"column": "missing", "table": "post"}"#, INDEX, false), ["table 'note' parent column 'missing' is not a column of the table"]);
-        assert_eq!(refused(r#"{"column": "code", "table": "post"}"#, r#"{"method": "btree", "on": "code"}"#, false), ["table 'note' parent column 'code' is text, the key of 'post' is not"]);
+        assert_eq!(refused(r#"{"column": "code", "table": "post"}"#, r#"{"method": "btree", "on": "code", "where": null}"#, false), ["table 'note' parent column 'code' is text, the key of 'post' is not"]);
         assert_eq!(refused(r#"{"column": "post_id", "table": "post"}, {"column": "post_id", "table": "post"}"#, INDEX, false), ["table 'note' parent column 'post_id' is listed twice"]);
     }
 }

@@ -130,7 +130,7 @@ async fn write(pool: &Pool, lines: &[Line]) -> Result<(), (bool, String)> {
          SELECT * FROM unnest($1::timestamptz[], $2::bigint[], $3::smallint[], $4::smallint[], $5::smallint[], $6::integer[], $7::text[], $8::text[], $9::text[])";
     let statement = crate::postgres::kept(&client, SQL, &[])
         .await
-        .map_err(|error| (false, error.to_string()))?;
+        .map_err(|error| (false, crate::postgres::described(&error)))?;
     let created_at: Vec<SystemTime> = lines.iter().map(|line| line.created_at).collect();
     let created_by_id: Vec<Option<i64>> = lines.iter().map(|line| line.created_by_id).collect();
     let api_id: Vec<i16> = lines.iter().map(|line| line.api_id).collect();
@@ -144,7 +144,7 @@ async fn write(pool: &Pool, lines: &[Line]) -> Result<(), (bool, String)> {
         .execute(&statement, &[&created_at, &created_by_id, &api_id, &method, &status_code, &response_time_ms, &ip_address, &error, &request_id])
         .await
         .map(|_| ())
-        .map_err(|error| (error.code().is_some_and(|code| code.code().starts_with("22") || code.code().starts_with("23")), error.to_string()))
+        .map_err(|error| (error.code().is_some_and(|code| code.code().starts_with("22") || code.code().starts_with("23")), crate::postgres::described(&error)))
 }
 
 // Writes the lines every LOG_FLUSH_SEC, or sooner when LOG_FLUSH_ROWS wait.
@@ -173,10 +173,10 @@ pub fn retention_start(app: App) {
                 // time, the oldest first, each batch its own short transaction. One long delete
                 // would hold back the cleanup of every table for as long as it ran, and send a
                 // read replica all of it at once
-                let statement = crate::postgres::kept(&client, "DELETE FROM log_api WHERE id IN (SELECT id FROM log_api WHERE created_at < now() - make_interval(days => $1) ORDER BY created_at LIMIT $2)", &[]).await.map_err(|error| error.to_string())?;
+                let statement = crate::postgres::kept(&client, "DELETE FROM log_api WHERE id IN (SELECT id FROM log_api WHERE created_at < now() - make_interval(days => $1) ORDER BY created_at LIMIT $2)", &[]).await.map_err(|error| crate::postgres::described(&error))?;
                 let mut deleted = 0;
                 loop {
-                    let batch = client.execute(&statement, &[&tuned().log_retention_day, &LOG_RETENTION_BATCH_ROWS]).await.map_err(|error| error.to_string())?;
+                    let batch = client.execute(&statement, &[&tuned().log_retention_day, &LOG_RETENTION_BATCH_ROWS]).await.map_err(|error| crate::postgres::described(&error))?;
                     deleted += batch;
                     if batch < u64::try_from(LOG_RETENTION_BATCH_ROWS).unwrap_or(u64::MAX) {
                         break;

@@ -59,8 +59,9 @@ pub fn tables(read: &std::collections::HashMap<&'static str, crate::function::re
         let named: std::collections::BTreeMap<&str, Value> = found
             .iter()
             .map(|(name, table)| {
-                // a route that takes no column of the table (it names rows by their key alone)
-                // says only whose rows they are: the page then keeps the body the route declares
+                // a route that takes no column of the table (it names rows by their key alone: a
+                // delete in its query string, a deactivate or activate in its body) says only
+                // whose rows they are: the page then keeps what the route itself declares
                 if table.fields().is_empty() {
                     return (name.as_str(), json!({"owner_column": table.owner()}));
                 }

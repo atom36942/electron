@@ -19,14 +19,9 @@ fn refuse(message: impl Into<String>) -> Failure {
     Failure::new(StatusCode::BAD_REQUEST, message.into())
 }
 
+// What Postgres refused, as every route answers it (`response::refused`).
 fn failed(error: tokio_postgres::Error) -> Failure {
-    match error.as_db_error() {
-        Some(database) if database.code() == &tokio_postgres::error::SqlState::CHECK_VIOLATION => refuse(format!("check failed: {}", database.constraint().unwrap_or("unknown"))),
-        _ => crate::router::response::stopped(&error).unwrap_or_else(|| {
-            eprintln!("electron: message: {error}");
-            Failure::new(StatusCode::INTERNAL_SERVER_ERROR, "something went wrong")
-        }),
-    }
+    crate::router::response::refused("message", &error)
 }
 
 // Every statement here stands alone: it goes on a connection shared with other requests
@@ -47,7 +42,7 @@ fn unreachable(error: String) -> Failure {
 }
 
 fn writable(app: &AppState) -> Result<(), Failure> {
-    if app.config.config_is_read_only { Err(Failure::new(StatusCode::FORBIDDEN, "nothing is written here (config_is_read_only)")) } else { Ok(()) }
+    if app.config.config_is_read_only { Err(crate::router::response::read_only()) } else { Ok(()) }
 }
 
 // What a route takes in its query string: each key once, none that is not named.

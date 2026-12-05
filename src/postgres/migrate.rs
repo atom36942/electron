@@ -7,7 +7,8 @@ use deadpool_postgres::{Object, Pool};
 use tokio_postgres::Client;
 
 use crate::constant::{POSTGRES_DATATYPE, POSTGRES_SCHEMA_LOCK_ID, POSTGRES_SCHEMA_LOCK_RETRY_MS, POSTGRES_SCHEMA_LOCK_WAIT_SEC};
-use crate::postgres::schema::{index_name, parent_name, unique_name, Column, Identity, Index, Schema, COLUMN_UPDATED_AT};
+use crate::postgres::described;
+use crate::postgres::schema::{index_name, parent_name, unique_name, Column, Identity, Schema, COLUMN_UPDATED_AT};
 
 // The guards a table can have, each a trigger of this name calling one of two functions.
 const TRIGGER_UPDATED_AT_SET: &str = "electron_updated_at_set";
@@ -48,7 +49,7 @@ fn column_definition(column: &Column) -> String {
 }
 
 fn failed(error: tokio_postgres::Error) -> Vec<String> {
-    vec![format!("postgres schema cannot be applied: {error}")]
+    vec![format!("postgres schema cannot be applied: {}", described(&error))]
 }
 
 // What the database holds, for the tables of the schema.
@@ -169,6 +170,10 @@ async fn default_stored(client: &Client, column: &Column, default: &str) -> Resu
     Ok(stored?.get(0))
 }
 
+// An index or a unique rule the file wants: its name, what builds it, and where the file wrote
+// SQL of its own (an `on`, a `where`) what it wrote and the same index on an empty trial table.
+type Wanted = (String, String, Option<(String, String)>);
+
 // What closes the gap between the database and the schema.
 #[derive(Default)]
 struct Plan {
@@ -236,7 +241,7 @@ async fn plan(client: &Client, schema: &Schema, state: &State) -> Result<Plan, t
                     (Some(existing), Some(default)) => match default_stored(client, column, default).await {
                         Ok(stored) => &stored == existing,
                         Err(error) => {
-                            plan.errors.push(format!("table '{table_name}' column '{column_name}' default '{default}' is not accepted: {error}"));
+                            plan.errors.push(format!("table '{table_name}' column '{column_name}' default '{default}' is not accepted: {}", described(&error)));
                             true
                         }
                     },
@@ -261,9 +266,19 @@ async fn plan(client: &Client, schema: &Schema, state: &State) -> Result<Plan, t
         }
 
         // 2. its unique rules and indexes: the wanted ones are built, Electron's others removed
-        let unique = table.unique.iter().map(|unique| (unique_name(table_name, unique), format!("UNIQUE INDEX CONCURRENTLY \"{{name}}\" ON \"{table_name}\" ({})", quoted(unique)), None));
-        let index = table.index.iter().map(|index| (index_name(table_name, index), format!("INDEX CONCURRENTLY \"{{name}}\" ON \"{table_name}\" USING {} ({})", index.method, index.on), Some(index)));
-        let wanted: Vec<(String, String, Option<&Index>)> = unique.chain(index).collect();
+        // (each with its trial, so SQL Postgres does not accept is found before anything is applied)
+        let only = |only: &Option<String>| only.as_ref().map(|only| format!(" WHERE ({only})")).unwrap_or_default();
+        let unique = table.unique.iter().map(|unique| {
+            let covered = format!("({}){}", quoted(&unique.column), only(&unique.only));
+            let trial = unique.only.as_ref().map(|only| (format!("table '{table_name}' unique where '{only}'"), format!("CREATE UNIQUE INDEX ON pg_temp.\"{TRIAL_INDEX}\" {covered}")));
+            (unique_name(table_name, &unique.column, unique.only.as_deref()), format!("UNIQUE INDEX CONCURRENTLY \"{{name}}\" ON \"{table_name}\" {covered}"), trial)
+        });
+        let index = table.index.iter().map(|index| {
+            let covered = format!("USING {} ({}){}", index.method, index.on, only(&index.only));
+            let written = format!("table '{table_name}' index on '{}' ({}){}", index.on, index.method, index.only.as_ref().map(|only| format!(" where '{only}'")).unwrap_or_default());
+            (index_name(table_name, index), format!("INDEX CONCURRENTLY \"{{name}}\" ON \"{table_name}\" {covered}"), Some((written, format!("CREATE INDEX ON pg_temp.\"{TRIAL_INDEX}\" {covered}"))))
+        });
+        let wanted: Vec<Wanted> = unique.chain(index).collect();
         for ((_, name), (is_valid, comment)) in state.indexes.iter().filter(|((table, _), _)| table == table_name) {
             let is_wanted = wanted.iter().any(|(wanted, _, _)| wanted == name);
             // a build that was cut short leaves an index Postgres does not use: it is built again
@@ -275,13 +290,11 @@ async fn plan(client: &Client, schema: &Schema, state: &State) -> Result<Plan, t
             }
         }
         let mut trials = Vec::new();
-        for (name, definition, index) in wanted {
+        for (name, definition, trial) in wanted {
             if state.indexes.get(&key(&name)).is_some_and(|(is_valid, _)| *is_valid) {
                 continue;
             }
-            if let Some(index) = index {
-                trials.push((format!("table '{table_name}' index on '{}' ({})", index.on, index.method), format!("CREATE INDEX ON pg_temp.\"{TRIAL_INDEX}\" USING {} ({})", index.method, index.on)));
-            }
+            trials.extend(trial);
             plan.indexes.push((name.clone(), format!("CREATE {}", definition.replace("{name}", &name))));
             plan.changed.push(format!("index {name}"));
         }
@@ -377,9 +390,10 @@ async fn plan(client: &Client, schema: &Schema, state: &State) -> Result<Plan, t
 //   guard switched off. These hold no data. A table or column is never removed, and whatever Electron
 //   did not make is left alone.
 // - Refused (startup stops): a column that exists with another datatype, null rule or identity.
-// Everything but the indexes is one transaction: all of it is applied, or none. Indexes are then
-// built one by one without stopping writes to their table; one that fails is built again at the
-// next start.
+// In three steps. The tables, columns, checks, parents and guards are one transaction: all of it
+// is applied, or none. The indexes and unique rules are then built one by one without stopping
+// writes to their table; one that fails is built again at the next start. Last, the file's own
+// `sql`, in one transaction: it runs at every start, when everything else is there.
 pub async fn apply(pool: &Pool, schema: &Schema) -> Result<Vec<String>, Vec<String>> {
     let mut client = pool.get().await.map_err(|error| vec![format!("postgres cannot be reached: {error}")])?;
     // Two servers starting together apply one after the other. The lock is the connection's, not
@@ -414,14 +428,10 @@ async fn apply_locked(client: &mut Object, schema: &Schema) -> Result<Vec<String
 
     let transaction = client.transaction().await.map_err(failed)?;
     for statement in &plan.statements {
-        transaction.batch_execute(statement).await.map_err(|error| vec![format!("postgres schema cannot be applied: {}: {error}", statement.trim())])?;
+        transaction.batch_execute(statement).await.map_err(|error| vec![format!("postgres schema cannot be applied: {}: {}", statement.trim(), described(&error))])?;
     }
     for (written, trial) in &plan.index_trials {
-        transaction.batch_execute(trial).await.map_err(|error| vec![if written.is_empty() { format!("postgres schema cannot be applied: {trial}: {error}") } else { format!("{written} is not accepted: {error}") }])?;
-    }
-    // the schema's own SQL, which runs at every start
-    for (name, statement) in &schema.sql {
-        transaction.batch_execute(statement).await.map_err(|error| vec![format!("postgres schema cannot be applied: sql '{name}': {error}")])?;
+        transaction.batch_execute(trial).await.map_err(|error| vec![if written.is_empty() { format!("postgres schema cannot be applied: {trial}: {}", described(&error)) } else { format!("{written} is not accepted: {}", described(&error)) }])?;
     }
     transaction.commit().await.map_err(failed)?;
 
@@ -431,13 +441,24 @@ async fn apply_locked(client: &mut Object, schema: &Schema) -> Result<Vec<String
             client.batch_execute(statement).await?;
             client.batch_execute(&format!("COMMENT ON INDEX \"{name}\" IS '{MARK}'")).await
         };
-        built.await.map_err(|error| vec![format!("index '{name}' cannot be built: {error} (everything else is applied; the next start builds it again)")])?;
+        built.await.map_err(|error| vec![format!("index '{name}' cannot be built: {} (the tables and their rules are applied; the next start builds it again)", described(&error))])?;
     }
+
+    // the schema's own SQL, last and at every start: every table, rule and index of the file is
+    // there when it runs, so a statement may lean on any of them (a unique rule its ON CONFLICT
+    // names). All of it in one transaction: one entry refused, and none of them is applied
+    let transaction = client.transaction().await.map_err(failed)?;
+    for (name, statement) in &schema.sql {
+        transaction.batch_execute(statement).await.map_err(|error| vec![format!("'sql' entry '{name}' is refused by Postgres: {} (no entry of 'sql' is applied; the tables, rules and indexes of the file are, and 'sql' runs after them at every start)", described(&error))])?;
+    }
+    transaction.commit().await.map_err(failed)?;
     Ok(plan.changed)
 }
 
 // The dry run (`electron schema-plan`): what `apply` would change and the SQL it would run, read
 // from the database as it is now. Nothing is applied. What `apply` would refuse is the error.
+// The file's own `sql` is not part of it (it runs at every start, after the plan): the caller
+// lists its entries. An index or a `sql` entry Postgres would refuse is found only by a start.
 pub async fn preview(pool: &Pool, schema: &Schema) -> Result<(Vec<String>, Vec<String>), Vec<String>> {
     let client = pool.get().await.map_err(|error| vec![format!("postgres cannot be reached: {error}")])?;
     let state = state_read(&client, schema).await.map_err(failed)?;
@@ -454,7 +475,7 @@ pub async fn preview(pool: &Pool, schema: &Schema) -> Result<(Vec<String>, Vec<S
 // in the database as written.
 pub async fn verify(pool: &Pool, schema: &Schema) -> Result<(), Vec<String>> {
     let client = pool.get().await.map_err(|error| vec![format!("postgres cannot be reached: {error}")])?;
-    let state = state_read(&client, schema).await.map_err(|error| vec![format!("postgres schema cannot be checked: {error}")])?;
+    let state = state_read(&client, schema).await.map_err(|error| vec![format!("postgres schema cannot be checked: {}", described(&error))])?;
     let mut errors = Vec::new();
     for (table_name, table) in &schema.table {
         if !state.tables.contains(table_name) {

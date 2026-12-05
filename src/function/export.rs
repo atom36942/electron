@@ -83,11 +83,7 @@ pub async fn csv(pool: &Pool, copy_sql: String, name: &str, is_callers_sql: bool
 fn refused(error: &tokio_postgres::Error, is_callers_sql: bool) -> Failure {
     match error.as_db_error() {
         Some(database) if is_callers_sql => Failure::new(StatusCode::BAD_REQUEST, database.message().to_string()),
-        // a value Postgres cannot turn into the column's type: its own words say which and why
-        Some(database) if database.code().code().starts_with("22") => Failure::new(StatusCode::BAD_REQUEST, database.message().to_string()),
-        _ => {
-            eprintln!("electron: export: {error}");
-            Failure::new(StatusCode::INTERNAL_SERVER_ERROR, "something went wrong")
-        }
+        // (a value Postgres cannot turn into the column's type: its own words say which and why)
+        _ => crate::router::response::refused("export", error),
     }
 }

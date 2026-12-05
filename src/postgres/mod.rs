@@ -74,8 +74,23 @@ pub fn pool_create(postgres_url: &str, is_read_only: bool, size_max: usize, is_t
 pub async fn ping(pool: &Pool) -> Result<(), String> {
     let client = pool.get().await.map_err(|error| format!("postgres cannot be reached: {error}"))?;
     // sent as plain text: one trip, with nothing to prepare first
-    client.simple_query("SELECT 1").await.map_err(|error| format!("postgres cannot be reached: {error}"))?;
+    client.simple_query("SELECT 1").await.map_err(|error| format!("postgres cannot be reached: {}", described(&error)))?;
     Ok(())
+}
+
+// Everything Postgres said of a refusal, for the server's output and a stopped start: its code,
+// its words, and where it has them the detail, the hint, the rule, the table, the column and the
+// place. (The error as text is only "db error".) An error that is not Postgres's own refusal (a
+// connection lost) is said as it is.
+pub fn described(error: &Error) -> String {
+    let Some(database) = error.as_db_error() else { return error.to_string() };
+    let mut text = format!("{} {}: {}", database.severity(), database.code().code(), database.message());
+    for (name, value) in [("detail", database.detail()), ("hint", database.hint()), ("constraint", database.constraint()), ("table", database.table()), ("column", database.column()), ("where", database.where_())] {
+        if let Some(value) = value {
+            text.push_str(&format!("; {name}: {value}"));
+        }
+    }
+    text
 }
 
 // A statement is prepared once on each connection and kept there: Postgres reads and plans it

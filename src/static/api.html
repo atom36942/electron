@@ -1271,7 +1271,8 @@ const tableRows = (command, name) => {
 };
 const tableOwner = (command, name) => command.tables?.[name]?.owner_column?.[0] || "";
 const tableApply = (command, name) => {
-  if (!command._file && Object.values(command.tables || {}).some(table => table.properties)) command.j = tableRows(command, name);    // a file is the whole body: no JSON rows beside it
+  // only a route that takes a JSON body has JSON rows: a file is the whole body, and a DELETE has none (its keys are in the query string)
+  if (command._json && Object.values(command.tables || {}).some(table => table.properties)) command.j = tableRows(command, name);
   const owner = command.q.find(x => x.k === "owner");
   if (owner) owner.v = tableOwner(command, name);
 };
@@ -1289,6 +1290,7 @@ const createCommandFromOperation = (path, method, op) => {
   // a route whose body is a file (a media type that is neither JSON nor a form): the runner shows a file box, and the file is sent as it is
   command._file = Object.keys(bodyContent || {}).find(media => media !== "application/json" && media !== "multipart/form-data") || null;
   command.tables = op["x-tables"] && typeof op["x-tables"] === "object" ? op["x-tables"] : null;
+  command._json = !command._file && !!bodyContent?.["application/json"];
   if (command.tables) tableApply(command, command.u.find(x => x.k === "table")?.v);
   command._hj = command.j.length > 0 || !!bodyContent?.["application/json"];
   command._hf = command.f.length > 0 || !!bodyContent?.["multipart/form-data"];

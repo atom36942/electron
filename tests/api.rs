@@ -370,14 +370,16 @@ fn schema_is_applied_and_only_adds() {
     columns.extend([column("name", "text", true, None), column("score", "smallint", false, Some("1"))]);
     let mut first = table(columns);
     first["primary_key"] = json!(["id"]);
-    first["unique"] = json!([["name"]]);
-    first["index"] = json!([{"method": "btree", "on": "lower(name)"}]);
+    // (a unique rule and an index may each hold only some rows: `where`)
+    first["unique"] = json!([{"column": ["name"], "where": null}, {"column": ["score"], "where": "score = 5"}]);
+    first["index"] = json!([{"method": "btree", "on": "lower(name)", "where": null}, {"method": "btree", "on": "score", "where": "score > 1"}]);
     first["check"] = json!([{"name": "electron_test_apply_score", "sql": "score between 1 and 5"}]);
     deployment.schema(&schema(json!({"electron_test_apply": first})).to_string());
     deployment.starts(PORT);
     let created = "id bigint NO, updated_at timestamp with time zone YES, name text NO, score smallint YES";
     assert_eq!(sql(COLUMNS), [created]);
-    assert_eq!(sql("SELECT indexname::text FROM pg_indexes WHERE tablename = 'electron_test_apply' ORDER BY 1"), ["electron_test_apply_lower_name_btree", "electron_test_apply_name_unique", "electron_test_apply_pkey"]);
+    assert_eq!(sql("SELECT indexname::text FROM pg_indexes WHERE tablename = 'electron_test_apply' ORDER BY 1"), ["electron_test_apply_lower_name_btree", "electron_test_apply_name_unique", "electron_test_apply_pkey", "electron_test_apply_score_where_score_1_btree", "electron_test_apply_score_where_score_5_unique"]);
+    assert_eq!(sql("SELECT string_agg(split_part(indexdef, ' WHERE ', 2), ' | ' ORDER BY indexname) FROM pg_indexes WHERE tablename = 'electron_test_apply' AND indexdef LIKE '% WHERE %'"), ["(score > 1) | (score = 5)"]);
 
     // Starting again changes nothing, and rows are kept.
     sql("INSERT INTO electron_test_apply (name) VALUES ('first'), ('second'), ('third'), ('fourth')");
@@ -389,6 +391,8 @@ fn schema_is_applied_and_only_adds() {
     assert_eq!(sql_try("INSERT INTO electron_test_apply (name) VALUES ('first')").unwrap_err(), r#"duplicate key value violates unique constraint "electron_test_apply_name_unique""#);
     assert!(sql_try("UPDATE electron_test_apply SET score = 7 WHERE id = 2").unwrap_err().contains(r#"violates check constraint "electron_test_apply_score""#));
     assert_eq!(sql("UPDATE electron_test_apply SET score = 5 WHERE id = 2 RETURNING updated_at IS NOT NULL"), ["t"]);
+    // the partial unique rule holds among the rows of its condition alone: many rows hold 1, one holds 5
+    assert_eq!(sql_try("UPDATE electron_test_apply SET score = 5 WHERE id = 3").unwrap_err(), r#"duplicate key value violates unique constraint "electron_test_apply_score_where_score_5_unique""#);
     assert_eq!(sql_try("TRUNCATE electron_test_apply").unwrap_err(), "electron_test_apply: truncate is disabled");
     sql("DELETE FROM electron_test_apply WHERE id > 2");
     // what another service adds to the table is never disturbed
@@ -440,11 +444,29 @@ fn schema_is_applied_and_only_adds() {
     good["check"] = json!([{"name": "electron_test_apply_score", "sql": "score between 1 and 10"}]);
     good["is_delete_disabled"] = json!(true);
     let mut typo = good.clone();
-    typo["index"] = json!([{"method": "btree", "on": "joined_at"}, {"method": "btree", "on": "nothing_here"}]);
+    typo["index"] = json!([{"method": "btree", "on": "joined_at", "where": null}, {"method": "btree", "on": "nothing_here", "where": null}]);
     deployment.schema(&schema(json!({"electron_test_apply": typo})).to_string());
     let (code, message) = deployment.stops(&postgres_url());
     assert_eq!(code, Some(1));
-    assert!(message.contains("table 'electron_test_apply' index on 'nothing_here' (btree) is not accepted:"), "got: {message}");
+    assert!(message.contains("table 'electron_test_apply' index on 'nothing_here' (btree) is not accepted: ERROR 42703: column \"nothing_here\" does not exist"), "got: {message}");
+    assert_eq!(sql("SELECT count(*) FROM pg_indexes WHERE tablename = 'electron_test_apply'"), ["2"]);
+    // a condition Postgres does not accept is found the same way, on an index and on a unique rule
+    typo["index"] = json!([{"method": "btree", "on": "joined_at", "where": "nothing_here = 1"}]);
+    deployment.schema(&schema(json!({"electron_test_apply": typo})).to_string());
+    let (_, message) = deployment.stops(&postgres_url());
+    assert!(message.contains("table 'electron_test_apply' index on 'joined_at' (btree) where 'nothing_here = 1' is not accepted: ERROR 42703"), "got: {message}");
+    typo["index"] = json!([]);
+    typo["unique"] = json!([{"column": ["title"], "where": "nothing_here = 1"}]);
+    deployment.schema(&schema(json!({"electron_test_apply": typo})).to_string());
+    let (_, message) = deployment.stops(&postgres_url());
+    assert!(message.contains("table 'electron_test_apply' unique where 'nothing_here = 1' is not accepted: ERROR 42703"), "got: {message}");
+    // `on` is only what stands inside the index's brackets: SQL that closes them to add more is
+    // refused when the file is read, before the database is asked anything
+    typo["unique"] = json!([]);
+    typo["index"] = json!([{"method": "btree", "on": "joined_at) WHERE (score = 1", "where": null}]);
+    deployment.schema(&schema(json!({"electron_test_apply": typo})).to_string());
+    let (code, message) = deployment.stops("postgres://localhost:1/nothing");
+    assert!(code == Some(1) && message.contains("table 'electron_test_apply' index on 'joined_at) WHERE (score = 1' closes a bracket it did not open, or leaves one open"), "got: {message}");
     assert_eq!(sql("SELECT count(*) FROM pg_indexes WHERE tablename = 'electron_test_apply'"), ["2"]);
     let mut filled = good.clone();
     filled["column"].as_array_mut().unwrap().push(column("must", "text", true, None));
@@ -453,14 +475,31 @@ fn schema_is_applied_and_only_adds() {
     assert_eq!(code, Some(1));
     assert!(message.contains("table 'electron_test_apply' column 'must' is new with is_not_null true, but the table has rows"), "got: {message}");
 
-    // SQL of the schema that fails stops startup and is named; nothing of that start is applied.
-    let mut failing = schema(json!({"electron_test_replica": table(vec![column("name", "text", true, None)])}));
-    failing["sql"] = json!({"broken": "SELECT nothing FROM electron_test_missing"});
-    deployment.schema(&failing.to_string());
+    // The schema's own SQL runs last, when every table, unique rule and index of the file is
+    // there: a statement that leans on a unique rule of a table made at the same start works at
+    // the first start, and again at every start.
+    let mut seeded = table(vec![column("name", "text", true, None)]);
+    seeded["unique"] = json!([{"column": ["name"], "where": null}]);
+    let mut leaning = schema(json!({"electron_test_replica": seeded}));
+    leaning["sql"] = json!({"seed": "INSERT INTO electron_test_replica (name) VALUES ('one') ON CONFLICT (name) DO NOTHING"});
+    deployment.schema(&leaning.to_string());
+    deployment.starts(PORT);
+    deployment.starts(PORT);
+    assert_eq!(sql("SELECT count(*) FROM electron_test_replica"), ["1"]);
+    // An entry Postgres refuses stops startup, named, with Postgres's own words; no entry of
+    // `sql` is applied, the tables are (as when an index cannot be built), and the next start
+    // runs it again.
+    leaning["sql"] = json!({"a_first": "INSERT INTO electron_test_replica (name) VALUES ('two')", "broken": "SELECT nothing FROM electron_test_missing"});
+    deployment.schema(&leaning.to_string());
     let (code, message) = deployment.stops(&postgres_url());
     assert_eq!(code, Some(1));
-    assert!(message.contains("postgres schema cannot be applied: sql 'broken':"), "got: {message}");
-    assert_eq!(sql("SELECT to_regclass('electron_test_replica')::text IS NULL"), ["t"]);
+    assert!(message.contains("'sql' entry 'broken' is refused by Postgres: ERROR 42P01: relation \"electron_test_missing\" does not exist (no entry of 'sql' is applied; the tables, rules and indexes of the file are, and 'sql' runs after them at every start)"), "got: {message}");
+    assert_eq!(sql("SELECT string_agg(name, ',') FROM electron_test_replica"), ["one"]);
+    // `schema-plan` lists the entries, in the order they run
+    let output = deployment.command(&postgres_url()).arg("schema-plan").output().expect("the server binary starts");
+    let out = String::from_utf8_lossy(&output.stdout).to_string();
+    assert!(output.status.code() == Some(0) && out.contains("'sql' of schema.json runs after that, at every start, in this order") && out.contains("  a_first: INSERT INTO electron_test_replica (name) VALUES ('two')\n  broken: SELECT nothing FROM electron_test_missing"), "{out}");
+    sql("DROP TABLE electron_test_replica");
 
     // Read-only: nothing is applied, and the schema is checked against the database instead.
     deployment.is_read_only = true;
@@ -1204,8 +1243,8 @@ fn an_admin_reads_users_with_filters_order_and_pages() {
     sql(&format!("BEGIN; ALTER TABLE users DISABLE TRIGGER electron_delete_disabled; DELETE FROM users WHERE username LIKE '{prefix}%'; ALTER TABLE users ENABLE TRIGGER electron_delete_disabled; COMMIT"));
 }
 
-// access.json: what a users route does not read or take. This deployment blocks more than the
-// repo's file: the owner does not read their mobile and cannot change their email.
+// access.json: what a users route reads and takes. This deployment opens less than the repo's
+// file: the owner does not read their mobile and cannot change their email.
 #[test]
 fn the_access_file_decides_what_the_users_routes_read_and_take() {
     const PORT: u16 = 8063;
@@ -1213,19 +1252,22 @@ fn the_access_file_decides_what_the_users_routes_read_and_take() {
     deployment.schema(include_str!("../schema.json"));
     let mut access: Value = access_whole();
 
-    // a problem in the file stops startup, named: a column that has its own route left open, a
-    // column the table does not have, the file missing (an entry left out keeps Electron's)
+    // a problem in the file stops startup, named: a column that has its own route among the
+    // allowed, a column the table does not have, the file missing (an entry left out keeps Electron's)
     let mut wrong = access.clone();
-    wrong["PUT /my/profile-update"]["users"]["blocked_column"] = json!(["password", "permissions", "deactivated_at", "deactivated_by_id", "deactivated_reason", "nothing"]);
+    wrong["PUT /my/profile-update"]["users"]["allowed_column"] = json!(["name", "role"]);
     deployment.access(&wrong.to_string());
     let message = deployment.stops(&postgres_url()).1;
-    assert!(message.contains("'access.json': 'PUT /my/profile-update': table 'users' must block 'role' (it has its own route)"), "got: {message}");
+    assert!(message.contains("'access.json': 'PUT /my/profile-update': table 'users' cannot allow 'role' (it has its own route)"), "got: {message}");
+    wrong["PUT /my/profile-update"]["users"]["allowed_column"] = json!(["name", "nothing"]);
+    deployment.access(&wrong.to_string());
+    let message = deployment.stops(&postgres_url()).1;
     assert!(message.contains("'access.json': 'PUT /my/profile-update': table 'users' has no column 'nothing'"), "got: {message}");
     std::fs::remove_file(deployment.folder.join("access.json")).unwrap();
     assert!(deployment.stops(&postgres_url()).1.contains("'access.json' cannot be read"));
 
     access["GET /my/profile"]["users"]["blocked_column"] = json!(["password", "mobile"]);
-    access["PUT /my/profile-update"]["users"]["blocked_column"].as_array_mut().unwrap().push(json!("email"));
+    access["PUT /my/profile-update"]["users"]["allowed_column"] = json!(["name", "mobile"]);
     deployment.access(&access.to_string());
     let _server = deployment.serve(PORT);
     let username = format!("electron_test_access_{}", std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos());
@@ -1527,6 +1569,14 @@ fn rows_are_deleted_only_by_who_the_access_file_lets() {
     assert_eq!(document["paths"]["/my/object-read/{table}"]["get"]["x-tables"], json!({"test": {"owner_column": ["created_by_id"]}}));
     assert_eq!(document["paths"]["/public/object-read/{table}"]["get"]["x-tables"], json!({"test": {"owner_column": []}}));
     assert!(document["paths"]["/admin/user-read"]["get"].get("x-tables").is_none());
+    // a delete takes its keys in the query string and has no body: the list gives it none, and
+    // no field of the table (the API page would show them as rows of a body)
+    for path in ["/my/object-delete/{table}", "/admin/object-delete/{table}"] {
+        let delete = &document["paths"][path]["delete"];
+        assert!(delete.get("requestBody").is_none() && delete["x-tables"]["test"].get("properties").is_none() && delete["x-tables"]["test"].get("required").is_none(), "{path}: {delete}");
+        assert!(delete["parameters"].as_array().unwrap().iter().any(|parameter| parameter["name"] == "id" && parameter["in"] == "query" && parameter["required"] == true), "{path}");
+    }
+    assert_eq!(document["paths"]["/my/object-delete/{table}"]["delete"]["x-tables"], json!({"test": {"owner_column": ["created_by_id"]}}));
     // a route with no table written under it keeps a plain box
     assert!(document["paths"]["/admin/user-read"]["get"]["parameters"].as_array().unwrap().iter().all(|parameter| parameter["schema"].get("enum").is_none()));
     let mark = format!("electron_test_delete_{}", std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos());
@@ -1553,7 +1603,7 @@ fn rows_are_deleted_only_by_who_the_access_file_lets() {
     assert_eq!(refused_with("my", Some(&first), &format!("id={one}&id={two}")), (400, "'id' is sent twice".to_string()));
     assert_eq!(refused_with("my", Some(&first), &format!("id={one}&limit=5")), (400, "'limit' is not accepted".to_string()));
     assert_eq!(refused_with("my", Some(&first), &format!("id={one}&owner=updated_by_id")), (400, "owner is one of created_by_id".to_string()));
-    assert_eq!(refused_with("my", Some(&first), &format!("id={}", (1..=101).map(|id| id.to_string()).collect::<Vec<_>>().join(","))), (400, "'id' holds at most 100 values".to_string()));
+    assert_eq!(refused_with("my", Some(&first), &format!("id={}", (1..=101).map(|id| id.to_string()).collect::<Vec<_>>().join(","))), (400, "'id' holds 1 to 100 values".to_string()));
     assert_eq!(refused_with("my", None, &format!("id={one}")), (401, "token missing".to_string()));
     assert_eq!(refused_with("admin", Some(&first), &format!("id={one}")), (403, "permission missing".to_string()));
     for table in ["message", "users", "log_api"] {
@@ -2358,7 +2408,7 @@ fn a_row_goes_with_its_parent() {
     deployment.schema(&schema(json!({POST: post, NOTE: note})).to_string());
     let message = deployment.stops(&postgres_url()).1;
     assert!(message.contains(&format!("table '{NOTE}' parent column 'post_id' needs a btree index that starts with it")), "got: {message}");
-    note["index"] = json!([{"method": "btree", "on": "post_id, id"}]);
+    note["index"] = json!([{"method": "btree", "on": "post_id, id", "where": null}]);
     deployment.schema(&schema(json!({POST: post, NOTE: note})).to_string());
     reach();
     {
@@ -2402,7 +2452,7 @@ fn a_foreign_key_electron_did_not_make_stops_startup() {
     // the schema also adds a column and an index, which a start that stops must not apply
     let mut note = table(vec![key, column("post_id", "bigint", true, None), column("text", "text", false, None)]);
     note["primary_key"] = json!(["id"]);
-    note["index"] = json!([{"method": "btree", "on": "post_id, id"}]);
+    note["index"] = json!([{"method": "btree", "on": "post_id, id", "where": null}]);
     note["parent"] = json!([{"column": "post_id", "table": POST}]);
     let deployment = Deployment::new("foreign");
     deployment.schema(&schema(json!({POST: post, NOTE: note})).to_string());
@@ -2808,6 +2858,15 @@ fn rows_are_written_later_where_the_access_file_buffers_the_table() {
     assert_eq!(refused(PORT, "POST", "/my/object-create/test?mode=later", Some(&token), json!({"title": mark})), (400, "'mode' is now or buffer".to_string()));
     assert_eq!(refused(PORT, "POST", "/my/object-create/test?mode=buffer", Some(&token), json!({"title": mark, "nothing": 1})).0, 400);
     assert_eq!(refused(PORT, "POST", "/public/object-create/test?mode=buffer", None, json!({"title": mark})), (400, "table 'test' is not written later here: its entry in access.json has no buffer_rows".to_string()));
+    // a column that holds no null and has no default (`title`), left out or sent as null, is
+    // refused as it arrives, in the words of a create written at once: nothing is "buffered" and dropped later
+    let at_once = refused(PORT, "POST", "/my/object-create/test", Some(&token), json!({"description": mark}));
+    assert_eq!(at_once, (400, "'title' cannot be null".to_string()));
+    assert_eq!(refused(PORT, "POST", "/my/object-create/test?mode=buffer", Some(&token), json!({"description": mark})), at_once);
+    assert_eq!(refused(PORT, "POST", "/my/object-create/test?mode=buffer", Some(&token), json!({"title": null, "description": mark})), at_once);
+    assert_eq!(refused(PORT, "POST", "/my/object-create/test?mode=buffer", Some(&token), json!({"obj_list": [{"title": mark, "description": "a"}, {"title": null, "description": "b"}]})), at_once);
+    std::thread::sleep(std::time::Duration::from_millis(300));
+    assert_eq!(written(), 0);
 
     // the third row makes three waiting, the table's number: the worker writes them together at
     // once, each with its creator. One of them is
@@ -3171,4 +3230,187 @@ fn a_logout_ends_the_tokens_made_before_it() {
     assert_eq!(call(PORT, "GET", "/my/profile", Some(&third_access), Value::Null).0, 200);
 
     sql(&format!("BEGIN; ALTER TABLE users DISABLE TRIGGER electron_delete_disabled; DELETE FROM users WHERE id IN ({id}, {other_id}, {third_id}); ALTER TABLE users ENABLE TRIGGER electron_delete_disabled; COMMIT"));
+}
+
+// A column a project adds to `users` is closed until `access.json` opens it: neither update
+// route takes it (a user wrote their own tenant, and joined another, while these were block
+// lists), and another user reached by a relation under /my is shown by the columns allowed alone.
+#[test]
+fn a_column_added_to_users_is_closed_until_the_access_file_opens_it() {
+    const PORT: u16 = 8089;
+    const CLEAN: &str = "DROP TABLE IF EXISTS electron_test_doc; ALTER TABLE IF EXISTS users DROP COLUMN IF EXISTS electron_test_company_id";
+    sql(CLEAN);
+    let deployment = Deployment::new("users_allow");
+    let mut doc = table(vec![json!({"name": "id", "datatype": "bigint", "is_not_null": true, "default": null, "identity": "always", "old_name": null}), column("created_by_id", "bigint", false, None), column("shared_with_id", "bigint", false, None), column("title", "text", true, None)]);
+    doc["primary_key"] = json!(["id"]);
+    let mut files = schema(json!({"electron_test_doc": doc}));
+    files["extend"] = json!({"users": {"column": [column("electron_test_company_id", "bigint", false, None)], "unique": [], "index": [], "check": []}});
+    deployment.schema(&files.to_string());
+    let mut access = json!({
+        "POST /my/object-create/{table}": {"electron_test_doc": {"blocked_column": []}},
+        "GET /my/object-read/{table}": {"electron_test_doc": {"blocked_column": [], "owner_column": ["created_by_id", "shared_with_id"]}, "users": {"blocked_column": ["password"]}},
+    });
+    // a block list for another user's row is refused, and the refusal says what to write
+    deployment.access(&access.to_string());
+    let message = deployment.stops(&postgres_url()).1;
+    assert!(message.contains(r#"'access.json': 'GET /my/object-read/{table}': table 'users' is shown to others here, so it names allowed_column, the only columns answered, and no blocked_column: write {"users": {"allowed_column": ["id", "name"]}}"#), "got: {message}");
+    access["GET /my/object-read/{table}"]["users"] = json!({"allowed_column": ["id", "name"]});
+    // so is one for a route that changes a user's row, and a column that has its own route among the allowed
+    access["PUT /my/profile-update"] = json!({"users": {"blocked_column": ["username", "password", "role", "permissions", "deactivated_at", "deactivated_by_id", "deactivated_reason"]}});
+    access["PUT /admin/user-update"] = json!({"users": {"allowed_column": ["name", "permissions"]}});
+    deployment.access(&access.to_string());
+    let message = deployment.stops(&postgres_url()).1;
+    assert!(message.contains(r#"'access.json': 'PUT /my/profile-update': table 'users' is changed here, so it names allowed_column, the only columns the route takes, and no blocked_column: write {"users": {"allowed_column": ["name", "email", "mobile"]}}"#), "got: {message}");
+    access.as_object_mut().unwrap().remove("PUT /my/profile-update");
+    deployment.access(&access.to_string());
+    let message = deployment.stops(&postgres_url()).1;
+    assert!(message.contains("'access.json': 'PUT /admin/user-update': table 'users' cannot allow 'permissions' (it has its own route)"), "got: {message}");
+    access.as_object_mut().unwrap().remove("PUT /admin/user-update");
+    deployment.access(&access.to_string());
+
+    let mark = format!("electron_test_allow_{}", std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos());
+    let company = |id: i64| sql(&format!("SELECT coalesce(electron_test_company_id::text, 'none') FROM users WHERE id = {id}"))[0].clone();
+    let (first, first_id, second, second_id);
+    {
+        let _server = deployment.serve(PORT);
+        let signup = |name: &str| {
+            let (code, pair) = call(PORT, "POST", "/signup", None, json!({"username": format!("{mark}_{name}"), "password": "password-1", "role": 2}));
+            assert_eq!(code, 200, "{pair}");
+            let token = pair["message"]["access_token"].as_str().unwrap().to_string();
+            let id = call(PORT, "PUT", "/my/profile-update", Some(&token), json!({"name": format!("Name {name}"), "email": format!("{name}@example.com"), "mobile": "9876543210"})).1["message"]["id"].as_i64().unwrap();
+            (token, id)
+        };
+        ((first, first_id), (second, second_id)) = (signup("a"), signup("b"));
+        let admin = root_token(PORT);
+        // as shipped, the new column is taken from nobody: not from the user themselves, not from an admin
+        assert_eq!(refused(PORT, "PUT", "/my/profile-update", Some(&first), json!({"electron_test_company_id": 7})), (400, "'electron_test_company_id' is not accepted".to_string()));
+        assert_eq!(refused(PORT, "PUT", "/my/profile-update", Some(&first), json!({"parent_id": second_id})), (400, "'parent_id' is not accepted".to_string()));
+        assert_eq!(refused(PORT, "PUT", "/admin/user-update", Some(&admin), json!({"id": first_id, "electron_test_company_id": 7})), (400, "'electron_test_company_id' is not accepted".to_string()));
+        assert_eq!(company(first_id), "none");
+        // the API list shows what each takes
+        let (_, list) = call(PORT, "GET", "/openapi.json", None, Value::Null);
+        let fields = |path: &str| list["paths"][path]["put"]["requestBody"]["content"]["application/json"]["schema"]["properties"].as_object().unwrap().keys().cloned().collect::<Vec<_>>();
+        assert_eq!((fields("/my/profile-update"), fields("/admin/user-update")), (vec!["name".to_string(), "email".to_string(), "mobile".to_string()], vec!["id".to_string(), "name".to_string(), "email".to_string(), "mobile".to_string(), "parent_id".to_string()]));
+
+        // a row the second user shares with the first: the first reads it, and its maker through a
+        // relation, by the columns allowed and no other (it was the whole row but the password)
+        let (code, made) = call(PORT, "POST", "/my/object-create/electron_test_doc", Some(&second), json!({"title": mark, "shared_with_id": first_id}));
+        assert_eq!(code, 200, "{made}");
+        let relation = r#"[{"table":"users","from":"created_by_id","to":"id","take":"row"}]"#;
+        let (code, found) = call(PORT, "GET", &with_query("/my/object-read/electron_test_doc", &[("owner", "shared_with_id"), ("column", "title"), ("relation", relation)]), Some(&first), Value::Null);
+        assert_eq!((code, &found["message"]["rows"]), (200, &json!([{"title": mark, "users": {"id": second_id, "name": "Name b"}}])), "{found}");
+        for hidden in ["email", "mobile", "permissions", "deactivated_reason", "electron_test_company_id", "password"] {
+            let relation = format!(r#"[{{"table":"users","from":"created_by_id","to":"id","take":"row","column":"id,{hidden}"}}]"#);
+            assert_eq!(refused(PORT, "GET", &with_query("/my/object-read/electron_test_doc", &[("owner", "shared_with_id"), ("relation", &relation)]), Some(&first), Value::Null), (400, format!("relation: column '{hidden}' of 'users' cannot be read")));
+        }
+    }
+
+    // the project lets an admin set it, by writing it among the allowed: the owner still cannot
+    access["PUT /admin/user-update"] = json!({"users": {"allowed_column": ["name", "electron_test_company_id"]}});
+    deployment.access(&access.to_string());
+    {
+        let _server = deployment.serve(PORT);
+        let admin = root_token(PORT);
+        let (code, row) = call(PORT, "PUT", "/admin/user-update", Some(&admin), json!({"id": first_id, "electron_test_company_id": 7}));
+        assert_eq!((code, &row["message"]["electron_test_company_id"]), (200, &json!(7)), "{row}");
+        assert_eq!(refused(PORT, "PUT", "/admin/user-update", Some(&admin), json!({"id": first_id, "email": "other@example.com"})), (400, "'email' is not accepted".to_string()));
+        assert_eq!(refused(PORT, "PUT", "/my/profile-update", Some(&first), json!({"electron_test_company_id": 8})), (400, "'electron_test_company_id' is not accepted".to_string()));
+        assert_eq!((company(first_id), company(second_id)), ("7".to_string(), "none".to_string()));
+    }
+    sql(&format!("BEGIN; ALTER TABLE users DISABLE TRIGGER electron_delete_disabled; DELETE FROM users WHERE id IN ({first_id}, {second_id}); ALTER TABLE users ENABLE TRIGGER electron_delete_disabled; COMMIT"));
+    sql(CLEAN);
+}
+
+// What Postgres refuses is answered alike by every route, a built-in one and a project's own in
+// SQL: a rule by its name (a unique rule, a partial one, an exclusion rule, a check), a null by
+// its column, and a trigger's own refusal in its words. None of it is a 500.
+#[test]
+fn what_postgres_refuses_is_answered_alike_by_every_route() {
+    const PORT: u16 = 8090;
+    const CLEAN: &str = "DROP TABLE IF EXISTS electron_test_slot; DROP FUNCTION IF EXISTS electron_test_slot_guard()";
+    sql(CLEAN);
+    let deployment = Deployment::new("refused");
+    let mut slot = table(vec![json!({"name": "id", "datatype": "bigint", "is_not_null": true, "default": null, "identity": "always", "old_name": null}), column("created_by_id", "bigint", false, None), column("resource_id", "bigint", true, None), column("status", "smallint", true, Some("1")), column("code", "text", false, None)]);
+    slot["primary_key"] = json!(["id"]);
+    slot["unique"] = json!([{"column": ["code"], "where": null}, {"column": ["resource_id"], "where": "status = 1"}]);
+    slot["check"] = json!([{"name": "electron_test_slot_resource_positive", "sql": "resource_id > 0"}]);
+    let mut files = schema(json!({"electron_test_slot": slot}));
+    // what the keys cannot say is the file's own SQL, written so that it can run again
+    files["sql"] = json!({
+        "a_guard": "CREATE OR REPLACE FUNCTION electron_test_slot_guard() RETURNS trigger LANGUAGE plpgsql AS $f$ BEGIN IF NEW.code = 'forbidden' THEN RAISE EXCEPTION 'code % is not allowed', NEW.code; END IF; RETURN NEW; END $f$",
+        "b_trigger": "DROP TRIGGER IF EXISTS electron_test_slot_guard ON electron_test_slot; CREATE TRIGGER electron_test_slot_guard BEFORE INSERT OR UPDATE ON electron_test_slot FOR EACH ROW EXECUTE FUNCTION electron_test_slot_guard()",
+        "c_exclude": "DO $$ BEGIN IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conname = 'electron_test_slot_one_held') THEN ALTER TABLE electron_test_slot ADD CONSTRAINT electron_test_slot_one_held EXCLUDE USING btree (resource_id WITH =) WHERE (status = 2); END IF; END $$",
+    });
+    deployment.schema(&files.to_string());
+    deployment.access(&json!({"POST /admin/object-create/{table}": {"electron_test_slot": {"blocked_column": []}}, "PUT /admin/object-update/{table}": {"electron_test_slot": {"blocked_column": []}}, "GET /admin/object-read/{table}": {"electron_test_slot": {"blocked_column": []}}}).to_string());
+    let mut api: Value = serde_json::from_str(&api_unlogged()).unwrap();
+    api["POST /slot"] = json!({"id": 1000, "is_active": true, "is_token": true, "role": null, "is_permission": false, "user_check_mode": "token", "rate_limit": null, "is_log": false, "cache": null, "sql": "slot_add", "code": null, "is_one_row": true,
+        "input": {"resource_id": {"datatype": "bigint", "is_required": false}, "status": {"datatype": "smallint", "is_required": false}, "code": {"datatype": "text", "is_required": false}}});
+    deployment.api(&api.to_string());
+    std::fs::create_dir_all(deployment.folder.join("sql")).unwrap();
+    std::fs::write(deployment.folder.join("sql").join("slot_add.sql"), "INSERT INTO electron_test_slot (resource_id, status, code) VALUES (:resource_id, coalesce(:status, 1), :code) RETURNING id").unwrap();
+    let _server = deployment.serve(PORT);
+    let admin = root_token(PORT);
+    // each row is asked of the built-in create and of the project's own route: the two answer alike
+    let both = |body: Value| {
+        let built_in = refused(PORT, "POST", "/admin/object-create/electron_test_slot", Some(&admin), body.clone());
+        let own = refused(PORT, "POST", "/slot", Some(&admin), body.clone());
+        assert_eq!(built_in, own, "{body}");
+        built_in
+    };
+    assert_eq!(call(PORT, "POST", "/admin/object-create/electron_test_slot", Some(&admin), json!({"resource_id": 1, "code": "a"})).0, 200);
+    assert_eq!(call(PORT, "POST", "/slot", Some(&admin), json!({"resource_id": 2, "status": 2, "code": "b"})).0, 200);
+    assert_eq!(both(json!({"resource_id": 5, "code": "a"})), (409, "already exists: electron_test_slot_code_unique".to_string()));
+    assert_eq!(both(json!({"resource_id": 1, "code": "c"})), (409, "already exists: electron_test_slot_resource_id_where_status_1_unique".to_string()));
+    assert_eq!(both(json!({"resource_id": 2, "status": 2, "code": "d"})), (409, "conflicts with another row: electron_test_slot_one_held".to_string()));
+    assert_eq!(both(json!({"resource_id": 0, "code": "e"})), (400, "check failed: electron_test_slot_resource_positive".to_string()));
+    assert_eq!(both(json!({"code": "f"})), (400, "'resource_id' cannot be null".to_string()));
+    assert_eq!(both(json!({"resource_id": 9, "code": "forbidden"})), (400, "code forbidden is not allowed".to_string()));
+    // a value past its datatype is Postgres's to say, in its words: 400 from both
+    for route in ["/admin/object-create/electron_test_slot", "/slot"] {
+        let (code, message) = refused(PORT, "POST", route, Some(&admin), json!({"resource_id": 9, "status": 99999, "code": "g"}));
+        assert!(code == 400 && message.contains("smallint"), "{route}: {message}");
+    }
+    // an update meets the same rules: the trigger's refusal and the exclusion rule
+    let id = sql("SELECT id FROM electron_test_slot WHERE code = 'a'")[0].parse::<i64>().unwrap();
+    assert_eq!(refused(PORT, "PUT", "/admin/object-update/electron_test_slot", Some(&admin), json!({"id": id, "code": "forbidden"})), (400, "code forbidden is not allowed".to_string()));
+    assert_eq!(refused(PORT, "PUT", "/admin/object-update/electron_test_slot", Some(&admin), json!({"id": id, "resource_id": 2, "status": 2})), (409, "conflicts with another row: electron_test_slot_one_held".to_string()));
+    assert_eq!(sql("SELECT count(*) FROM electron_test_slot"), ["2"]);
+    drop(_server);
+    sql(CLEAN);
+}
+
+// A server that only reads (`config_is_read_only`) refuses every write of a user's row as it
+// refuses a write of any table: 403, in the same words. (Each was a 500.)
+#[test]
+fn a_read_only_server_refuses_every_write_of_a_user_the_same_way() {
+    const PORT: u16 = 8059;
+    let mut deployment = Deployment::new("read_only_users");
+    deployment.schema(include_str!("../schema.json"));
+    // the tables are there before a server that applies nothing is started
+    deployment.starts(PORT);
+    deployment.is_read_only = true;
+    let _server = deployment.serve(PORT);
+    let nothing = (403, "nothing is written here (config_is_read_only)".to_string());
+    // logging in only reads, so it works; signing up writes
+    let admin = root_token(PORT);
+    assert_eq!(refused(PORT, "POST", "/signup", None, json!({"username": "electron_test_read_only", "password": "password-1", "role": 2})), nothing);
+    assert_eq!(call(PORT, "GET", "/my/profile", Some(&admin), Value::Null).0, 200);
+    for (method, path, body) in [
+        ("PUT", "/my/profile-update", json!({"name": "x"})),
+        ("PUT", "/my/username-update", json!({"username": "electron_test_read_only"})),
+        ("PUT", "/my/password-update", json!({"password": "password-2"})),
+        ("PUT", "/my/account-deactivate", json!({"reason": "x"})),
+        ("POST", "/my/logout", json!({})),
+        ("POST", "/admin/user-create", json!({"username": "electron_test_read_only", "password": "password-1", "role": 2})),
+        ("PUT", "/admin/user-update", json!({"id": 1, "name": "x"})),
+        ("PUT", "/admin/user-password-update", json!({"id": 1, "password": "password-2"})),
+        ("PUT", "/admin/user-deactivate", json!({"id": 1, "reason": "x"})),
+        ("PUT", "/admin/user-activate", json!({"id": 1})),
+        ("PUT", "/admin/user-logout", json!({"id": 1})),
+        ("POST", "/my/object-create/test", json!({"title": "x"})),
+    ] {
+        assert_eq!(refused(PORT, method, path, Some(&admin), body), nothing, "{method} {path}");
+    }
+    assert_eq!(sql("SELECT count(*) FROM users WHERE username = 'electron_test_read_only'"), ["0"]);
 }

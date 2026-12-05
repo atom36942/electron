@@ -117,9 +117,9 @@ const PAGE: Input = Input { file: None, path: &[text("name", true)], body: None,
 const STATIC_FILE: Input = Input { file: None, path: &[text("path", true)], body: None, query: &[], is_bearer: false };
 const PGWEB: Input = Input { file: None, path: &[], body: Some(Body { field: &[text("action", true)], is_open: true }), query: &[], is_bearer: false };
 const USER_ID: Field = Field { name: "id", kind: Kind::Int, is_required: true, default: None, options: &[] };
-// What the two update routes of `users` take: every column of `schema.json` that Electron does
-// not fill itself and `access.json` does not block for the route, each of its own kind (an admin
-// also names the user by `id`). Known only once the files are read, so set at startup.
+// What the two update routes of `users` take: the columns `access.json` allows for the route
+// (`allowed_column`), each of its own kind (an admin also names the user by `id`). Known only
+// once the files are read, so set at startup.
 static MY_PROFILE_FIELD: std::sync::OnceLock<&'static [Field]> = std::sync::OnceLock::new();
 static ADMIN_USER_FIELD: std::sync::OnceLock<&'static [Field]> = std::sync::OnceLock::new();
 
@@ -193,7 +193,7 @@ const OBJECT_IMPORT: Input = Input { file: Some("text/csv"), path: &[text("table
 const OBJECT_EXPORT: Input = Input { file: None, path: &[text("table", true)], query: &[COLUMN, FILTER, ORDER, EXPORT_LIMIT], body: None, is_bearer: false };
 const MY_OBJECT_EXPORT: Input = Input { file: None, path: &[text("table", true)], query: &[OWNER_FIELD, COLUMN, FILTER, ORDER, EXPORT_LIMIT], body: None, is_bearer: false };
 // One new row of a table: the table in the path, its columns in the body. Which columns depends
-// on the table, so the body is checked against the table's own fields (`object::Creatable`).
+// on the table, so the body is checked against the table's own fields (`object::Writable`).
 // `mode=buffer`: written later with other rows, where the table's entry in access.json has `buffer_rows`.
 const OBJECT_CREATE: Input = Input { file: None, path: &[text("table", true)], query: &[Field { name: OBJECT_MODE_KEY, kind: Kind::Text, is_required: false, default: Some(Unsent::Fixed(OBJECT_MODE_NOW)), options: &crate::constant::OBJECT_MODE }], body: Some(Body { field: &[], is_open: true }), is_bearer: false };
 // A row that is there: the table's key (`id`) in the body with the columns to change. On /my,
@@ -697,7 +697,7 @@ async fn admin_query_export(State(app): State<App>, body: String) -> Answer {
     crate::function::query::export(&app, input.text("query")).await
 }
 
-// Another user's columns, every one that is not blocked; answers their row as it is now.
+// Another user's columns, the ones the route's entry allows; answers their row as it is now.
 async fn admin_user_update(State(app): State<App>, Extension(user): Extension<User>, body: String) -> Answer {
     let input = admin_user_update_input().read(&body)?;
     let id = input.int("id");
@@ -838,23 +838,29 @@ mod tests {
         }
     }
 
-    // An admin's fields follow schema.json: a column added to `users` is there with no code, and
-    // a blocked one never is.
+    // The fields of the two user updates are the columns their entries allow, each of its
+    // column's kind: a column added to `users` is a field once the entry names it, with no code,
+    // and never before.
     #[test]
-    fn an_admin_changes_every_users_column_that_is_not_blocked() {
+    fn a_users_update_takes_the_columns_its_entry_allows() {
         let text = crate::core::repo_schema().replace(r#"{"name":"parent_id","datatype":"bigint","#, r#"{"name": "city", "datatype": "text", "is_not_null": false, "default": null, "identity": null, "old_name": null}, {"name": "tags", "datatype": "text[]", "is_not_null": false, "default": null, "identity": null, "old_name": null}, {"name": "parent_id", "datatype": "bigint","#);
         let schema = crate::postgres::schema::read(&text).expect("the schema with two more columns is accepted");
-        let access = crate::function::access::parse(&crate::core::repo_access(), &schema).expect("the repo's access.json is accepted");
+        let names = |access: &crate::function::access::Access, route: &str, first: &[Field]| users_update_fields(&schema, access, route, first).iter().map(|field| field.name).collect::<Vec<_>>();
+        let shipped = crate::function::access::parse(&crate::core::repo_access(), &schema).expect("the repo's access.json is accepted");
+        assert_eq!(names(&shipped, crate::function::access::MY_PROFILE_UPDATE, &[]), ["name", "email", "mobile"]);
+        assert_eq!(names(&shipped, crate::function::access::ADMIN_USER_UPDATE, &[USER_ID]), ["id", "name", "email", "mobile", "parent_id"]);
+        let mut whole: serde_json::Value = serde_json::from_str(&crate::core::repo_access()).unwrap();
+        whole[crate::function::access::ADMIN_USER_UPDATE] = serde_json::json!({"users": {"allowed_column": ["name", "city", "tags", "parent_id"]}});
+        let access = crate::function::access::parse(&whole.to_string(), &schema).expect("the changed access.json is accepted");
         let fields = users_update_fields(&schema, &access, crate::function::access::ADMIN_USER_UPDATE, &[USER_ID]);
         let kind = |name: &str| fields.iter().find(|field| field.name == name).map(|field| field.kind);
         assert!(kind("id") == Some(Kind::Int) && fields[0].is_required);
         assert!(kind("city") == Some(Kind::Text) && kind("tags") == Some(Kind::List));
-        assert!(kind("parent_id") == Some(Kind::Int) && kind("name") == Some(Kind::Text));
-        for blocked in crate::constant::SYSTEM_COLUMN.iter().filter(|name| **name != "id").chain(&crate::constant::USERS_SYSTEM_COLUMN).chain(&crate::constant::USERS_UPDATE_BLOCKED_COLUMN) {
-            assert!(kind(blocked).is_none(), "{blocked}");
+        assert!(kind("parent_id") == Some(Kind::Int) && kind("name") == Some(Kind::Text) && kind("email").is_none());
+        for never in crate::constant::SYSTEM_COLUMN.iter().filter(|name| **name != "id").chain(&crate::constant::USERS_SYSTEM_COLUMN).chain(&crate::constant::USERS_OWN_ROUTE_COLUMN) {
+            assert!(kind(never).is_none(), "{never}");
         }
-        // the owner takes the same columns but the ones the file blocks for them, and no id
-        let fields = users_update_fields(&schema, &access, crate::function::access::MY_PROFILE_UPDATE, &[]);
-        assert_eq!(fields.iter().map(|field| field.name).collect::<Vec<_>>(), ["name", "email", "mobile", "city", "tags"]);
+        // the owner's fields are their own entry's: what an admin was given is not theirs
+        assert_eq!(names(&access, crate::function::access::MY_PROFILE_UPDATE, &[]), ["name", "email", "mobile"]);
     }
 }

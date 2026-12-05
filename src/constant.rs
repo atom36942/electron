@@ -82,7 +82,7 @@ tunable! {
     ROUTE_FILE_MB_MAX route_file_mb_max: usize = 10, 1, 100, "MB";
 }
 
-// Set once, at startup, before anything reads a value (`tune`, from `main`); never changed after.
+// Set once, at startup, before anything reads a value (`tune`, from `start::run`); never changed after.
 // Where it was not set (the unit tests), every value is its default.
 static TUNED: std::sync::OnceLock<Tuned> = std::sync::OnceLock::new();
 
@@ -214,7 +214,7 @@ pub const POSTGRES_COLUMN_FORBIDDEN: [&str; 2] = ["deleted_at", "deleted_by_id"]
 // pages: each at /page/<name>, the ones packed inside the program and the project's own;
 // `config_root_page` names the one `/` serves, or ROOT_PAGE_NONE
 pub const ROOT_PAGE_NONE: &str = "none";
-// a project's own routes (`function/route.rs`): the folder their statements are in, the keys that
+// a project's own routes (`function/route.rs`, `function/statement.rs`): the folder their statements are in, the keys that
 // say a route's work (null on every route of Electron's), the names Electron gives a statement,
 // the ids they start at (the ones below are Electron's), the paths they may not be under, and how
 // long a statement may be
@@ -307,10 +307,10 @@ pub const DEACTIVATED_BY_DATATYPE: &str = "bigint";
 // `last_active_at` is written when the profile is opened, at most once in this long: opening it again sooner only reads
 pub const USERS_LAST_ACTIVE_SEC: i32 = 60;
 pub const USERS_SYSTEM_COLUMN: [&str; 3] = ["password_changed_at", "session_ended_at", "last_active_at"];
-// What `access.json` must block on `users` for the two update routes (/my/profile-update,
+// What `access.json` can never allow on `users` for the two update routes (/my/profile-update,
 // /admin/user-update): each has its own route (the login name, the password, the role, the
-// permissions, deactivating and activating), so the server does not start when one is missing there.
-pub const USERS_UPDATE_BLOCKED_COLUMN: [&str; 7] = ["username", "password", "role", "permissions", "deactivated_at", "deactivated_by_id", "deactivated_reason"];
+// permissions, deactivating and activating), so the server does not start when one is allowed there.
+pub const USERS_OWN_ROUTE_COLUMN: [&str; 7] = ["username", "password", "role", "permissions", "deactivated_at", "deactivated_by_id", "deactivated_reason"];
 
 // token (how long each lives is tunable: ACCESS_TOKEN_EXPIRE_SEC, REFRESH_TOKEN_EXPIRE_SEC)
 // a token made up to this long before a password change or a logout still works: the two clocks
@@ -385,10 +385,11 @@ pub const MONITOR_GROUP: [(&str, &str, &str); 3] = [("day", "6 days", "1 day"), 
 // the memory held is written down this often, and this many times are kept (a day)
 pub const MEMORY_SAMPLE_SEC: u64 = 60;
 pub const MEMORY_HISTORY_MAX: usize = 1440;
-// what `access.json` must block on `users` for every route that reads it
+// what no route reads of `users`: `access.json` must block it, and cannot allow it, wherever `users` is read
 pub const USERS_READ_BLOCKED_COLUMN: [&str; 1] = ["password"];
-// what /public/user-read and /private/user-read read of `users`: never a deactivated user
-// (`{t}` is the table's name in the statement)
+// what a route that shows users to others reads of `users` (a user read or an object read of
+// /public and /private, an object read of /my): never a deactivated user (`{t}` is the table's
+// name in the statement)
 pub const USERS_ACTIVE_ONLY: &str = "{t}.\"deactivated_at\" IS NULL";
 
 // api

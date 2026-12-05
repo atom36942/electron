@@ -24,7 +24,7 @@ cargo install --git https://github.com/atom36942/electron --tag v3.0.0
 | `schema.json` | Your tables and what you add to Electron's tables |
 | `meta.json` | `{"label": {}}` to start. The words for your codes, and any key of your own; `/info` sends it whole |
 | `api.json` | `{}` to start. A route of Electron's you want to change, or a route of your own |
-| `access.json` | `{}` to start. Which of your tables each route reaches, and which columns it leaves out |
+| `access.json` | `{}` to start. Which of your tables each route reaches, and which of their columns |
 | `static/` | Your pages and any other static file (optional) |
 | `sql/` | The statements of your own routes (optional) |
 | `AGENTS.md` | One line for your AI agent (see below) |
@@ -78,7 +78,13 @@ To work on Electron itself, clone this repo and use `cargo run --release` in it:
 
 Install the newer version with the same command and start again; a project with code changes the `tag` in its `Cargo.toml` and builds. Your files change only when a major version says so: what a new version adds to Electron's tables and routes comes with it, and `electron schema-plan` shows what the start would change in the database first.
 
-From 2.x to 3.0.0, in `api.json`: each route of your own gets the key `code` (`null`), and each value of its `input` is written `{"datatype": "...", "is_required": false}`.
+From 2.x to 3.0.0:
+
+- `api.json`: each route of your own gets the key `code` (`null`), and each value of its `input` is written `{"datatype": "...", "is_required": false}`.
+- `schema.json`: each index gets the key `where` (`null`), and a unique rule is written `{"column": ["code", "type"], "where": null}` in place of `["code", "type"]`.
+- `access.json`: `users` names `allowed_column` under `PUT /my/profile-update`, `PUT /admin/user-update` and `GET /my/object-read/{table}`. If you did not write these entries, nothing changes for you, except that a column you added to `users` is no longer taken by the two updates until you write it there.
+
+[GUIDE.md](GUIDE.md) has the whole list under Upgrading.
 
 ## What you get
 
@@ -105,7 +111,7 @@ From 2.x to 3.0.0, in `api.json`: each route of your own gets the key `code` (`n
         {"name": "status", "datatype": "smallint", "is_not_null": true, "default": "1", "identity": null, "old_name": null},
         {"name": "title", "datatype": "text", "is_not_null": true, "default": null, "identity": null, "old_name": null}
       ],
-      "primary_key": ["id"], "unique": [], "index": [{"method": "btree", "on": "status, id"}], "check": [],
+      "primary_key": ["id"], "unique": [], "index": [{"method": "btree", "on": "status, id", "where": null}], "check": [],
       "parent": [], "is_update_disabled": false, "is_delete_disabled": false
     }
   },
@@ -122,6 +128,8 @@ From 2.x to 3.0.0, in `api.json`: each route of your own gets the key `code` (`n
 - `table`: your own tables, whole.
 - `extend`: what you add to a table of Electron's. You cannot change or remove what Electron has there.
 - `parent` (on a table): its rows belong to a row of another table, as `[{"column": "task_id", "table": "task"}]` on a comment. A key no row has is refused, and the rows are removed with the row they belong to.
+- `unique` (on a table): `[{"column": ["code"], "where": null}]`. `where` on a unique rule and on an index is `null`, or a condition: the rule or the index then holds only the rows that meet it (`"status = 1"`).
+- `sql`: SQL of your own for what the keys cannot say (an exclusion rule, a view). It runs at every start, after everything else, so write it so that it can run again.
 
 ## Everything else
 
@@ -152,6 +160,8 @@ A table is reached only by the routes it is written under in `access.json`. A ro
   "GET /private/user-read":           {"users": {"allowed_column": ["id", "username", "name", "city"]}}
 }
 ```
+
+A table names the columns a route leaves out (`blocked_column`), so a column you add is open there. `users` is the other way round wherever a user is shown to someone else or their row is changed: it names the only columns answered or taken (`allowed_column`), so a column you add to `users` is closed until you write it. The generic routes know three answers to "which rows": everyone's (`/public`, `/private`), my own (`/my`, by the `owner_column`), all (`/admin`). A rule that depends on another table, such as "the members of this project", is a route of your own in SQL. [GUIDE.md](GUIDE.md) has a security checklist to go through before the first user logs in.
 
 ## Routes
 
@@ -254,7 +264,7 @@ A route that reads a table takes the same keys in its query string: `column`, `f
 GET /admin/user-read?column=id,username,role&filter=[["role","in",[2,3]],["username","ilike","%ra%"]]&order=created_at desc&limit=50
 ```
 
-The answer is `{"rows": [...], "after": "..."}`; send `after` back to get the next page.
+The answer is `{"rows": [...], "after": "..."}`; send `after` back to get the next page. [GUIDE.md](GUIDE.md) lists every key and every filter operator, and how rows are counted, written, switched off and imported.
 
 A sixth key, `relation`, brings data from another table into each row: a post's author, its last comments, how many likes it has.
 

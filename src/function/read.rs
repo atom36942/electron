@@ -571,13 +571,7 @@ pub async fn groups(pool: &Pool, table: &Table, request: &GroupRequest) -> Resul
     // every matching row is read, so the call is bounded by time: past it, it is stopped on the server too
     let cancel = client.cancel_token();
     let found = match tokio::time::timeout(std::time::Duration::from_secs(GROUP_TIMEOUT_SEC), crate::postgres::rows(&client, &plan.sql, &values)).await {
-        Ok(found) => found.map_err(|error| match error.as_db_error() {
-            Some(database) if database.code().code().starts_with("22") => Failure::new(StatusCode::BAD_REQUEST, database.message().to_string()),
-            _ => {
-                eprintln!("electron: read: {error}");
-                Failure::new(StatusCode::INTERNAL_SERVER_ERROR, "something went wrong")
-            }
-        })?,
+        Ok(found) => found.map_err(|error| crate::router::response::refused("read", &error))?,
         Err(_) => {
             let _ = cancel.cancel_query(crate::postgres::tls()).await;
             return Err(Failure::new(StatusCode::GATEWAY_TIMEOUT, format!("the read was stopped after {GROUP_TIMEOUT_SEC} seconds: narrow it with a filter")));
@@ -612,15 +606,8 @@ pub async fn rows(shared: &std::sync::Arc<crate::postgres::Shared>, tables: &Tab
     if asked.as_ref().is_err_and(tokio_postgres::Error::is_closed) {
         asked = crate::postgres::rows(&*shared.read(&plan.sql).await.map_err(unreachable)?, &plan.sql, &values).await;
     }
-    let found = asked.map_err(|error| match error.as_db_error() {
-        // a value Postgres cannot turn into the column's type: its own words say which and why
-        Some(database) if database.code().code().starts_with("22") => Failure::new(StatusCode::BAD_REQUEST, database.message().to_string()),
-        _ if error.is_closed() => unreachable(error.to_string()),
-        _ => crate::router::response::stopped(&error).unwrap_or_else(|| {
-            eprintln!("electron: read: {error}");
-            Failure::new(StatusCode::INTERNAL_SERVER_ERROR, "something went wrong")
-        }),
-    })?;
+    // (a value Postgres cannot turn into the column's type: its own words say which and why)
+    let found = asked.map_err(|error| crate::router::response::refused("read", &error))?;
 
     let page = &found[..found.len().min(plan.limit)];
     let mut answer = Vec::with_capacity(page.len() * 256 + 64);

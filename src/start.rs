@@ -94,6 +94,11 @@ pub async fn run(project: Project) {
             }
             Err(errors) => stop(&errors),
         }
+        // the file's own SQL is no change of the plan: it runs at every start, after everything above
+        if !postgres_schema.sql.is_empty() {
+            println!("electron: schema plan: 'sql' of {} runs after that, at every start, in this order (not tried here: a start says what Postgres refuses):", constant::SCHEMA_FILE);
+            postgres_schema.sql.iter().for_each(|(name, statement)| println!("  {name}: {}", statement.split_whitespace().collect::<Vec<_>>().join(" ")));
+        }
         return;
     }
 
