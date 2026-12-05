@@ -27,7 +27,7 @@ You need Rust (to install the program once) and a Postgres database.
 1. Install Electron at a version:
 
 ```bash
-cargo install --git https://github.com/atom36942/electron --tag v3.1.0 electron
+cargo install --git https://github.com/atom36942/electron --tag v3.1.1 electron
 ```
 
 2. Make a folder for the project with these files (this repo's own `schema.json`, `meta.json`, `api.json` and `access.json` are an empty project to copy from):
@@ -223,7 +223,7 @@ Write a route in SQL whenever one statement does the job. When it cannot (a call
 ```toml
 # Cargo.toml
 [dependencies]
-electron = { git = "https://github.com/atom36942/electron", tag = "v3.1.0" }
+electron = { git = "https://github.com/atom36942/electron", tag = "v3.1.1" }
 ```
 
 ```rust
