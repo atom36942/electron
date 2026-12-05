@@ -20,6 +20,10 @@ pub async fn run(project: Project) {
             for (name, text) in [(constant::SCHEMA_FILE, core::SCHEMA), (constant::API_FILE, core::API), (constant::ACCESS_FILE, core::ACCESS), (constant::META_FILE, core::META)] {
                 println!("# {name}: what Electron {} holds, which every project inherits\n{}\n", env!("CARGO_PKG_VERSION"), text.trim_end());
             }
+            // and the statements of its routes in SQL, each under the name its entry gives as `sql`
+            for (name, text) in core::STATEMENT {
+                println!("# {name}.sql: the statement of the route of Electron's whose entry names it\n{}\n", text.trim_end());
+            }
             return;
         }
         Some(constant::COMMAND_GUIDE) => {

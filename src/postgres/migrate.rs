@@ -16,10 +16,17 @@ const TRIGGER_TRUNCATE_DISABLED: &str = "electron_truncate_disabled";
 const TRIGGER_UPDATE_DISABLED: &str = "electron_update_disabled";
 const TRIGGER_DELETE_DISABLED: &str = "electron_delete_disabled";
 const TRIGGERS: [&str; 4] = [TRIGGER_UPDATED_AT_SET, TRIGGER_TRUNCATE_DISABLED, TRIGGER_UPDATE_DISABLED, TRIGGER_DELETE_DISABLED];
-const FUNCTIONS: &str = "
+const GUARD_FUNCTIONS: &str = "
 CREATE OR REPLACE FUNCTION electron_updated_at_set() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN NEW.updated_at = now(); RETURN NEW; END $$;
 CREATE OR REPLACE FUNCTION electron_refuse() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RAISE EXCEPTION '%: %', TG_TABLE_NAME, TG_ARGV[0]; END $$;
 ";
+
+// The functions Electron makes in every database, written again at every start: the two of the
+// guards, and the one a statement refuses with (`electron_refuse(code, message)`, which shares
+// its name with the guards' and differs by what it takes: `response::refuse_function`).
+fn functions() -> String {
+    format!("{GUARD_FUNCTIONS}{}\n", crate::router::response::refuse_function())
+}
 // Electron writes this as the comment of every index, check and parent it creates. Only what
 // carries it is ever removed: one made by anything else is left alone, like every extra column
 // and table. A check's comment goes on with its SQL, the only way to see that the SQL changed.
@@ -188,7 +195,7 @@ struct Plan {
 }
 
 async fn plan(client: &Client, schema: &Schema, state: &State) -> Result<Plan, tokio_postgres::Error> {
-    let mut plan = Plan { statements: vec![FUNCTIONS.to_string()], ..Plan::default() };
+    let mut plan = Plan { statements: vec![functions()], ..Plan::default() };
     for extension in &schema.control.extension {
         if !state.extensions.contains(extension) {
             plan.statements.push(format!("CREATE EXTENSION \"{extension}\""));
@@ -467,16 +474,22 @@ pub async fn preview(pool: &Pool, schema: &Schema) -> Result<(Vec<String>, Vec<S
         return Err(plan.errors);
     }
     // the functions every start writes again are not a change
-    let statements = plan.statements.into_iter().filter(|statement| statement != FUNCTIONS).chain(plan.indexes.into_iter().map(|(_, statement)| statement)).map(|statement| statement.trim().to_string()).collect();
+    let statements = plan.statements.into_iter().filter(|statement| *statement != functions()).chain(plan.indexes.into_iter().map(|(_, statement)| statement)).map(|statement| statement.trim().to_string()).collect();
     Ok((plan.changed, statements))
 }
 
 // Read-only mode changes nothing, so it checks instead: every table and column of the schema is
-// in the database as written.
+// in the database as written, and so is the function a statement refuses with (a route in SQL
+// that calls it would not be prepared without it).
 pub async fn verify(pool: &Pool, schema: &Schema) -> Result<(), Vec<String>> {
     let client = pool.get().await.map_err(|error| vec![format!("postgres cannot be reached: {error}")])?;
     let state = state_read(&client, schema).await.map_err(|error| vec![format!("postgres schema cannot be checked: {}", described(&error))])?;
     let mut errors = Vec::new();
+    let function = crate::router::response::REFUSE_FUNCTION;
+    let is_function_there: bool = client.query_one("SELECT to_regprocedure($1) IS NOT NULL", &[&function]).await.map_err(|error| vec![format!("postgres schema cannot be checked: {}", described(&error))])?.get(0);
+    if !is_function_there {
+        errors.push(format!("function '{function}' is not in the database: the main database's server creates it"));
+    }
     for (table_name, table) in &schema.table {
         if !state.tables.contains(table_name) {
             errors.push(format!("table '{table_name}' is in the schema but not in the database: the main database's server creates it"));

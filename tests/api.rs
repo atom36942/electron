@@ -524,6 +524,15 @@ fn schema_is_applied_and_only_adds() {
     assert!(message.contains("table 'electron_test_apply' column 'must' is in the schema but not in the database"), "got: {message}");
     assert!(message.contains("table 'electron_test_replica' is in the schema but not in the database"), "got: {message}");
     assert_eq!(sql("SELECT to_regclass('electron_test_replica')::text IS NULL"), ["t"]);
+    // the function a statement refuses with is checked too: a database no server has applied its
+    // schema to (here an empty schema of the test database) lacks it, and nothing makes it there
+    sql("CREATE SCHEMA IF NOT EXISTS electron_test_unapplied");
+    let url = postgres_url();
+    let unapplied = format!("{url}{}options=-c%20search_path%3Delectron_test_unapplied", if url.contains('?') { '&' } else { '?' });
+    let (code, message) = deployment.stops(&unapplied);
+    assert!(code == Some(1) && message.contains("function 'electron_refuse(integer, text)' is not in the database: the main database's server creates it"), "got: {message}");
+    assert_eq!(sql("SELECT count(*) FROM pg_proc WHERE pronamespace = 'electron_test_unapplied'::regnamespace"), ["0"]);
+    sql("DROP SCHEMA electron_test_unapplied");
 
     sql(CLEAN);
 }
@@ -2407,6 +2416,8 @@ fn the_schema_plan_shows_what_a_start_would_change() {
     // `electron core` prints what every project inherits: Electron's tables, routes and access
     let (code, out, _) = run("core");
     assert!(code == Some(0) && out.contains("# schema.json") && out.contains(r#""users": {"#) && out.contains("# api.json") && out.contains(r#""GET /health":"#) && out.contains("# access.json") && out.contains(r#""GET /my/profile":"#), "{out}");
+    // and the statement of each of its routes in SQL
+    assert!(out.contains("# my_message_send.sql") && out.contains("INSERT INTO message AS m"), "{out}");
     // `electron guide` prints how a project is built on this version, for the agent that builds it
     let (code, out, _) = run("guide");
     assert!(code == Some(0) && out.starts_with("# Building a project on Electron") && out.contains("## Routes (`api.json`)") && out.trim_end().ends_with(&format!("Electron {}", env!("CARGO_PKG_VERSION"))), "{out}");
@@ -2671,11 +2682,17 @@ fn a_project_adds_its_own_routes() {
     api["PUT /test/{id}/title"] = entry(1004, true, json!({"sql": "test_title", "input": {"id": taken("bigint", true, "path"), "title": taken("text", true, "body"), "suffix": taken("text", false, "query")}, "is_one_row": true}));
     api["GET /test/tagged/{code}"] = entry(1005, false, json!({"sql": "test_tagged", "input": {"code": taken("text", true, "path"), "tags": taken("text[]", true, "query")}, "is_one_row": false}));
     api["POST /test/{code}/file"] = entry(1006, true, json!({"sql": "test_file", "input": {"code": taken("text", true, "path"), "title": taken("text", false, "query"), "file": taken("file", true, "body")}, "is_one_row": true}));
+    // a statement that refuses in its own words, and one that answers what it was sent
+    api["GET /test/refuse/{code}"] = entry(1010, false, json!({"sql": "test_refuse", "input": {"code": taken("integer", true, "path"), "message": taken("text", false, "query")}, "is_one_row": false}));
+    api["POST /test/echo"] = entry(1011, false, json!({"sql": "test_echo", "input": {"amount": taken("numeric", false, "body"), "rate": taken("numeric", false, "query"), "detail": taken("jsonb", false, "body"), "day": taken("date", false, "body"), "flag": taken("boolean", false, "query"), "count": taken("bigint", false, "body")}, "is_one_row": true}));
     deployment.api(&api.to_string());
     let write = |name: &str, text: &str| {
         std::fs::create_dir_all(deployment.folder.join("sql")).unwrap();
         std::fs::write(deployment.folder.join("sql").join(name), text).unwrap();
     };
+    // no row has this code: what a statement refuses is decided once, whatever its rows
+    write("test_refuse.sql", "SELECT title FROM test WHERE code = 'electron-test-no-row-has-this'\n  AND (SELECT CASE WHEN :code = 0 THEN true ELSE electron_refuse(:code, :message) END)");
+    write("test_echo.sql", "SELECT :amount AS amount, :rate AS rate, :detail AS detail, :day AS day, :flag AS flag, :count AS count");
     write("test_add.sql", "INSERT INTO test (title, code, created_by_id, tags, tags_int, metadata) VALUES (:title, :code, :caller, :tags, :tags_int, :metadata) RETURNING id, title, created_by_id, tags, tags_int, metadata;");
     write("test_list.sql", "SELECT title -- the titles of a code\nFROM test WHERE code = :code ORDER BY id");
     write("test_title.sql", "UPDATE test SET title = :title || coalesce(:suffix, '') WHERE id = :id AND created_by_id = :caller RETURNING id, title");
@@ -2730,7 +2747,8 @@ fn a_project_adds_its_own_routes() {
     let (code, added) = call(PORT, "POST", "/test/add", Some(&token), json!({"title": "two", "code": mark, "tags": ["a", "b c", "say \"hi\", {x}"], "tags_int": [3, 4], "metadata": {"deep": ["x", 1]}}));
     assert_eq!((code, &added["message"]["tags"], &added["message"]["tags_int"], &added["message"]["metadata"]), (200, &json!(["a", "b c", "say \"hi\", {x}"]), &json!([3, 4]), &json!({"deep": ["x", 1]})), "{added}");
     let two = added["message"]["id"].as_i64().expect("the new row's id");
-    assert_eq!(refused(PORT, "POST", "/test/add", Some(&token), json!({"title": "three", "code": mark, "tags": "a"})), (400, "'tags' must be a JSON list of values ([\"a\", \"b\"])".to_string()));
+    assert_eq!(refused(PORT, "POST", "/test/add", Some(&token), json!({"title": "three", "code": mark, "tags": "a"})), (400, "'tags' must be a list".to_string()));
+    assert_eq!(refused(PORT, "POST", "/test/add", Some(&token), json!({"title": "three", "code": mark, "tags": ["a", 1], "tags_int": [1, 3_000_000_000_i64]})), (400, "'tags' must be a list (text[]); 'tags_int' must be a list (integer[])".to_string()));
     // a read takes its values from the query string; one not sent is null
     let (code, counted) = call(PORT, "GET", &format!("/test/count?code={mark}"), Some(&token), Value::Null);
     assert_eq!((code, counted["message"].clone()), (200, json!({"total": 2, "caller": id, "role": 2})));
@@ -2743,11 +2761,11 @@ fn a_project_adds_its_own_routes() {
     assert_eq!(call(PORT, "PUT", &format!("/test/{two}/title?suffix=!"), Some(&token), json!({"title": "second"})).1["message"]["title"], "second!");
     assert_eq!(refused(PORT, "PUT", &format!("/test/{two}/title?title=x"), Some(&token), json!({"suffix": "!"})), (400, "'title' is not accepted; 'suffix' is not accepted; 'title' is required".to_string()));
     assert_eq!(call(PORT, "PUT", &format!("/test/{two}/title"), Some(&token), json!({"title": "second"})), (200, json!({"status": 1, "message": {"id": two, "title": "second"}})));
-    assert_eq!(refused(PORT, "PUT", "/test/abc/title", Some(&token), json!({"title": "second"})).0, 400);
+    assert_eq!(refused(PORT, "PUT", "/test/abc/title", Some(&token), json!({"title": "second"})), (400, "'id' must be a whole number".to_string()));
     assert_eq!(refused(PORT, "PUT", &format!("/test/{two}/title"), Some(&token), json!({"title": "x", "id": 5})), (400, "'id' is not accepted".to_string()));
     // a list in a query string is a JSON list too
     assert_eq!(call(PORT, "GET", &with_query(&format!("/test/tagged/{mark}"), &[("tags", r#"["b c","none"]"#)]), None, Value::Null).1["message"], json!([{"title": "second"}]));
-    assert_eq!(refused(PORT, "GET", &with_query(&format!("/test/tagged/{mark}"), &[("tags", "{a}")]), None, Value::Null), (400, "'tags' must be a JSON list of values ([\"a\", \"b\"])".to_string()));
+    assert_eq!(refused(PORT, "GET", &with_query(&format!("/test/tagged/{mark}"), &[("tags", "{a}")]), None, Value::Null), (400, "'tags' must be a list".to_string()));
     // a required value that is not sent is refused, every one named
     assert_eq!(refused(PORT, "POST", "/test/add", Some(&token), json!({"code": null})), (400, "'title' is required; 'code' is required".to_string()));
     assert_eq!(refused(PORT, "GET", &format!("/test/tagged/{mark}"), None, Value::Null), (400, "'tags' is required".to_string()));
@@ -2775,8 +2793,31 @@ fn a_project_adds_its_own_routes() {
     // it is checked by its entry like every route, and what it is sent is checked by its input
     assert_eq!(call(PORT, "GET", &format!("/test/count?code={mark}"), None, Value::Null).0, 401);
     assert_eq!(refused(PORT, "GET", "/test/count?other=1", Some(&token), Value::Null), (400, "'other' is not accepted".to_string()));
-    let (code, message) = refused(PORT, "GET", "/test/count?type=abc", Some(&token), Value::Null);
-    assert!(code == 400 && message.contains("smallint"), "{message}");
+    // each value is checked against its datatype before the statement runs, in the words of a
+    // route in code: a value of another kind, and one of the kind that is not of the datatype
+    assert_eq!(refused(PORT, "GET", "/test/count?type=abc", Some(&token), Value::Null), (400, "'type' must be a whole number".to_string()));
+    assert_eq!(refused(PORT, "GET", "/test/count?type=40000", Some(&token), Value::Null), (400, "'type' must be a whole number (smallint)".to_string()));
+    assert_eq!(refused(PORT, "POST", "/test/echo?flag=yes", None, json!({"amount": "1.5", "count": 1.5, "day": 20260131})), (400, "'amount' must be a number; 'day' must be text; 'flag' must be true or false; 'count' must be a whole number".to_string()));
+    // a date is text, and what it says is Postgres's to read: its words
+    let (code, message) = refused(PORT, "POST", "/test/echo", None, json!({"day": "tomorrow week"}));
+    assert!(code == 400 && message.contains("date"), "{message}");
+    // what reaches Postgres is what the caller wrote: every digit of a number, in a body and in
+    // a query string, and JSON as it was sent
+    const LONG: &str = "12345678901234567890.123456789012345678901234567890";
+    let (code, echoed) = send(PORT, "POST", &format!("/test/echo?rate={LONG}&flag=true"), &[("Content-Type", "application/json")], &format!(r#"{{"amount": {LONG}, "count": 9007199254740993, "day": "2026-01-31", "detail": {{"price": 1.10, "long": {LONG}}}}}"#));
+    assert!(code == 200 && echoed.contains(&format!(r#""amount":{LONG},"rate":{LONG},"#)) && echoed.contains(r#""day":"2026-01-31","flag":true,"count":9007199254740993"#) && echoed.contains("1.10") && echoed.matches(LONG).count() == 3, "{echoed}");
+
+    // a statement refuses with a status and words of its own (`electron_refuse`): each of the
+    // four statuses it may choose, whether or not it has rows; with none it answers its rows
+    assert_eq!(call(PORT, "GET", "/test/refuse/0", None, Value::Null), (200, json!({"status": 1, "message": []})));
+    for (status, words) in [(400, "the dates are the wrong way round"), (403, "only its owner closes a task"), (404, "task not found"), (409, "50% of 'it' is taken; try $1 :other")] {
+        assert_eq!(refused(PORT, "GET", &with_query(&format!("/test/refuse/{status}"), &[("message", words)]), None, Value::Null), (status, words.to_string()));
+    }
+    // any other status is the statement's mistake, never an answer it chose: 500, without its words
+    for (path, message) in [("/test/refuse/500", Some("forged")), ("/test/refuse/503", Some("forged")), ("/test/refuse/200", Some("forged")), ("/test/refuse/401", Some("forged")), ("/test/refuse/404", None)] {
+        let pairs: Vec<(&str, &str)> = message.iter().map(|message| ("message", *message)).collect();
+        assert_eq!(refused(PORT, "GET", &with_query(path, &pairs), None, Value::Null), (500, "something went wrong".to_string()), "{path}");
+    }
     // and it is listed with what it takes: each value where it is sent, with whether it must be
     let (_, list) = call(PORT, "GET", "/openapi.json", None, Value::Null);
     assert_eq!(list["paths"]["/test/count"]["get"]["x-id"], 1000);
@@ -3063,8 +3104,13 @@ fn the_example_project_runs_its_routes_in_code_and_its_job() {
     assert_eq!(call(PORT, "PUT", &format!("/note/{note_id}/title"), Some(&token), json!({"title": "renamed"})), (200, json!({"status": 1, "message": {"id": note_id, "title": "renamed", "source": SOURCE}})));
     assert_eq!(refused(PORT, "PUT", &format!("/note/{note_id}/title"), Some(&token), json!({})), (400, "'title' is required".to_string()));
     assert_eq!(refused(PORT, "PUT", &format!("/note/{note_id}/title"), None, json!({"title": "renamed"})).0, 401);
-    // which rows a caller may change is the route's own work: another user's note is not found
-    assert_eq!(refused(PORT, "PUT", &format!("/note/{note_id}/title"), Some(&root), json!({"title": "taken"})), (404, "not found".to_string()));
+    // which rows a caller may change is the route's own work, and what it refuses it says in its
+    // own words with the status it chooses (`electron_refuse`): another user's note is not found,
+    // and a title the note already has is a conflict
+    assert_eq!(refused(PORT, "PUT", &format!("/note/{note_id}/title"), Some(&root), json!({"title": "taken"})), (404, "note not found".to_string()));
+    assert_eq!(refused(PORT, "PUT", "/note/999999999999/title", Some(&token), json!({"title": "none"})), (404, "note not found".to_string()));
+    assert_eq!(refused(PORT, "PUT", &format!("/note/{note_id}/title"), Some(&token), json!({"title": "renamed"})), (409, "the note already has this title".to_string()));
+    assert_eq!(refused(PORT, "PUT", "/note/abc/title", Some(&token), json!({"title": "renamed"})), (400, "'id' must be a whole number".to_string()));
 
     // an open body (`*` in the route's input): its keys reach the function as they were sent, a
     // null too, beside a value of the path and one of the query string
@@ -3086,6 +3132,10 @@ fn the_example_project_runs_its_routes_in_code_and_its_job() {
     };
     assert_eq!(upload("/note/import?prefix=in-", &[("Authorization", &bearer)], "one\n\n two \n"), (200, json!({"created": 2})));
     assert_eq!(upload("/note/import", &[("Authorization", &bearer)], ""), (400, json!("'file' is required")));
+    // a statement of a route in code refuses the same way (`electron_refuse`, through
+    // `Failure::postgres`): the status and the words are the statement's, and nothing is written
+    assert_eq!(upload("/note/import?prefix=in-", &[("Authorization", &bearer)], "three\none\n"), (409, json!("a note of the file is already there: in-one")));
+    assert_eq!(sql(&format!("SELECT count(*) FROM example_note WHERE created_by_id = {user_id}")), ["3"]);
     assert_eq!(upload("/note/import", &[], "one\n").0, 401);
     // and an answer that is a file: the caller's own notes, to download
     let head = head_of(PORT, "/note/download", &[("Authorization", &bearer)]).to_lowercase();
@@ -3442,6 +3492,17 @@ fn a_read_only_server_refuses_every_write_of_a_user_the_same_way() {
     const PORT: u16 = 8059;
     let mut deployment = Deployment::new("read_only_users");
     deployment.schema(include_str!("../schema.json"));
+    // the messages on, and a route in SQL that only refuses
+    let mut api: Value = serde_json::from_str(&api_unlogged()).unwrap();
+    for (key, entry) in api.as_object_mut().unwrap() {
+        if key.contains(" /my/message-") {
+            entry["is_active"] = json!(true);
+        }
+    }
+    api["GET /refuse"] = json!({"id": 1000, "is_active": true, "is_token": false, "role": null, "is_permission": false, "user_check_mode": null, "rate_limit": null, "is_log": false, "cache": null, "sql": "refuse", "code": null, "input": {}, "is_one_row": true});
+    deployment.api(&api.to_string());
+    std::fs::create_dir_all(deployment.folder.join("sql")).unwrap();
+    std::fs::write(deployment.folder.join("sql").join("refuse.sql"), "SELECT 1 AS found WHERE (SELECT electron_refuse(404, 'nothing is here'))").unwrap();
     // the tables are there before a server that applies nothing is started
     deployment.starts(PORT);
     deployment.is_read_only = true;
@@ -3464,8 +3525,17 @@ fn a_read_only_server_refuses_every_write_of_a_user_the_same_way() {
         ("PUT", "/admin/user-activate", json!({"id": 1})),
         ("PUT", "/admin/user-logout", json!({"id": 1})),
         ("POST", "/my/object-create/test", json!({"title": "x"})),
+        // the message writes are statements: Postgres refuses each before it decides anything
+        // else, a message to oneself too (the root user is user 1)
+        ("POST", "/my/message-send", json!({"user_id": 2, "description": "x"})),
+        ("POST", "/my/message-send", json!({"user_id": 1, "description": "x"})),
+        ("PUT", "/my/message-mark-read", json!({"user_id": 2})),
+        ("DELETE", "/my/message-thread-delete?user_id=2", Value::Null),
     ] {
         assert_eq!(refused(PORT, method, path, Some(&admin), body), nothing, "{method} {path}");
     }
+    // a statement refuses in its own words here too: the function it calls was made by the
+    // server that applied the schema, and a refusal writes nothing
+    assert_eq!(refused(PORT, "GET", "/refuse", None, Value::Null), (404, "nothing is here".to_string()));
     assert_eq!(sql("SELECT count(*) FROM users WHERE username = 'electron_test_read_only'"), ["0"]);
 }

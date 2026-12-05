@@ -45,15 +45,53 @@ pub struct Input {
     pub is_open: bool,
     // the query string is not the route's to read (a page's own, a file's version mark)
     pub is_query_open: bool,
-    // a route in code: each value is checked to be of its datatype here, since no statement
-    // stands behind it. A route in SQL sends each as text, and Postgres refuses a wrong one
-    pub is_exact: bool,
 }
 
-// A value as it was sent: text from the path or the query string, JSON from a body.
-pub enum Given {
+// A value as it was sent, checked: the JSON value of its datatype, which a function is handed.
+// `written` is the caller's own text of a value that is no text, where it says more than the
+// value read from it: one of the path or the query string, and a number or JSON of a body. A
+// statement is sent that text, so no digit of a `numeric` is lost on its way to Postgres.
+pub struct Given {
+    pub value: Value,
+    pub written: Option<String>,
+}
+
+// A value before it is checked: text from the path or the query string, or JSON from a body
+// with the text it was read from.
+enum Came<'a> {
     Text(String),
-    Json(Value),
+    Json(Value, &'a str),
+}
+
+// The keys of a JSON body, each with its value as it was written. A key written twice keeps its
+// first place and its last value, as a JSON object read whole does.
+struct Written<'a>(Vec<(String, &'a serde_json::value::RawValue)>);
+
+impl<'de: 'a, 'a> serde::Deserialize<'de> for Written<'a> {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Written<'a>, D::Error> {
+        struct Reader<'a>(std::marker::PhantomData<&'a ()>);
+
+        impl<'de: 'a, 'a> serde::de::Visitor<'de> for Reader<'a> {
+            type Value = Written<'a>;
+
+            fn expecting(&self, formatter: &mut std::fmt::Formatter) -> std::fmt::Result {
+                formatter.write_str("a JSON object")
+            }
+
+            fn visit_map<A: serde::de::MapAccess<'de>>(self, mut object: A) -> Result<Written<'a>, A::Error> {
+                let mut held: Vec<(String, &'a serde_json::value::RawValue)> = Vec::new();
+                while let Some((key, value)) = object.next_entry::<String, &'de serde_json::value::RawValue>()? {
+                    match held.iter_mut().find(|(known, _)| *known == key) {
+                        Some(slot) => slot.1 = value,
+                        None => held.push((key, value)),
+                    }
+                }
+                Ok(Written(held))
+            }
+        }
+
+        deserializer.deserialize_map(Reader(std::marker::PhantomData))
+    }
 }
 
 // What a request gave: the declared values in the order of the route's input (none where one was
@@ -133,8 +171,9 @@ fn blank(taken: &Taken, value: &Value) -> Option<String> {
 }
 
 // What is wrong with a JSON value sent under a name, in the one wording of every route: a blank
-// text, a value of another kind, and with `is_exact` a value of the kind that is not of the
-// datatype (said with the datatype).
+// text, a value of another kind, and with `is_exact` (a value of a route's input) a value of the
+// kind that is not of the datatype, said with the datatype. Without it (a column of a table,
+// `check`) the datatype is Postgres's to say as it writes the row.
 fn problem(taken: &Taken, value: &Value, is_exact: bool) -> Option<String> {
     let kind = Kind::of(&taken.datatype);
     if !kind.accepts(value) {
@@ -146,17 +185,18 @@ fn problem(taken: &Taken, value: &Value, is_exact: bool) -> Option<String> {
     blank(taken, value)
 }
 
-// A text of the path or the query string as the JSON value of its datatype: a text is taken as it
-// is, and anything else is read as it would be written in JSON (`5`, `true`, `["a","b"]`).
-fn typed(taken: &Taken, text: String) -> Result<Value, String> {
+// A text of the path or the query string as the value of its datatype: a text is taken as it
+// is, and anything else is read as it would be written in JSON (`5`, `true`, `["a","b"]`) and
+// kept beside what was read from it.
+fn typed(taken: &Taken, text: String) -> Result<Given, String> {
     let kind = Kind::of(&taken.datatype);
     if kind == Kind::Text {
-        return Ok(Value::String(text));
+        return Ok(Given { value: Value::String(text), written: None });
     }
     let Ok(value) = serde_json::from_str::<Value>(&text) else { return Err(format!("'{}' must be {}", taken.name, kind.words())) };
     match problem(taken, &value, true) {
         Some(wrong) => Err(wrong),
-        None => Ok(value),
+        None => Ok(Given { value, written: Some(text) }),
     }
 }
 
@@ -187,11 +227,13 @@ impl Input {
     // What a caller sent, read as the route's input says, for every route: each value of the
     // path, what the query string holds, and the body (a JSON object, or the file). Every problem
     // is named, in one wording: a key the route does not take there, one sent twice, a required
-    // one not sent, a value that is not of its kind. A declared value sent as null is not sent.
-    // A text of a body is never empty or only spaces, and nothing in a body holds \u0000.
+    // one not sent, a value that is not of its datatype. A declared value sent as null is not
+    // sent. A text of a body is never empty or only spaces, and nothing in a body holds \u0000.
+    // What a route is handed is of its datatype whatever its work is: a function reads the
+    // values, a statement is sent them as text.
     pub fn read(&self, path: Vec<(String, String)>, pairs: Vec<(String, String)>, body: Bytes) -> Result<Sent, Failure> {
         let at = |name: &str, place: Place| self.taken.iter().position(|taken| taken.place == place && taken.name == name);
-        let mut value: Vec<Option<Given>> = self.taken.iter().map(|_| None).collect();
+        let mut came: Vec<Option<Came>> = self.taken.iter().map(|_| None).collect();
         let mut problems: Vec<String> = Vec::new();
         let say = |problems: &mut Vec<String>, problem: String| {
             if !problems.contains(&problem) {
@@ -200,13 +242,13 @@ impl Input {
         };
         for (name, text) in path {
             if let Some(position) = at(&name, Place::Path) {
-                value[position] = Some(Given::Text(text));
+                came[position] = Some(Came::Text(text));
             }
         }
         for (name, text) in pairs {
             match at(&name, Place::Query) {
-                Some(position) if value[position].is_some() => say(&mut problems, format!("'{name}' is sent twice")),
-                Some(position) => value[position] = Some(Given::Text(text)),
+                Some(position) if came[position].is_some() => say(&mut problems, format!("'{name}' is sent twice")),
+                Some(position) => came[position] = Some(Came::Text(text)),
                 None if self.is_query_open => {}
                 None => say(&mut problems, format!("'{name}' is not accepted")),
             }
@@ -217,18 +259,13 @@ impl Input {
             Body::File => file = Some(body).filter(|bytes| !bytes.is_empty()),
             Body::Json => {
                 // a body not sent is one that holds nothing
-                let given = if body.iter().all(u8::is_ascii_whitespace) {
-                    Map::new()
-                } else {
-                    match serde_json::from_slice::<Value>(&body) {
-                        Ok(Value::Object(given)) => given,
-                        _ => return Err(refuse("the body must be a JSON object".to_string())),
-                    }
-                };
-                for (name, sent) in given {
+                let not_object = || refuse("the body must be a JSON object".to_string());
+                let given = if body.iter().all(u8::is_ascii_whitespace) { Vec::new() } else { serde_json::from_slice::<Written>(&body).map_err(|_| not_object())?.0 };
+                for (name, written) in given {
+                    let sent = serde_json::from_str::<Value>(written.get()).map_err(|_| not_object())?;
                     is_nul_held |= name.contains('\0') || has_nul(&sent);
                     match at(&name, Place::Body) {
-                        Some(position) if !sent.is_null() => value[position] = Some(Given::Json(sent)),
+                        Some(position) if !sent.is_null() => came[position] = Some(Came::Json(sent, written.get())),
                         Some(_) => {}
                         None if self.is_open => drop(rest.insert(name, sent)),
                         None => say(&mut problems, format!("'{name}' is not accepted")),
@@ -236,22 +273,24 @@ impl Input {
                 }
             }
         }
-        for (taken, slot) in self.taken.iter().zip(&mut value) {
-            match slot.take() {
-                None if taken.is_required && (taken.place != Place::File || file.is_none()) => problems.push(format!("'{}' is required", taken.name)),
-                None => {}
-                Some(Given::Json(sent)) => {
-                    // of a route in SQL only what Postgres would not refuse is said here: a blank text
-                    match if self.is_exact { problem(taken, &sent, true) } else { blank(taken, &sent) } {
-                        Some(wrong) => problems.push(wrong),
-                        None => *slot = Some(Given::Json(sent)),
-                    }
-                }
-                Some(Given::Text(text)) if self.is_exact => match typed(taken, text) {
-                    Ok(sent) => *slot = Some(Given::Json(sent)),
-                    Err(wrong) => problems.push(wrong),
+        let mut value: Vec<Option<Given>> = Vec::with_capacity(self.taken.len());
+        for (taken, came) in self.taken.iter().zip(came) {
+            let checked = match came {
+                None if taken.is_required && (taken.place != Place::File || file.is_none()) => Err(format!("'{}' is required", taken.name)),
+                None => Ok(None),
+                Some(Came::Json(sent, written)) => match problem(taken, &sent, true) {
+                    Some(wrong) => Err(wrong),
+                    // a number, and JSON, as the caller wrote them: read as a value, a long number has lost digits
+                    None => Ok(Some(Given { written: matches!(Kind::of(&taken.datatype), Kind::Number | Kind::Json).then(|| written.to_string()), value: sent })),
                 },
-                given => *slot = given,
+                Some(Came::Text(text)) => typed(taken, text).map(Some),
+            };
+            match checked {
+                Ok(given) => value.push(given),
+                Err(wrong) => {
+                    problems.push(wrong);
+                    value.push(None);
+                }
             }
         }
         if is_nul_held {
@@ -287,12 +326,12 @@ pub fn taken(name: &str, datatype: &str, is_required: bool, place: Place) -> Tak
 mod tests {
     use super::*;
 
-    fn input(taken: Vec<Taken>, body: Body, is_exact: bool) -> Input {
-        Input { taken, body, is_open: false, is_query_open: false, is_exact }
+    fn input(taken: Vec<Taken>, body: Body) -> Input {
+        Input { taken, body, is_open: false, is_query_open: false }
     }
 
     fn login() -> Input {
-        input(vec![taken("username", "text", true, Place::Body), taken("role", "smallint", true, Place::Body), taken("name", "text", false, Place::Body)], Body::Json, true)
+        input(vec![taken("username", "text", true, Place::Body), taken("role", "smallint", true, Place::Body), taken("name", "text", false, Place::Body)], Body::Json)
     }
 
     fn pairs(given: &[(&str, &str)]) -> Vec<(String, String)> {
@@ -308,7 +347,7 @@ mod tests {
     }
 
     fn json(sent: &Sent) -> Vec<Option<Value>> {
-        sent.value.iter().map(|given| given.as_ref().map(|given| match given { Given::Json(value) => value.clone(), Given::Text(text) => Value::String(format!("text:{text}")) })).collect()
+        sent.value.iter().map(|given| given.as_ref().map(|given| given.value.clone())).collect()
     }
 
     #[test]
@@ -318,14 +357,14 @@ mod tests {
         assert_eq!(json(&sent), [Some(serde_json::json!("ravi")), Some(serde_json::json!(2)), None]);
         assert!(sent.rest.is_empty() && sent.file.is_none());
         // each value from its place: the path, the query string, the body; a body not sent holds nothing
-        let mixed = input(vec![taken("id", "bigint", true, Place::Path), taken("owner", "text", false, Place::Query), taken("title", "text", false, Place::Body)], Body::Json, true);
+        let mixed = input(vec![taken("id", "bigint", true, Place::Path), taken("owner", "text", false, Place::Query), taken("title", "text", false, Place::Body)], Body::Json);
         let sent = mixed.read(pairs(&[("id", "5")]), pairs(&[("owner", "created_by_id")]), body(r#"{"title": "x"}"#)).ok().unwrap();
         assert_eq!(json(&sent), [Some(serde_json::json!(5)), Some(serde_json::json!("created_by_id")), Some(serde_json::json!("x"))]);
         assert_eq!(json(&mixed.read(pairs(&[("id", "5")]), Vec::new(), body("  ")).ok().unwrap()), [Some(serde_json::json!(5)), None, None]);
         // a value is taken only where it is declared
         assert_eq!(mixed.read(pairs(&[("id", "5")]), pairs(&[("title", "x")]), body(r#"{"owner": "x"}"#)).err().unwrap().1, "'title' is not accepted; 'owner' is not accepted");
         // a GET route does not read a body
-        let read = input(vec![taken("limit", "integer", false, Place::Query)], Body::None, true);
+        let read = input(vec![taken("limit", "integer", false, Place::Query)], Body::None);
         assert_eq!(json(&read.read(Vec::new(), pairs(&[("limit", "5")]), body("not read")).ok().unwrap()), [Some(serde_json::json!(5))]);
     }
 
@@ -341,7 +380,7 @@ mod tests {
         assert_eq!(refused(&login, &[], r#"{"username": "ra\u0000vi", "role": 2}"#), "the body has a character that cannot be stored (\\u0000)");
         // a value of the kind that is not of its datatype says the datatype
         assert_eq!(refused(&login, &[("page", "2"), ("page", "3")], r#"{"username": "ravi", "role": 40000}"#), "'page' is not accepted; 'role' must be a whole number (smallint)");
-        let read = input(vec![taken("limit", "integer", false, Place::Query), taken("group", "text", true, Place::Query)], Body::None, true);
+        let read = input(vec![taken("limit", "integer", false, Place::Query), taken("group", "text", true, Place::Query)], Body::None);
         assert_eq!(refused(&read, &[("limit", "2"), ("limit", "3"), ("limit", "4"), ("order", "id")], ""), "'limit' is sent twice; 'order' is not accepted; 'group' is required");
         assert_eq!(refused(&read, &[("limit", "many"), ("group", "")], ""), "'limit' must be a whole number");
     }
@@ -349,28 +388,28 @@ mod tests {
     // An open body (`*`) keeps its other keys as they were sent, nulls too; an open query string is not read.
     #[test]
     fn an_open_body_keeps_its_other_keys() {
-        let open = Input { is_open: true, ..input(vec![taken("id", "bigint", true, Place::Body)], Body::Json, true) };
+        let open = Input { is_open: true, ..input(vec![taken("id", "bigint", true, Place::Body)], Body::Json) };
         let sent = open.read(Vec::new(), Vec::new(), body(r#"{"name": null, "id": 5, "tags": ["a"]}"#)).ok().unwrap();
         assert_eq!((json(&sent), Value::Object(sent.rest)), (vec![Some(serde_json::json!(5))], serde_json::json!({"name": null, "tags": ["a"]})));
         assert_eq!(refused(&open, &[], r#"{"more": {"deep": ["a\u0000"]}}"#), "'id' is required; the body has a character that cannot be stored (\\u0000)");
-        let page = Input { is_query_open: true, ..input(vec![taken("name", "text", true, Place::Path)], Body::None, true) };
+        let page = Input { is_query_open: true, ..input(vec![taken("name", "text", true, Place::Path)], Body::None) };
         assert!(!page.reads_query() && page.has_path() && page.read(pairs(&[("name", "api")]), pairs(&[("task", "5"), ("task", "6")]), Bytes::new()).is_ok());
     }
 
     // A file is the body as sent; an empty one is none.
     #[test]
     fn a_file_is_the_body() {
-        let filed = input(vec![taken("file", "file", true, Place::File), taken("prefix", "text", false, Place::Query)], Body::File, true);
+        let filed = input(vec![taken("file", "file", true, Place::File), taken("prefix", "text", false, Place::Query)], Body::File);
         let sent = filed.read(Vec::new(), pairs(&[("prefix", "a")]), body("a,b\n")).ok().unwrap();
         assert_eq!((sent.file.as_deref(), json(&sent)), (Some(&b"a,b\n"[..]), vec![None, Some(serde_json::json!("a"))]));
         assert_eq!(refused(&filed, &[("other", "1")], ""), "'other' is not accepted; 'file' is required");
     }
 
-    // A route in code is handed values of the kind its input says, whether they came as JSON or
-    // as text; a route in SQL sends each as it came, and only a blank text of a body is refused here.
+    // Every route is handed values of the datatype its input says, whether they came as JSON or
+    // as text.
     #[test]
-    fn a_value_is_of_its_datatype_on_a_route_in_code() {
-        let value = |datatype: &str, text: &str| typed(&taken("x", datatype, false, Place::Query), text.to_string());
+    fn a_value_is_of_its_datatype_on_every_route() {
+        let value = |datatype: &str, text: &str| typed(&taken("x", datatype, false, Place::Query), text.to_string()).map(|given| given.value);
         assert_eq!(value("bigint", "5").unwrap(), serde_json::json!(5));
         assert_eq!(value("boolean", "true").unwrap(), serde_json::json!(true));
         assert_eq!(value("numeric", "1.5").unwrap(), serde_json::json!(1.5));
@@ -388,10 +427,31 @@ mod tests {
         assert_eq!(sent("boolean", serde_json::json!(1)).unwrap(), "'x' must be true or false");
         assert_eq!(sent("text", serde_json::json!(5)).unwrap(), "'x' must be text");
         assert_eq!(sent("text[]", serde_json::json!(["a", 1])).unwrap(), "'x' must be a list (text[])");
-        let in_sql = input(vec![taken("type", "smallint", false, Place::Body), taken("title", "text", false, Place::Body), taken("code", "text", false, Place::Query)], Body::Json, false);
-        let read = in_sql.read(Vec::new(), pairs(&[("code", "")]), body(r#"{"type": "5", "title": 7}"#)).ok().unwrap();
-        assert!(matches!(&read.value[..], [Some(Given::Json(kind)), Some(Given::Json(title)), Some(Given::Text(code))] if kind == "5" && title == 7 && code.is_empty()));
-        assert_eq!(refused(&in_sql, &[], r#"{"title": " "}"#), "'title' cannot be empty or only spaces");
+        // a number sent as a text is no number, in a body; a text of the query string may be empty
+        let mixed = input(vec![taken("type", "smallint", false, Place::Body), taken("title", "text", false, Place::Body), taken("code", "text", false, Place::Query)], Body::Json);
+        assert_eq!(refused(&mixed, &[("code", "")], r#"{"type": "5", "title": 7}"#), "'type' must be a whole number; 'title' must be text");
+        assert_eq!(refused(&mixed, &[], r#"{"title": " "}"#), "'title' cannot be empty or only spaces");
+        assert!(mixed.read(Vec::new(), pairs(&[("code", "")]), body(r#"{"type": 5}"#)).is_ok());
+    }
+
+    // What the caller wrote is kept beside the value read from it, where reading loses something:
+    // every digit of a number and JSON as written, from a body and from a query string alike.
+    #[test]
+    fn a_value_keeps_the_text_it_was_written_as() {
+        const LONG: &str = "12345678901234567890.123456789012345678901234567890";
+        let taking = input(vec![taken("price", "numeric", false, Place::Body), taken("rate", "numeric", false, Place::Query), taken("count", "bigint", false, Place::Body), taken("title", "text", false, Place::Body), taken("detail", "jsonb", false, Place::Body), taken("flag", "boolean", false, Place::Query), taken("code", "text", false, Place::Query), taken("tags", "text[]", false, Place::Body)], Body::Json);
+        let sent = taking.read(Vec::new(), pairs(&[("rate", LONG), ("flag", "true"), ("code", "5")]), body(&format!(r#"{{"price": {LONG}, "count": 9007199254740993, "title": "x", "detail": {{"n": 1.10, "big": {LONG}}}, "tags": ["a"]}}"#))).ok().unwrap();
+        let written: Vec<Option<&str>> = sent.value.iter().map(|given| given.as_ref().and_then(|given| given.written.as_deref())).collect();
+        let detail = format!(r#"{{"n": 1.10, "big": {LONG}}}"#);
+        assert_eq!(written, [Some(LONG), Some(LONG), None, None, Some(detail.as_str()), Some("true"), None, None]);
+        // a whole number is read exactly, so its value says all of it
+        assert_eq!(json(&sent)[2], Some(serde_json::json!(9_007_199_254_740_993_i64)));
+        // a key written twice keeps its last value, and what is not an object is refused as before
+        let twice = taking.read(Vec::new(), Vec::new(), body(r#"{"price": 1.50, "title": "a", "price": 2.50}"#)).ok().unwrap();
+        assert_eq!(twice.value[0].as_ref().and_then(|given| given.written.as_deref()), Some("2.50"));
+        for wrong in ["[1]", "5", r#"{"price": 1} x"#, r#"{"price": }"#] {
+            assert_eq!(refused(&taking, &[], wrong), "the body must be a JSON object", "{wrong}");
+        }
     }
 
     #[test]

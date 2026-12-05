@@ -1,5 +1,6 @@
 // What every project has without writing it: Electron's own tables, routes and access rules,
-// packed inside the program (the four files of this folder). A project's `schema.json`,
+// packed inside the program (the four files of this folder, and the statements of `sql`, the
+// work of Electron's routes in SQL). A project's `schema.json`,
 // `api.json` and `access.json` hold only what is its own, and are laid on these at start. Each
 // function here answers the whole file as text, which the rest of Electron reads and checks as
 // if the project had written all of it. So a new version brings its tables and routes with it,
@@ -15,6 +16,13 @@ pub const ACCESS: &str = include_str!("access.json");
 pub const META: &str = include_str!("meta.json");
 // how a project is built on this version, for the agent that builds it: `electron guide` prints it
 pub const GUIDE: &str = include_str!("../../GUIDE.md");
+// Electron's own statements: each a file of `core/sql`, under the name one entry of `api.json`
+// gives as its `sql`. They are no files of a project's folder `sql`: the two are apart.
+pub const STATEMENT: [(&str, &str); 3] = [
+    ("my_message_send", include_str!("sql/my_message_send.sql")),
+    ("my_message_mark_read", include_str!("sql/my_message_mark_read.sql")),
+    ("my_message_thread_delete", include_str!("sql/my_message_thread_delete.sql")),
+];
 
 // the keys of a project's schema.json, and what it may add to a table of Electron's
 const SCHEMA_KEY: [&str; 4] = ["extension", "table", "extend", "sql"];
@@ -272,6 +280,15 @@ pub fn api(project: &str) -> Result<String, Vec<String>> {
     if errors.is_empty() { Ok(Value::Object(whole).to_string()) } else { Err(errors) }
 }
 
+// One of Electron's own statements by its name, and the names of them all.
+pub fn statement(name: &str) -> Option<&'static str> {
+    STATEMENT.iter().find(|(known, _)| *known == name).map(|(_, text)| *text)
+}
+
+pub fn statement_names() -> Vec<&'static str> {
+    STATEMENT.iter().map(|(name, _)| *name).collect()
+}
+
 // The key of every route of Electron's own, in the order of its file.
 pub fn api_keys() -> Vec<String> {
     own(API).into_iter().map(|(key, _)| key).collect()
@@ -406,6 +423,32 @@ mod tests {
         for own in [SCHEMA, API, ACCESS, META] {
             assert!(written(own, "file").is_ok());
         }
+    }
+
+    // The closed loop of Electron's own work: an entry names exactly one of `sql` and `code`;
+    // every function registered and every statement packed is the work of exactly one entry; and
+    // every file of `core/sql` is packed under its own name.
+    #[test]
+    fn every_function_and_statement_of_electrons_is_the_work_of_one_entry() {
+        let entries = own(API);
+        let named = |key: &str| entries.values().filter_map(|entry| entry[key].as_str().map(str::to_string)).collect::<Vec<_>>();
+        for (key, entry) in &entries {
+            assert!(entry["sql"].is_string() != entry["code"].is_string() && (entry["sql"].is_null() || entry["code"].is_null()), "{key}: one of sql and code");
+            assert_eq!(entry["is_one_row"].is_boolean(), entry["sql"].is_string(), "{key}: is_one_row goes with sql");
+        }
+        let once = |mut names: Vec<String>| {
+            names.sort();
+            names
+        };
+        assert_eq!(once(named("code")), once(crate::router::electron_names()));
+        assert_eq!(once(named("sql")), once(statement_names().into_iter().map(str::to_string).collect()));
+        let mut files: Vec<String> = std::fs::read_dir(concat!(env!("CARGO_MANIFEST_DIR"), "/src/core/sql")).unwrap().map(|file| file.unwrap().file_name().into_string().unwrap()).collect();
+        files.sort();
+        assert_eq!(files, once(statement_names().into_iter().map(|name| format!("{name}.sql")).collect()));
+        for (name, text) in STATEMENT {
+            assert!(statement(name) == Some(text) && text.len() <= crate::constant::ROUTE_SQL_BYTES_MAX, "{name}");
+        }
+        assert!(statement("nothing").is_none());
     }
 
     // the guide's own examples are a project Electron takes: a key it gets wrong would be copied

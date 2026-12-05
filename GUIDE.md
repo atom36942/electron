@@ -1,6 +1,6 @@
 # Building a project on Electron
 
-Read by the agent that builds a project. It is packed in the program, so it is true of the version installed: `electron guide` prints it. `electron core` prints Electron's own tables, routes and access rules, which this guide refers to and does not repeat.
+Read by the agent that builds a project. It is packed in the program, so it is true of the version installed: `electron guide` prints it. `electron core` prints Electron's own tables, routes and access rules, and the statements of its routes in SQL, which this guide refers to and does not repeat.
 
 ## What a project is
 A folder of files. Electron is installed apart from it and is never copied into it. There are two kinds of project, and the files are the same in both:
@@ -243,7 +243,7 @@ ORDER BY t.id DESC LIMIT 100
 ## Routes (`api.json`)
 The rule for every route, Electron's own, a route in SQL and a route in code: it has exactly one entry in `api.json`, with every key written, and Electron checks each request against that entry before the route's work runs: is it active, the token, the role, the permission, the rate limit, the cache, the log. No route is served without an entry, and no entry is without its work: the start stops otherwise. What a caller may see or change inside the route (which rows) is the route's own work, written in its SQL or its code.
 
-Every route of Electron's is there already (`electron core`), declared the same way as a project's route in code: its entry names its function (`code`) and what it takes (`input`). Write one only to change it, with only the keys that change:
+Every route of Electron's is there already (`electron core`), declared the same way as a project's: its entry names its work (`code`, a function of Electron's, or `sql`, a statement packed in the program) and what it takes (`input`). Write one only to change it, with only the keys that change:
 
 ```json
 {
@@ -266,10 +266,10 @@ Every entry has the same thirteen keys. A route of the project's own writes them
 | `rate_limit` | `null`, or `{"limit": 60, "window_sec": 60}` per caller, each 1 or more |
 | `is_log` | `true`: each call is one row of `log_api` |
 | `cache` | `null`, or `{"ttl_sec": 60, "is_per_user": false}` on a GET, `ttl_sec` 1 to 86400; it ends only by its time. `is_per_user` is `true` on a `/my` route, and only where `is_token` is `true` |
-| `sql` | The route's statement: a file of `sql/` without `.sql`. `null` on a route in code |
+| `sql` | The route's statement: a file of `sql/` without `.sql` (Electron's own are packed in the program, and are no files of that folder). `null` on a route in code |
 | `code` | The route's function: the name it is registered under, a project's by its program. `null` on a route in SQL |
 | `input` | The values a caller may send, and where each is sent (see Inputs); `{}` for none |
-| `is_one_row` | On a route in SQL: `true` answers the first row (404 when none), `false` the list. `null` on a route in code |
+| `is_one_row` | On a route in SQL: `true` answers the first row (404 `not found` when none), `false` the list. `null` on a route in code |
 
 - The last four say what the route does and takes: a project may not write them on a route of Electron's.
 - A route of the project's own has exactly one of `sql` and `code`.
@@ -323,7 +323,25 @@ RETURNING id, status, title
 
 - In the statement `:name` is a value of `input` (null when not sent), `:caller` the caller's id, `:role` their role. A value is never written `$1`, and a `:name` that is not in `input` stops the start. A route that uses `:caller` or `:role` needs `is_token: true`, and `is_per_user: true` if it is cached; the start stops otherwise.
 - `access.json` does not apply to it: the statement itself decides what a caller may see (`WHERE created_by_id = :caller`) and bounds its rows (`LIMIT`).
-- It is one statement that answers rows (a `SELECT`, or a write with `RETURNING`), 64 KB at most. It is prepared at the start, so a statement Postgres does not take stops the start; so does an answered column of a datatype Electron does not write as JSON (a range, an interval): say what it is (`::text`, `::jsonb`). What Postgres refuses when it runs is answered as Electron's own routes answer it (see What is refused): a rule of a table by its name, a value that is not its datatype and a `RAISE` in Postgres's words.
+- It is one statement that answers rows (a `SELECT`, or a write with `RETURNING`), 64 KB at most. It is prepared at the start, so a statement Postgres does not take stops the start; so does an answered column of a datatype Electron does not write as JSON (a range, an interval): say what it is (`::text`, `::jsonb`). What Postgres refuses when it runs is answered as Electron's own routes answer it (see What is refused): a rule of a table by its name, a date that is none and a `RAISE` in Postgres's words.
+- Every value is checked against its datatype before the statement runs (see Inputs), so the statement is never run with a text where a number belongs. It then reaches Postgres as the caller wrote it: a `numeric` keeps every digit.
+- A statement refuses with a status and words of its own by calling `electron_refuse(code, 'message')`, a function Electron makes in every database. The code is 400, 403, 404 or 409, and the caller is answered that status with `{"status": 0, "message": "<the words>"}`. Without it a statement can only answer no row (`is_one_row`: 404 `not found`).
+
+```sql
+-- sql/task_close.sql, saying why it closes nothing
+UPDATE task SET status = 2, title = title || ' (' || :note || ')'
+WHERE id = :id AND created_by_id = :caller
+  AND (SELECT CASE
+      WHEN NOT EXISTS (SELECT 1 FROM task WHERE id = :id AND created_by_id = :caller) THEN electron_refuse(404, 'task not found')
+      WHEN EXISTS (SELECT 1 FROM task WHERE id = :id AND status = 2) THEN electron_refuse(409, 'the task is already closed')
+      ELSE true END)
+RETURNING id, status, title
+```
+
+- Write the refusal exactly so: `AND (SELECT CASE WHEN <what is wrong> THEN electron_refuse(...) ... ELSE true END)`. Postgres evaluates the conditions of a `WHERE` in any order, and only for rows it reads. The `CASE` fixes the order (the first `WHEN` that holds refuses), and the `SELECT` in brackets around it is decided once, before any row is read or changed, also when the statement finds no row.
+- Any other code, or a message that is null, is a mistake of the statement: it answers 500 `something went wrong` and the server's output names it. No status above 409 can be chosen.
+- The words of a refusal are sent to the caller as written: put nothing there a caller must not read. A refusal undoes the whole statement, like any error.
+- A statement of a route in code refuses the same way, through `Failure::postgres`.
 - A `.sql` file no route names stops the start, and so does a file a route names that is not there.
 - It answers JSON: its rows. An answer that is a file is a route in code.
 
@@ -384,8 +402,9 @@ The same for every route: a route in SQL, a route in code, and Electron's own. `
 - `datatype` is one of the datatypes of `schema.json`, or `file`. A name is lowercase letters, digits and `_`, and never `caller` or `role`.
 - A POST or PUT route may take some values in its query string and others in its body: each is taken only where its `in` says.
 - One function reads what was sent for every route, and names every problem at once, joined by `; `, with 400: `'<name>' is required`, `'<name>' is not accepted` (a key that is not in `input`, or sent elsewhere than its `in` says), `'<name>' is sent twice` (in a query string), `'<name>' cannot be empty or only spaces` (a text in a JSON body), `the body has a character that cannot be stored (\u0000)`. In a JSON body `null` is not sent. A POST or PUT route without a file reads a JSON object; a body not sent is `{}`.
-- On a route in code a value that is not of its kind answers `'<name>' must be a whole number` (or `text`, `a number`, `true or false`, `a list`, `JSON`), and one of the kind that is not of its datatype names it: `'<name>' must be a whole number (smallint)`. On a route in SQL Postgres says what it refuses.
-- A list (`text[]`, `integer[]`, `bigint[]`) is sent as a JSON list, in a body (`"tags": ["a", "b"]`) and in a query string (`tags=["a","b"]`). A `jsonb` value is sent as JSON.
+- Every value is checked against its datatype before the route's work runs, for a route in SQL and a route in code alike. One that is not of its kind answers `'<name>' must be a whole number` (or `text`, `a number`, `true or false`, `a list`, `JSON`), and one of the kind that is not of its datatype names it: `'<name>' must be a whole number (smallint)`.
+- A value is written as JSON writes it, in a body and in a query string alike: a number as `5` or `1.50` (in a body never as a text, `"5"`), `true` or `false`, a list as `["a","b"]`. A `text` is taken as it is. A `date`, a `timestamptz` and a `uuid` are sent as text, and Postgres says what it cannot read (400, its words).
+- A list (`text[]`, `integer[]`, `bigint[]`) is sent as a JSON list, in a body (`"tags": ["a", "b"]`) and in a query string (`tags=["a","b"]`), each of its values a text or a whole number, never null. A `jsonb` value is sent as JSON.
 - A file: at most one input has the datatype `file`, with `"in": "body"`, on a POST or PUT route. The request's body is then the file's bytes as sent, with any content type, and every other value is in the query string or the path. It reaches a statement as a `bytea` value (`convert_from(:file, 'UTF8')`, `octet_length(:file)`) and a function as bytes (`call.file()`). It is 10 MB at most (`constant_route_file_mb_max`); a larger one answers 413. It is held in memory, and Electron stores it nowhere: the route does.
 - An open body: on a route in code, the input named `*`, written `"*": {"datatype": "jsonb", "is_required": false, "in": "body"}`, says the JSON body may hold other keys than the ones named. The function reads them with `call.rest()`, each as it was sent (a `null` too), and checks them itself. Never beside a file. Electron's own routes use it where the keys are a table's columns (the object create and update routes, the two updates of `users`).
 
@@ -408,7 +427,7 @@ version = "0.1.0"
 edition = "2021"
 
 [dependencies]
-electron = { git = "https://github.com/atom36942/electron", tag = "v4.0.0" }
+electron = { git = "https://github.com/atom36942/electron", tag = "v5.0.0" }
 
 [profile.release]
 lto = true
@@ -432,7 +451,7 @@ fn main() {
 
 - Run it as Electron is run, in the project's folder: `cargo run --release`, and `cargo run --release -- schema-plan`, `-- guide`, `-- core` for the three commands.
 - `electron::serde_json` and `electron::tokio_postgres` are the versions Electron is built with: use them and add neither to `Cargo.toml`. Any other crate the code needs (an HTTP client, a storage client) is the project's own dependency.
-- The folder `example/` of Electron's repo is a whole small project with code: one route in SQL, four in code (one with an open body), one job, one setting.
+- The folder `example/` of Electron's repo is a whole small project with code: one route in SQL (which refuses in its own words), four in code (one with an open body), one job, one setting.
 
 ### Settings of the project's own
 - A key of `.env` that starts with `app_` (`app_storage_key=...`), declared once by the program (`.setting("app_storage_key")`). A declared one that is missing or empty stops the start; so does an `app_` key that was not declared.
@@ -497,7 +516,7 @@ A project that is files only installs the program and copies its files:
 
 ```dockerfile
 FROM rust:1 AS build
-RUN cargo install --locked --git https://github.com/atom36942/electron --tag v4.0.0 --root /out electron
+RUN cargo install --locked --git https://github.com/atom36942/electron --tag v5.0.0 --root /out electron
 
 FROM debian:stable-slim
 COPY --from=build /out/bin/electron /usr/local/bin/electron
@@ -558,6 +577,7 @@ The same from every route: Electron's own, a route in SQL, and a route in code t
 | 400 | `'<column>' cannot be null` | An `is_not_null` column left empty |
 | 400 | `no such parent row: <table>_<column>_parent` | A `parent` column names a row that is not there |
 | 400 | Postgres's own words | A value that is not its column's datatype; a trigger's or a statement's `RAISE` |
+| 400, 403, 404, 409 | The statement's own words | A route of the project's own that refuses with `electron_refuse` (see A route in SQL) |
 | 401 | `token missing`, `token invalid`, `token expired` | Renew with `POST /token-refresh`, or log in |
 | 403 | `role not allowed`, `permission missing`, `account deactivated`, `nothing is written here (config_is_read_only)` | |
 | 404 | `row not found`, `route is switched off`, `route not found` | A row of another user answers like a row that is not there |
@@ -695,12 +715,14 @@ What the generic routes do not decide for a project. Go through it before the fi
 - With code: change the `tag` of `electron` in `Cargo.toml`, run `cargo update -p electron`, and build. A new minor or patch version compiles as it is; a major one may change what the program uses, and says so.
 - In both, the project's files change only when a major version says so. Run `schema-plan` first, then read the guide again: it is the new version's.
 
-From 3.x to 4.0.0, what a project must act on:
+From 4.x to 5.0.0 no file of a project changes. What a project must act on is what calls its routes in SQL:
 
 | What | Change |
 |---|---|
-| `api.json` | Every value of the `input` of a route of the project's own gets the key `in`: `"path"` for a name in braces in the route's path, `"body"` for a `file` and for what a POST or PUT route took in its JSON body, `"query"` for every other. The start stops and names each value still written without it |
-| Calls to a route of the project's own | It refuses a text in a JSON body that is empty or only spaces (`'<name>' cannot be empty or only spaces`), and a body that holds `\u0000` |
-| Its refusals, worded as Electron's | `'<name>' is not accepted` (was `unknown key '<name>': only ... are accepted`), `'<name>' is sent twice` (was `key '<name>' is sent twice`), every problem at once; on a route in code `'<name>' must be text` (was `'<name>' must be text (text)`) |
+| Calls to a route in SQL | Each value is checked against its datatype before the statement runs, as on a route in code. A number is written as a number: in a JSON body `"amount": "5"` is refused (`'amount' must be a number`), in a query string `status=05`, `amount=NaN` and `is_done=yes` are (`5`, a number as JSON writes it, `true` or `false`). A list holds no null |
+| Its refusals of a value | Electron's words in place of Postgres's: `'status' must be a whole number`, `'status' must be a whole number (smallint)`, `'tags' must be a list` (was `'tags' must be a JSON list of values (["a", "b"])`). A `date`, a `timestamptz` and a `uuid` are still Postgres's to read |
+| A statement that must say why | `electron_refuse(code, 'message')` is new (see A route in SQL): a route that answered 404 `not found` for every reason can now say which |
+| A project that changed `is_token` to `false` on `POST /my/message-send`, `PUT /my/message-mark-read` or `DELETE /my/message-thread-delete` | The start stops: these are statements that use `:caller`. Switch the route off (`is_active`) instead |
+| A server with `config_is_read_only=true` | Start a server that writes on 5.0.0 first: it makes `electron_refuse` in the database, and a read-only server checks that it is there |
 
 Nothing a program used is changed. What a caller of Electron's own routes sees differently, and every earlier version, is in `CHANGELOG.md` of Electron's repo (https://github.com/atom36942/electron/blob/main/CHANGELOG.md).

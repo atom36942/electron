@@ -4,7 +4,8 @@
 // checked before the function runs (`input.rs`), for Electron's routes and a project's alike. A
 // route function is thin: it takes its values from the call, calls one function of the subject's
 // file (`function/users.rs`, `function/pgweb.rs`, ...) and returns its answer. The logic is never
-// here. Every function registered is named by exactly one entry, and every entry names one.
+// here. Every function registered is named by exactly one entry, and every entry names one, or
+// a statement packed inside (`core/sql`): a route that is one statement has no function here.
 
 pub mod input;
 pub mod middleware;
@@ -80,12 +81,10 @@ pub fn electron() -> Vec<(&'static str, Handler)> {
         named("my_object_update", |call| object_update(call, true)),
         named("my_object_deactivate", |call| object_switch(call, Switch::Off, true)),
         named("my_object_delete", |call| object_delete(call, true)),
-        // messages between the caller and another user, named `user_id`
-        named("my_message_send", my_message_send),
+        // messages between the caller and another user, named `user_id`: the two reads (to send
+        // one, mark a conversation read and delete it are statements, `core/sql`)
         named("my_message_inbox", my_message_inbox),
         named("my_message_thread", my_message_thread),
-        named("my_message_mark_read", my_message_mark_read),
-        named("my_message_thread_delete", my_message_thread_delete),
         // admin: another user's row, named by `id` in the body; who may call is in api.json
         named("admin_monitor", admin_monitor),
         // SQL the caller writes, run read-only: the root role's alone
@@ -410,24 +409,12 @@ async fn object_import(mut call: Call, mode: Import, word: &'static str) -> Done
 
 // message: between the caller and another user (`message.rs`)
 
-async fn my_message_send(call: Call) -> Done {
-    done(ok_raw(message::send(call.app(), caller(&call)?, int(&call, "user_id"), text(&call, "description")).await?))
-}
-
 async fn my_message_inbox(call: Call) -> Done {
     done(ok_raw(message::inbox(call.app(), caller(&call)?, call.int("limit"), call.int("after")).await?))
 }
 
 async fn my_message_thread(call: Call) -> Done {
     done(ok_raw(message::thread(call.app(), caller(&call)?, int(&call, "user_id"), call.int("limit"), call.int("after")).await?))
-}
-
-async fn my_message_mark_read(call: Call) -> Done {
-    done(ok(message::mark_read(call.app(), caller(&call)?, int(&call, "user_id")).await?))
-}
-
-async fn my_message_thread_delete(call: Call) -> Done {
-    done(ok(message::thread_delete(call.app(), caller(&call)?, int(&call, "user_id")).await?))
 }
 
 // my
@@ -578,20 +565,23 @@ mod tests {
     use super::*;
     use crate::router::input::Place;
 
-    // The closed loop of Electron's own code: every entry of its api.json names a function
-    // registered here, and every function registered is named by exactly one entry.
+    // The closed loop of Electron's own work: every entry of its api.json names a function
+    // registered here or a statement packed inside, and each of those is named by exactly one entry.
     #[test]
     fn every_function_of_electrons_is_the_work_of_one_entry() {
-        let names = electron_names();
+        let (names, statements) = (electron_names(), crate::core::statement_names());
         for (position, name) in names.iter().enumerate() {
             assert!(!names[..position].contains(name), "'{name}' is registered twice");
         }
         let written = crate::load::repo_routes();
-        assert_eq!(written.len(), names.len());
-        assert_eq!(crate::function::route::together(&written, &names, &[]), Vec::<String>::new());
+        assert_eq!(written.len(), names.len() + statements.len());
+        assert_eq!(crate::function::route::together(&written, &names, &[], &statements), Vec::<String>::new());
         // one taken out of either side is named
-        assert_eq!(crate::function::route::together(&written, &names[1..], &[]), ["'GET /': code 'index' is not a function of Electron's: router/mod.rs registers each by its name"]);
-        assert_eq!(crate::function::route::together(&written[1..], &names, &[]), ["Electron's function 'index' is registered (router/mod.rs) and no entry of its api.json names it: a route is served only with its entry"]);
+        assert_eq!(crate::function::route::together(&written, &names[1..], &[], &statements), ["'GET /': code 'index' is not a function of Electron's: router/mod.rs registers each by its name"]);
+        assert_eq!(crate::function::route::together(&written[1..], &names, &[], &statements), ["Electron's function 'index' is registered (router/mod.rs) and no entry of its api.json names it: a route is served only with its entry"]);
+        assert_eq!(crate::function::route::together(&written, &names, &[], &statements[1..]), ["'POST /my/message-send': sql 'my_message_send' is not a statement of Electron's: core/mod.rs packs each by its name"]);
+        let without: Vec<_> = crate::load::repo_routes().into_iter().filter(|written| written.route.key != "POST /my/message-send").collect();
+        assert_eq!(crate::function::route::together(&without, &names, &[], &statements), ["Electron's statement 'my_message_send' is packed (core/mod.rs) and no entry of its api.json names it: a statement is the work of one route"]);
     }
 
     // What a route's key names between { } is what its entry says it takes from the path, and
@@ -604,7 +594,7 @@ mod tests {
             let named: Vec<&str> = route.key.split('/').filter_map(|part| part.strip_prefix('{')?.strip_suffix('}')).map(|name| name.trim_start_matches('*')).collect();
             let declared: Vec<&str> = route.input.taken.iter().filter(|taken| taken.place == Place::Path).map(|taken| taken.name.as_str()).collect();
             assert_eq!(named, declared, "{}", route.key);
-            assert!(route.is_core && route.input.is_exact, "{}", route.key);
+            assert!(route.is_core, "{}", route.key);
         }
     }
 

@@ -286,7 +286,7 @@ pub fn api_read(project: &str, electron: &[String], code: &[String]) -> Result<(
             Err(error) => errors.push(format!("'{key}': {error}")),
         }
     }
-    errors.extend(crate::function::route::together(&route, electron, code));
+    errors.extend(crate::function::route::together(&route, electron, code, &crate::core::statement_names()));
     errors.extend(api_check(&api));
     if errors.is_empty() { Ok((api, route)) } else { Err(errors) }
 }
@@ -574,7 +574,7 @@ mod tests {
         let own = |work: &str| format!(r#"{{"id": 1000, "is_active": true, "is_token": false, "role": null, "is_permission": false, "user_check_mode": null, "rate_limit": null, "is_log": false, "cache": null, {work}}}"#);
         let sql = own(r#""sql": "a", "code": null, "input": {}, "is_one_row": false"#);
         let Ok((api, route)) = api_read(&format!(r#"{{"GET /health": {{"is_active": false}}, "GET /task/{{id}}": {}}}"#, own(r#""sql": "task", "code": null, "input": {"id": {"datatype": "bigint", "is_required": true, "in": "path"}}, "is_one_row": true"#)), &electron, &[]) else { panic!("the file is accepted") };
-        assert!(api.len() == electron.len() + 1 && route.len() == api.len() && !api["GET /health"].is_active && api["GET /task/{id}"].id == 1000);
+        assert!(api.len() == crate::core::api_keys().len() + 1 && route.len() == api.len() && !api["GET /health"].is_active && api["GET /task/{id}"].id == 1000);
         assert!(route[0].route.key == "GET /" && route[0].route.is_core && route.last().is_some_and(|last| last.route.key == "GET /task/{id}" && !last.route.is_core));
         let refused = |text: &str, code: &[String]| api_read(text, &electron, code).err().expect("the file is refused").join("; ");
         // a path that an address of Electron's could also be, whichever of the two has the part to fill in
@@ -585,6 +585,10 @@ mod tests {
         assert!(refused(r#"{"GET /nothing": {"id": 1000, "is_active": true, "is_token": false, "role": null, "is_permission": false, "user_check_mode": null, "rate_limit": null, "is_log": false, "cache": null}}"#, &[]).contains("'GET /nothing': is not a route of Electron's, so it is the project's own, with every key of an entry written: missing field `sql`"));
         assert!(refused(r#"{"GET /health": {"sql": "health"}}"#, &[]).contains("'GET /health': 'sql' is not written on a route of Electron's: its work is Electron's own"));
         assert!(refused(r#"{"POST /login": {"input": {}}}"#, &[]).contains("'POST /login': 'input' is not written on a route of Electron's: its work is Electron's own"));
+        // a route of Electron's that is a statement is no more a project's to rewrite, and its
+        // statement is not a file of the project's folder: one of that name there is the project's own
+        assert!(refused(r#"{"POST /my/message-send": {"sql": "mine"}}"#, &[]).contains("'POST /my/message-send': 'sql' is not written on a route of Electron's: its work is Electron's own"));
+        assert!(api_read(&format!(r#"{{"POST /note/send": {}}}"#, own(r#""sql": "my_message_send", "code": null, "input": {}, "is_one_row": true"#)), &electron, &[]).is_ok());
         // the closed loop of the code: an entry names a route the program registered, and each registered is named
         let code = own(r#""sql": null, "code": "report_import", "input": {}, "is_one_row": null"#);
         assert!(refused(&format!(r#"{{"POST /report/import": {code}}}"#), &[]).contains("code 'report_import' is not a route of this program"));
@@ -599,13 +603,15 @@ mod tests {
         assert_eq!(api_read("{}", &more, &[]).err().unwrap(), ["Electron's function 'nothing' is registered (router/mod.rs) and no entry of its api.json names it: a route is served only with its entry"]);
     }
 
-    // A route of Electron's is declared as a project's route in code is: its entry names its
-    // function and what it takes, each value with its datatype, whether it must be sent and where.
+    // A route of Electron's is declared as a project's is: its entry names its work, a function
+    // (`code`) or a statement (`sql`, with `is_one_row`), and what it takes, each value with its
+    // datatype, whether it must be sent and where.
     #[test]
-    fn every_route_of_electrons_names_its_code_and_its_input() {
+    fn every_route_of_electrons_names_its_work_and_its_input() {
         let entries: serde_json::Map<String, serde_json::Value> = serde_json::from_str(crate::core::API).unwrap();
         for (key, entry) in &entries {
-            assert!(entry["sql"].is_null() && entry["is_one_row"].is_null() && entry["code"].is_string() && entry["input"].is_object(), "{key}");
+            let is_work_named = if entry["sql"].is_string() { entry["code"].is_null() && entry["is_one_row"].is_boolean() } else { entry["sql"].is_null() && entry["code"].is_string() && entry["is_one_row"].is_null() };
+            assert!(is_work_named && entry["input"].is_object(), "{key}");
             for (name, taken) in entry["input"].as_object().unwrap() {
                 assert!(taken.as_object().is_some_and(|taken| taken.len() == 3) && taken["datatype"].is_string() && taken["is_required"].is_boolean() && ["path", "query", "body"].contains(&taken["in"].as_str().unwrap_or_default()), "{key}: {name}");
             }
@@ -631,6 +637,6 @@ mod tests {
     #[test]
     fn the_repo_api_file_matches_the_routes() {
         assert!(api(&crate::core::repo_api()).is_empty());
-        assert_eq!(repo_routes().len(), crate::router::electron_names().len());
+        assert_eq!(repo_routes().len(), crate::router::electron_names().len() + crate::core::statement_names().len());
     }
 }

@@ -174,6 +174,7 @@ pub fn stopped(error: &tokio_postgres::Error) -> Option<Failure> {
 //        refusal of the classes REFUSED_CLASS: a value that is not its datatype, a rule of a
 //        table, a trigger's or a statement's own RAISE, a row too large for an index
 //   403  a write on a server that only reads
+//   400, 403, 404, 409  a statement's own refusal, with its own words (`electron_refuse`)
 //   504, 503  a statement stopped, rows locked, Postgres out of reach
 // Anything else is the server's or the schema's fault, not the caller's: printed whole
 // (`context`: whose work it was) and answered 500 without its words.
@@ -185,7 +186,9 @@ pub fn refused(context: &str, error: &tokio_postgres::Error) -> Failure {
     };
     let (code, rule) = (database.code(), database.constraint());
     let named = |words: &str, unnamed: &str| format!("{words}: {}", rule.unwrap_or(unnamed));
-    if code == &SqlState::UNIQUE_VIOLATION {
+    if let Some(status) = chosen(code.code()) {
+        Failure::new(status, database.message().to_string())
+    } else if code == &SqlState::UNIQUE_VIOLATION {
         Failure::new(StatusCode::CONFLICT, named("already exists", "a unique rule"))
     } else if code == &SqlState::EXCLUSION_VIOLATION {
         Failure::new(StatusCode::CONFLICT, named("conflicts with another row", "an exclusion rule"))
@@ -209,6 +212,35 @@ pub fn refused(context: &str, error: &tokio_postgres::Error) -> Failure {
             Failure::new(StatusCode::INTERNAL_SERVER_ERROR, "something went wrong")
         })
     }
+}
+
+// A statement refuses with a status and words of its own by calling the function Electron makes
+// in every database, `electron_refuse(404, 'task not found')` (`refuse_function`; `migrate.rs`
+// makes it beside the guards). It raises with a state of Electron's own, REFUSE_CLASS and the
+// status, which `refused` answers as that status with the statement's words: so it holds for a
+// route in SQL, for a function's statement (`Failure::postgres`) and for a trigger alike. Only
+// the statuses of REFUSE_STATUS can be chosen. Any other, or no words, is the statement's
+// mistake: raised under REFUSE_CLASS with no status, which is no state `chosen` knows, so it is
+// printed and answered 500 like any fault of the schema. No 5xx can be chosen, and the words are
+// the statement author's own.
+pub const REFUSE_FUNCTION: &str = "electron_refuse(integer, text)";
+const REFUSE_CLASS: &str = "EL";
+const REFUSE_STATUS: [u16; 4] = [400, 403, 404, 409];
+
+// The SQL that makes the function, run at every start that applies the schema.
+pub fn refuse_function() -> String {
+    let status = REFUSE_STATUS.map(|status| status.to_string()).join(", ");
+    format!(
+        "CREATE OR REPLACE FUNCTION electron_refuse(code integer, message text) RETURNS boolean LANGUAGE plpgsql AS $$ BEGIN \
+         IF code IN ({status}) AND message IS NOT NULL THEN RAISE EXCEPTION USING ERRCODE = '{REFUSE_CLASS}' || code, MESSAGE = message; END IF; \
+         RAISE EXCEPTION USING ERRCODE = '{REFUSE_CLASS}000', MESSAGE = format('electron_refuse(%s, %L): the code is one of {status}, and the message is not null', coalesce(code::text, 'null'), message); END $$;"
+    )
+}
+
+// The status a state of Postgres names, when it is one a statement chose with `electron_refuse`.
+fn chosen(state: &str) -> Option<StatusCode> {
+    let status = state.strip_prefix(REFUSE_CLASS)?.parse::<u16>().ok().filter(|status| REFUSE_STATUS.contains(status))?;
+    StatusCode::from_u16(status).ok()
 }
 
 // The SQLSTATE classes whose refusal is the caller's or the schema's doing, answered 400 in
@@ -240,6 +272,22 @@ pub fn method_not_allowed() -> Failure {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    // A statement chooses its refusal among four statuses, and nothing else: no state names a
+    // 5xx, a 2xx or a status the function does not raise, and no state of Postgres's own is one.
+    #[test]
+    fn a_statement_refuses_with_one_of_four_statuses() {
+        assert_eq!([chosen("EL400"), chosen("EL403"), chosen("EL404"), chosen("EL409")], [Some(StatusCode::BAD_REQUEST), Some(StatusCode::FORBIDDEN), Some(StatusCode::NOT_FOUND), Some(StatusCode::CONFLICT)]);
+        for state in ["EL000", "EL500", "EL503", "EL200", "EL401", "EL40", "EL4040", "EL", "P0001", "23505", "22003", "el404", "XX404"] {
+            assert_eq!(chosen(state), None, "{state}");
+        }
+        // the class is no class whose words `refused` passes on as a 400
+        assert!(!REFUSED_CLASS.contains(&REFUSE_CLASS) && REFUSE_CLASS != CHANGED_CLASS);
+        // the function raises exactly the states read here, and its mistake under one that is none
+        let function = refuse_function();
+        assert!(function.contains("electron_refuse(code integer, message text) RETURNS boolean") && function.contains("IF code IN (400, 403, 404, 409) AND message IS NOT NULL THEN RAISE EXCEPTION USING ERRCODE = 'EL' || code, MESSAGE = message;") && function.contains("ERRCODE = 'EL000'"));
+        assert!(REFUSE_FUNCTION.starts_with("electron_refuse("));
+    }
 
     #[test]
     fn a_kept_answer_is_sent_once_per_browser() {

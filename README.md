@@ -31,7 +31,7 @@ You need Rust (to install the program once) and a Postgres database.
 1. Install Electron at a version:
 
 ```bash
-cargo install --git https://github.com/atom36942/electron --tag v4.0.0 electron
+cargo install --git https://github.com/atom36942/electron --tag v5.0.0 electron
 ```
 
 2. Make a folder with these files (this repo's own `schema.json`, `meta.json`, `api.json` and `access.json` are an empty project to copy from):
@@ -63,7 +63,7 @@ The rules for building a project are [GUIDE.md](GUIDE.md). They are also inside 
 Run `electron guide` and follow it.
 ```
 
-`electron core` prints the tables, routes and access rules every project inherits.
+`electron core` prints the tables, routes, access rules and statements every project inherits.
 
 ## What you get
 

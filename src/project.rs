@@ -308,8 +308,9 @@ impl Call {
 
 impl Failure {
     /// What Postgres refused, as Electron answers it for a route in SQL: a value it cannot read,
-    /// a rule of a table or a `RAISE` is 400 with its words; anything else is printed and
-    /// answered 500 without them. For `.map_err(Failure::postgres)?`.
+    /// a rule of a table or a `RAISE` is 400 with its words; what the statement refused itself
+    /// (`electron_refuse(404, 'task not found')`) is that status with its words; anything else
+    /// is printed and answered 500 without them. For `.map_err(Failure::postgres)?`.
     pub fn postgres(error: tokio_postgres::Error) -> Failure {
         crate::router::response::refused("a route in code", &error)
     }

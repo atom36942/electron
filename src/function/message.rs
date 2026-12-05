@@ -3,12 +3,15 @@
 // (`received_by_id`), its text, when it was read. A conversation is all the messages between the
 // caller and one other user, named `user_id` on every route.
 //
+// Here: the two reads, whose pages are bounded by the tunable limits of a read, which a
+// statement cannot read. To send a message, mark a conversation read and delete it are each one
+// statement and nothing else, so they are routes in SQL (`core/sql/my_message_*.sql`).
+//
 // Deleting is for the caller alone: each side hides a conversation for itself
 // (`is_creator_deleted`, `is_receiver_deleted`), and a message is removed for good only when both
 // have. Every statement is fixed, so each is prepared once on a connection and is one trip.
 
 use axum::http::StatusCode;
-use serde_json::Value;
 use tokio_postgres::types::ToSql;
 
 use crate::constant::tuned;
@@ -24,14 +27,8 @@ fn failed(error: tokio_postgres::Error) -> Failure {
     crate::router::response::refused("message", &error)
 }
 
-// Every statement here stands alone: it goes on a connection shared with other requests
-// (`postgres::Shared`). A message sent is one row written, found by its keys.
-async fn client(app: &AppState) -> Result<crate::postgres::Lent<'_>, Failure> {
-    app.shared.get(crate::postgres::Lane::Write).await.map_err(unreachable)
-}
-
-// The rest read or change a whole conversation, as long as that is: each shares a connection
-// only while its statement shows itself quick (`Shared::read`).
+// Each reads a whole page of a conversation or of the conversations, as long as that is: it
+// shares a connection only while its statement shows itself quick (`Shared::read`).
 async fn reader<'a>(app: &'a AppState, sql: &str) -> Result<crate::postgres::Read<'a>, Failure> {
     app.shared.read(sql).await.map_err(unreachable)
 }
@@ -39,10 +36,6 @@ async fn reader<'a>(app: &'a AppState, sql: &str) -> Result<crate::postgres::Rea
 fn unreachable(error: String) -> Failure {
     eprintln!("electron: message: {error}");
     Failure::new(StatusCode::SERVICE_UNAVAILABLE, "postgres cannot be reached")
-}
-
-fn writable(app: &AppState) -> Result<(), Failure> {
-    if app.config.config_is_read_only { Err(crate::router::response::read_only()) } else { Ok(()) }
 }
 
 // How many rows a page holds: what was sent, within the limits of a read; not sent, a read's default.
@@ -56,7 +49,7 @@ fn limit(given: Option<i64>) -> Result<i64, Failure> {
 }
 
 // The other user of the conversation: never the caller.
-pub fn other(user: i64, caller: i64) -> Result<i64, Failure> {
+fn other(user: i64, caller: i64) -> Result<i64, Failure> {
     if user == caller { Err(refuse("'user_id' is another user, not the caller")) } else { Ok(user) }
 }
 
@@ -88,22 +81,6 @@ async fn rows(app: &AppState, sql: &str, values: &[&(dyn ToSql + Sync)], limit: 
     Ok(page(&crate::postgres::rows(&client, sql, &values).await.map_err(failed)?, limit))
 }
 
-// `POST /my/message-send`: a message from the caller to another user. Both must be there and
-// active, checked in the same statement; answers the message.
-pub async fn send(app: &AppState, caller: i64, user: i64, description: &str) -> Result<Vec<u8>, Failure> {
-    writable(app)?;
-    let user = other(user, caller)?;
-    const SQL: &str = "INSERT INTO message AS m (created_by_id, received_by_id, description) SELECT s.id, r.id, $3 FROM users s, users r WHERE s.id = $1 AND s.deactivated_at IS NULL AND r.id = $2 AND r.deactivated_at IS NULL RETURNING (SELECT row_to_json(x) FROM (SELECT m.id, m.created_at, m.created_by_id, m.received_by_id, m.description, m.read_at) x)::text";
-    let client = client(app).await?;
-    let statement = crate::postgres::kept(&client, SQL, &[]).await.map_err(failed)?;
-    if let Some(row) = client.query_opt(&statement, &[&caller, &user, &description]).await.map_err(failed)? {
-        return Ok(row.get::<_, String>(0).into_bytes());
-    }
-    // nothing was written: the caller is deactivated, or the other user is not there or is
-    let is_active = client.query_opt("SELECT 1 FROM users WHERE id = $1 AND deactivated_at IS NULL", &[&caller]).await.map_err(failed)?.is_some();
-    Err(if is_active { Failure::new(StatusCode::NOT_FOUND, "user not found") } else { Failure::new(StatusCode::FORBIDDEN, "account deactivated") })
-}
-
 // `GET /my/message-inbox`: the caller's conversations, the one with the newest message
 // first. Each is its last message, the other user (`user_id`, `name`), whether the caller wrote
 // it, and how many messages from that user the caller has not read.
@@ -125,9 +102,6 @@ pub async fn inbox(app: &AppState, caller: i64, limit_given: Option<i64>, after:
     rows(app, SQL, &[&caller, &after, &(limit + 1)], limit).await
 }
 
-// The messages between the caller ($1) and the other user ($2), as the caller still sees them.
-const THREAD: &str = "((m.created_by_id = $1 AND m.received_by_id = $2 AND NOT m.is_creator_deleted) OR (m.created_by_id = $2 AND m.received_by_id = $1 AND NOT m.is_receiver_deleted))";
-
 // `GET /my/message-thread`: one conversation, the newest message first. Reading does not
 // mark it read: that is its own route.
 pub async fn thread(app: &AppState, caller: i64, user: i64, limit_given: Option<i64>, after: Option<i64>) -> Result<Vec<u8>, Failure> {
@@ -142,32 +116,4 @@ pub async fn thread(app: &AppState, caller: i64, user: i64, limit_given: Option<
          UNION ALL (SELECT {COLUMNS} FROM message m WHERE m.created_by_id = $2 AND m.received_by_id = $1 AND NOT m.is_receiver_deleted AND {PAGE})) both_ways ORDER BY id DESC LIMIT $4) x"
     );
     rows(app, &sql, &[&caller, &user, &after, &(limit + 1)], limit).await
-}
-
-// `PUT /my/message-mark-read`: every message of the other user to the caller that is not read
-// yet is read now. Answers how many were.
-pub async fn mark_read(app: &AppState, caller: i64, user: i64) -> Result<Value, Failure> {
-    writable(app)?;
-    let user = other(user, caller)?;
-    const SQL: &str = "UPDATE message SET read_at = now(), updated_by_id = $1 WHERE created_by_id = $2 AND received_by_id = $1 AND read_at IS NULL AND NOT is_receiver_deleted";
-    let client = reader(app, SQL).await?;
-    let statement = crate::postgres::kept(&client, SQL, &[]).await.map_err(failed)?;
-    Ok(serde_json::json!({"marked": client.execute(&statement, &[&caller, &user]).await.map_err(failed)?}))
-}
-
-// `DELETE /my/message-thread-delete`: the conversation is gone for the caller; the other user
-// keeps theirs. A message the other user had already deleted is removed for good, the rest are
-// only hidden from the caller. One statement; answers how many messages it was.
-pub async fn thread_delete(app: &AppState, caller: i64, user: i64) -> Result<Value, Failure> {
-    writable(app)?;
-    let user = other(user, caller)?;
-    let gone_by_other = "((m.created_by_id = $1 AND m.is_receiver_deleted) OR (m.received_by_id = $1 AND m.is_creator_deleted))";
-    let sql = format!(
-        "WITH removed AS (DELETE FROM message m WHERE {THREAD} AND {gone_by_other} RETURNING 1), \
-         hidden AS (UPDATE message m SET is_creator_deleted = m.is_creator_deleted OR m.created_by_id = $1, is_receiver_deleted = m.is_receiver_deleted OR m.received_by_id = $1, updated_by_id = $1 WHERE {THREAD} AND NOT {gone_by_other} RETURNING 1) \
-         SELECT (SELECT count(*) FROM removed) + (SELECT count(*) FROM hidden)"
-    );
-    let client = reader(app, &sql).await?;
-    let statement = crate::postgres::kept(&client, &sql, &[]).await.map_err(failed)?;
-    Ok(serde_json::json!({"deleted": client.query_one(&statement, &[&caller, &user]).await.map_err(failed)?.get::<_, i64>(0)}))
 }

@@ -2,6 +2,33 @@
 
 Every version of Electron, the newest first: what is new, what a project must change, and what a caller sees differently. `GUIDE.md` (`electron guide`) and `README.md` describe only the present version.
 
+## 5.0.0 (2026-12-05)
+A route in SQL can do what a route in code does: refuse in its own words, and take only values of their datatype. Electron's own routes now use it.
+
+**New**
+- **A statement refuses with a status and a message**: `electron_refuse(404, 'task not found')`, a function Electron makes in every database beside its guards. The caller is answered that status with the message, in the one answer shape. The code is 400, 403, 404 or 409; any other is the statement's mistake (500, printed). Written `WHERE ... AND (SELECT CASE WHEN <what is wrong> THEN electron_refuse(...) ELSE true END)`, it is decided once and in order, whatever rows the statement finds. A statement of a route in code refuses the same way through `Failure::postgres`.
+- **A route in SQL checks its inputs exactly**, as a route in code does: each value is checked against its datatype before the statement runs, in the same words. What reaches Postgres is still what the caller wrote: a `numeric` keeps every digit, from a body too (it was read as a float there), and `jsonb` arrives as it was sent.
+- **Electron's own routes in SQL**: `POST /my/message-send`, `PUT /my/message-mark-read` and `DELETE /my/message-thread-delete` are each one statement packed in the program, run the way a project's route in SQL is. `electron core` prints them. Their answers and refusals are unchanged.
+
+**Changes a 4.x project must make**
+
+| File | Change |
+|---|---|
+| The four files, `sql/`, code | None |
+| `api.json`, only where it set `is_token` to `false` on one of the three message routes above | The start stops (the statement uses `:caller`): switch the route off with `is_active` instead |
+| A read-only server (`config_is_read_only=true`) | A server that writes must have started on 5.0.0 first: it makes `electron_refuse`, and the read-only start checks that it is there (`function 'electron_refuse(integer, text)' is not in the database`) |
+
+**What a caller sees differently**
+
+| Where | Change |
+|---|---|
+| A route in SQL, a value that is not its datatype | Refused before the statement runs, in Electron's words: `'status' must be a whole number`, `'status' must be a whole number (smallint)`, `'amount' must be a number`, `'is_done' must be true or false`, `'tags' must be a list`, `'day' must be text` (they were Postgres's words, or `'tags' must be a JSON list of values (["a", "b"])`) |
+| A route in SQL, a number sent as a text in a JSON body | `"amount": "5"` is refused (`'amount' must be a number`); it was cast. Send `5` |
+| A route in SQL, a value of the query string or the path | Written as JSON writes it: `5`, `1.50`, `true`, `false`. `05`, `+5`, `NaN`, `yes` and `t`, which Postgres read, are refused. A `text`, a `date`, a `timestamptz` and a `uuid` are taken as before |
+| A route in SQL, a list | Every value is a text (`text[]`) or a whole number (`integer[]`, `bigint[]`): a null in it is refused (`'tags' must be a list (text[])`) |
+| A route in SQL, a `numeric` or `jsonb` in a JSON body | Every digit reaches Postgres (a long number was rounded to a float) |
+| The three message routes | Nothing |
+
 ## 4.0.0 (2026-12-05)
 One mechanism for every route, Electron's own and a project's.
 

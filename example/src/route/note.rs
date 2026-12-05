@@ -28,6 +28,8 @@ pub async fn create(call: Call) -> Result<Answer, Failure> {
 }
 
 // POST /note/import: a text file, one note a line, all or none. `prefix` is put before each.
+// A note the caller already has is refused by the statement itself, with the status and words
+// it chooses (`electron_refuse`), which `Failure::postgres` answers as a route in SQL would.
 pub async fn import(call: Call) -> Result<Answer, Failure> {
     let owner = caller(&call)?;
     let text = std::str::from_utf8(call.file().unwrap_or_default()).map_err(|_| Failure::new(StatusCode::BAD_REQUEST, "the file must be text (UTF-8)"))?;
@@ -38,11 +40,14 @@ pub async fn import(call: Call) -> Result<Answer, Failure> {
     let mut postgres = call.postgres().await?;
     let transaction = postgres.transaction().await.map_err(Failure::postgres)?;
     for title in &titles {
-        transaction.execute("INSERT INTO example_note (created_by_id, title, source) VALUES ($1, $2, $3)", &[&owner, title, &call.setting("app_note_source")]).await.map_err(Failure::postgres)?;
+        transaction.execute(IMPORT, &[&owner, title, &call.setting("app_note_source")]).await.map_err(Failure::postgres)?;
     }
     transaction.commit().await.map_err(Failure::postgres)?;
     Ok(Answer::json(json!({"created": titles.len()})))
 }
+
+const IMPORT: &str = "INSERT INTO example_note (created_by_id, title, source) SELECT $1, $2, $3 \
+    WHERE (SELECT CASE WHEN EXISTS (SELECT 1 FROM example_note WHERE created_by_id = $1 AND title = $2) THEN electron_refuse(409, 'a note of the file is already there: ' || $2) ELSE true END)";
 
 // PUT /note/{id}/detail: what the caller wants kept with a note of theirs, under any keys. The
 // route's input has `*`, so the body may hold other keys than the ones named: they are read with

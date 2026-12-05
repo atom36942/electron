@@ -1,9 +1,10 @@
 // The routes, Electron's own and a project's, all of one kind. A route is an entry of `api.json`:
 // Electron's in the file packed inside (`core/api.json`), a project's in its own. Its work is one
-// of two things, and the entry says which: `sql` names a file of the folder `sql` beside the four
-// files (`"sql": "task_summary"` is `sql/task_summary.sql`), one statement that answers rows
-// (`statement.rs`); `code` names a function registered by name, Electron's own in `router/mod.rs`
-// and a project's by its program (`electron::Project::route`). `input` names the values a caller
+// of two things, and the entry says which: `sql` names one statement that answers rows
+// (`statement.rs`), a project's a file of the folder `sql` beside the four files (`"sql":
+// "task_summary"` is `sql/task_summary.sql`) and Electron's own one packed inside (`core/sql`);
+// `code` names a function registered by name, Electron's own in `router/mod.rs` and a project's
+// by its program (`electron::Project::route`). `input` names the values a caller
 // may send: what each is, whether it must be sent, and where (`in`: the path, the query string
 // or the body).
 //
@@ -27,7 +28,7 @@ use serde_json::Value;
 use crate::constant::{POSTGRES_DATATYPE, ROUTE_CALLER, ROUTE_FILE, ROUTE_FOLDER, ROUTE_ID_MIN, ROUTE_INPUT_OPEN, ROUTE_PATH_TAKEN, ROUTE_ROLE};
 use crate::function::statement::{self, Statement};
 use crate::project::{Call, Handler};
-use crate::router::input::{Body, Given, Input, Place, Taken};
+use crate::router::input::{Body, Input, Place, Taken};
 use crate::router::middleware::{Entry, User};
 use crate::router::response::ok_raw;
 use crate::App;
@@ -221,7 +222,7 @@ pub fn written(key: &str, entry: Entry, is_core: bool) -> Result<Written, Vec<St
     };
     match work {
         Some(work) if errors.is_empty() => {
-            let route = Route { key: key.to_string(), method: method.parse().unwrap_or(Method::GET), path: path.to_string(), input: Input { taken, body, is_open, is_query_open, is_exact: is_code }, is_core };
+            let route = Route { key: key.to_string(), method: method.parse().unwrap_or(Method::GET), path: path.to_string(), input: Input { taken, body, is_open, is_query_open }, is_core };
             Ok(Written { route, entry, work })
         }
         _ => Err(errors),
@@ -233,19 +234,38 @@ fn is_work_of(route: &Written, name: &str, is_core: bool) -> bool {
     route.route.is_core == is_core && matches!(&route.work, Work::Code(named) if named == name)
 }
 
+// Whether a route of Electron's own has the statement of this name as its work.
+fn is_statement_of(route: &Written, name: &str) -> bool {
+    route.route.is_core && matches!(&route.work, Work::Sql { file, .. } if file == name)
+}
+
 // What holds between the routes, and between them and the functions registered: every problem,
 // named. Two paths that differ only in how they name a value (`/task/{id}`, `/task/{task}`) are
 // one path to the server, written two ways. And the closed loop of the code, for Electron's
 // functions (`electron`) and the project's (`project`) alike: every `code` an entry names is a
-// function registered, and every function registered is named by exactly one entry.
-pub fn together(written: &[Written], electron: &[String], project: &[String]) -> Vec<String> {
+// function registered, and every function registered is named by exactly one entry. The same
+// loop for Electron's statements (`statement`: the ones packed inside, `core::statement_names`):
+// every `sql` an entry of Electron's names is packed, and each packed is named by exactly one. A
+// project's statements are files, checked where they are read (`statement::unused`, `prepare`).
+pub fn together(written: &[Written], electron: &[String], project: &[String], statement: &[&str]) -> Vec<String> {
     let mut errors = Vec::new();
     let shape = |path: &str| path.split('/').map(|part| if path_value(part).is_some() { "{}" } else { part }).collect::<Vec<_>>().join("/");
     for (position, Written { route, work, .. }) in written.iter().enumerate() {
         if let Some(other) = written[..position].iter().find(|other| other.route.path != route.path && shape(&other.route.path) == shape(&route.path)) {
             errors.push(format!("'{}': its path is the path of '{}' with its values named differently: write the same path the same way", route.key, other.route.key));
         }
-        let Work::Code(name) = work else { continue };
+        let name = match work {
+            Work::Code(name) => name,
+            Work::Sql { file, .. } => {
+                if route.is_core && !statement.contains(&file.as_str()) {
+                    errors.push(format!("'{}': sql '{file}' is not a statement of Electron's: core/mod.rs packs each by its name", route.key));
+                }
+                if let Some(other) = written[..position].iter().filter(|_| route.is_core).find(|other| is_statement_of(other, file)) {
+                    errors.push(format!("'{}': sql '{file}' is already the work of '{}': one entry names it", route.key, other.route.key));
+                }
+                continue;
+            }
+        };
         match route.is_core {
             true if !electron.contains(name) => errors.push(format!("'{}': code '{name}' is not a function of Electron's: router/mod.rs registers each by its name", route.key)),
             false if !project.contains(name) => errors.push(format!("'{}': code '{name}' is not a route of this program: a project with routes in code is started by its own program, which names each with .route(\"{name}\", ...) (see GUIDE.md, A route in code)", route.key)),
@@ -260,6 +280,11 @@ pub fn together(written: &[Written], electron: &[String], project: &[String]) ->
             errors.push(format!("Electron's function '{name}' is registered (router/mod.rs) and no entry of its api.json names it: a route is served only with its entry"));
         }
     }
+    for name in statement {
+        if !written.iter().any(|route| is_statement_of(route, name)) {
+            errors.push(format!("Electron's statement '{name}' is packed (core/mod.rs) and no entry of its api.json names it: a statement is the work of one route"));
+        }
+    }
     for name in project {
         if !written.iter().any(|route| is_work_of(route, name, false)) {
             errors.push(format!("code route '{name}' is registered by the program (.route) and no entry of api.json names it: a route is served only with its entry"));
@@ -268,8 +293,8 @@ pub fn together(written: &[Written], electron: &[String], project: &[String]) ->
     errors
 }
 
-// Each route is made ready: a statement's file is read and the statement prepared, so a wrong
-// one stops the start; a route in code takes its function from the ones registered, Electron's
+// Each route is made ready: a statement is read (a project's from its file, Electron's from the
+// ones packed inside) and prepared, so a wrong one stops the start; a route in code takes its function from the ones registered, Electron's
 // from its own and a project's from its program's.
 pub async fn prepare(pool: &Pool, written: Vec<Written>, mut electron: HashMap<String, Handler>, mut project: HashMap<String, Handler>) -> Result<Vec<Ready>, Vec<String>> {
     // a connection is taken only where a statement is to be prepared
@@ -282,7 +307,7 @@ pub async fn prepare(pool: &Pool, written: Vec<Written>, mut electron: HashMap<S
                     client = Some(pool.get().await.map_err(|error| vec![format!("postgres cannot be reached: {error}")])?);
                 }
                 let client = client.as_ref().expect("the connection was just taken");
-                statement::prepare(client, &route.key, &entry, &file, &route.input.taken, is_one_row).await.map(Run::Sql)
+                statement::prepare(client, &route, &entry, &file, is_one_row).await.map(Run::Sql)
             }
             Work::Code(name) => if route.is_core { &mut electron } else { &mut project }.remove(&name).map(Run::Code).ok_or_else(|| format!("'{}': code '{name}' is not registered", route.key)),
         };
@@ -295,25 +320,19 @@ pub async fn prepare(pool: &Pool, written: Vec<Written>, mut electron: HashMap<S
 }
 
 // Answers a request to a route, Electron's or a project's: what the caller sent is read as the
-// route's `input` says, then the route's work runs, its statement or its function.
+// route's `input` says, each value of its datatype, then the route's work runs: its statement is
+// sent the values as text, its function is handed them.
 pub async fn answer(app: &App, ready: &Ready, asked: Asked) -> crate::router::response::Answer {
     let Asked { user, path, pairs, body, head, address } = asked;
     let route = &ready.route;
     let sent = route.input.read(path, pairs, body)?;
     match &ready.work {
         Run::Sql(statement) => {
-            let mut text: Vec<Option<String>> = Vec::with_capacity(sent.value.len());
-            for (taken, given) in route.input.taken.iter().zip(sent.value) {
-                text.push(match given {
-                    Some(given) => Some(statement::text(taken, given)?),
-                    None => None,
-                });
-            }
+            let text: Vec<Option<String>> = route.input.taken.iter().zip(sent.value).map(|(taken, given)| given.map(|given| statement::text(taken, given))).collect();
             Ok(ok_raw(statement::rows(app, route, statement, user.as_ref(), &text, sent.file.as_deref()).await?))
         }
         Run::Code(handler) => {
-            // every value is JSON of its datatype by now (`Input::read` of a route in code)
-            let input = sent.value.into_iter().map(|given| given.map(|given| match given { Given::Json(value) => value, Given::Text(text) => Value::String(text) })).collect();
+            let input = sent.value.into_iter().map(|given| given.map(|given| given.value)).collect();
             let answer = handler(Call::new(app.clone(), route.clone(), user, input, sent.rest, sent.file, head, address)).await?;
             answer.response(&route.key)
         }
@@ -345,9 +364,9 @@ mod tests {
     #[test]
     fn every_problem_of_a_route_written_is_named() {
         let good = written("GET /task/summary", entry(&format!(r#""sql": "task_summary", "code": null, "input": {{{}}}, "is_one_row": false"#, taken("status", "smallint", false, "query"))), false).ok().unwrap();
-        assert!(matches!(&good.work, Work::Sql { file, is_one_row: false } if file == "task_summary") && good.route.input.taken.len() == 1 && good.entry.id == 1000 && !good.route.input.is_exact && !good.route.is_core);
+        assert!(matches!(&good.work, Work::Sql { file, is_one_row: false } if file == "task_summary") && good.route.input.taken.len() == 1 && good.entry.id == 1000 && !good.route.is_core);
         let in_code = written("POST /report/import", entry(&code("report_import", "{}")), false).ok().unwrap();
-        assert!(matches!(&in_code.work, Work::Code(name) if name == "report_import") && in_code.route.input.is_exact && (in_code.route.method.as_str(), in_code.route.path.as_str()) == ("POST", "/report/import"));
+        assert!(matches!(&in_code.work, Work::Code(name) if name == "report_import") && (in_code.route.method.as_str(), in_code.route.path.as_str()) == ("POST", "/report/import"));
         let refused = |key: &str, work: &str| written(key, entry(work), false).err().unwrap().join("; ");
         // the work is one of the two
         assert!(refused("GET /nothing", r#""sql": null, "code": null, "input": {}, "is_one_row": null"#).contains("'GET /nothing': is not a route of Electron's, so it is the project's own and needs its work: sql (a file of the folder 'sql') or code (a route of the project's program)"));
@@ -422,15 +441,22 @@ mod tests {
         let core = |key: &str, name: &str| written(key, entry(&code(name, "{}")), true).ok().unwrap();
         let registered = |names: &[&str]| names.iter().map(|name| name.to_string()).collect::<Vec<_>>();
         let whole = [route("GET /task/{id}", &sql(&id("id"))), route("PUT /task/{id}", &sql(&id("id"))), route("GET /task/summary", &sql("{}")), route("POST /report/import", &code("report_import", "{}")), core("GET /health", "health")];
-        assert!(together(&whole, &registered(&["health"]), &registered(&["report_import"])).is_empty());
-        assert_eq!(together(&[route("GET /task/{id}", &sql(&id("id"))), route("PUT /task/{task}", &sql(&id("task")))], &[], &[]), ["'PUT /task/{task}': its path is the path of 'GET /task/{id}' with its values named differently: write the same path the same way"]);
+        assert!(together(&whole, &registered(&["health"]), &registered(&["report_import"]), &[]).is_empty());
+        assert_eq!(together(&[route("GET /task/{id}", &sql(&id("id"))), route("PUT /task/{task}", &sql(&id("task")))], &[], &[], &[]), ["'PUT /task/{task}': its path is the path of 'GET /task/{id}' with its values named differently: write the same path the same way"]);
         // an entry whose code no program registered: what the files-only program says of every such entry
-        assert_eq!(together(&whole[..4], &[], &[]), ["'POST /report/import': code 'report_import' is not a route of this program: a project with routes in code is started by its own program, which names each with .route(\"report_import\", ...) (see GUIDE.md, A route in code)"]);
-        assert_eq!(together(&whole[..3], &[], &registered(&["report_import"])), ["code route 'report_import' is registered by the program (.route) and no entry of api.json names it: a route is served only with its entry"]);
-        assert_eq!(together(&[route("POST /a", &code("same", "{}")), route("POST /b", &code("same", "{}"))], &[], &registered(&["same"])), ["'POST /b': code 'same' is already the work of 'POST /a': one entry names it"]);
+        assert_eq!(together(&whole[..4], &[], &[], &[]), ["'POST /report/import': code 'report_import' is not a route of this program: a project with routes in code is started by its own program, which names each with .route(\"report_import\", ...) (see GUIDE.md, A route in code)"]);
+        assert_eq!(together(&whole[..3], &[], &registered(&["report_import"]), &[]), ["code route 'report_import' is registered by the program (.route) and no entry of api.json names it: a route is served only with its entry"]);
+        assert_eq!(together(&[route("POST /a", &code("same", "{}")), route("POST /b", &code("same", "{}"))], &[], &registered(&["same"]), &[]), ["'POST /b': code 'same' is already the work of 'POST /a': one entry names it"]);
         // the same loop for Electron's own, apart from the project's: a name of one is no name of the other
-        assert_eq!(together(&whole[4..], &[], &registered(&["health"])), ["'GET /health': code 'health' is not a function of Electron's: router/mod.rs registers each by its name", "code route 'health' is registered by the program (.route) and no entry of api.json names it: a route is served only with its entry"]);
-        assert_eq!(together(&[], &registered(&["health"]), &[]), ["Electron's function 'health' is registered (router/mod.rs) and no entry of its api.json names it: a route is served only with its entry"]);
-        assert_eq!(together(&[core("GET /health", "health"), core("GET /info", "health"), route("GET /mine", &code("health", "{}"))], &registered(&["health"]), &registered(&["health"])), ["'GET /info': code 'health' is already the work of 'GET /health': one entry names it"]);
+        assert_eq!(together(&whole[4..], &[], &registered(&["health"]), &[]), ["'GET /health': code 'health' is not a function of Electron's: router/mod.rs registers each by its name", "code route 'health' is registered by the program (.route) and no entry of api.json names it: a route is served only with its entry"]);
+        assert_eq!(together(&[], &registered(&["health"]), &[], &[]), ["Electron's function 'health' is registered (router/mod.rs) and no entry of its api.json names it: a route is served only with its entry"]);
+        assert_eq!(together(&[core("GET /health", "health"), core("GET /info", "health"), route("GET /mine", &code("health", "{}"))], &registered(&["health"]), &registered(&["health"]), &[]), ["'GET /info': code 'health' is already the work of 'GET /health': one entry names it"]);
+        // and for Electron's statements: each `sql` its entries name is packed, and each packed
+        // is the work of exactly one entry. A project's statement of the same name is its own file
+        let in_sql = |key: &str, name: &str, is_core: bool| written(key, entry(&sql("{}").replace(r#""sql": "a""#, &format!(r#""sql": "{name}""#))), is_core).ok().unwrap();
+        assert!(together(&[in_sql("GET /a", "sent", true), in_sql("GET /b", "sent", false), in_sql("GET /c", "sent", false)], &[], &[], &["sent"]).is_empty());
+        assert_eq!(together(&[in_sql("GET /a", "sent", true)], &[], &[], &[]), ["'GET /a': sql 'sent' is not a statement of Electron's: core/mod.rs packs each by its name"]);
+        assert_eq!(together(&[in_sql("GET /a", "sent", true), in_sql("GET /b", "sent", true)], &[], &[], &["sent"]), ["'GET /b': sql 'sent' is already the work of 'GET /a': one entry names it"]);
+        assert_eq!(together(&[in_sql("GET /b", "sent", false)], &[], &[], &["sent"]), ["Electron's statement 'sent' is packed (core/mod.rs) and no entry of its api.json names it: a statement is the work of one route"]);
     }
 }
