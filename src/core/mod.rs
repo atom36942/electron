@@ -228,7 +228,7 @@ mod tests {
         assert_eq!(whole["table"].as_object().unwrap().keys().collect::<Vec<_>>(), ["users", "log_api", "message", "test"]);
         assert!(crate::postgres::schema::read(&schema(PLAIN).unwrap()).is_ok());
         // a table of its own is added; a column added to `users` comes after Electron's
-        let task = r#"{"task": {"column": [{"name": "id", "datatype": "bigint", "is_not_null": true, "default": null, "identity": "always", "old_name": null}], "primary_key": ["id"], "unique": [], "index": [], "check": [], "is_update_disabled": false, "is_delete_disabled": false}}"#;
+        let task = r#"{"task": {"column": [{"name": "id", "datatype": "bigint", "is_not_null": true, "default": null, "identity": "always", "old_name": null}], "primary_key": ["id"], "unique": [], "index": [], "check": [], "parent": [], "is_update_disabled": false, "is_delete_disabled": false}}"#;
         let city = r#"{"users": {"column": [{"name": "city", "datatype": "text", "is_not_null": false, "default": null, "identity": null, "old_name": null}], "unique": [], "index": [{"method": "btree", "on": "city"}], "check": []}}"#;
         let mut file: Value = serde_json::from_str(&with("table", task)).unwrap();
         file["extend"] = serde_json::from_str(city).unwrap();

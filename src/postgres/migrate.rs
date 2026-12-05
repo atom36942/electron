@@ -7,7 +7,7 @@ use deadpool_postgres::{Object, Pool};
 use tokio_postgres::Client;
 
 use crate::constant::{POSTGRES_DATATYPE, POSTGRES_SCHEMA_LOCK_ID, POSTGRES_SCHEMA_LOCK_RETRY_MS, POSTGRES_SCHEMA_LOCK_WAIT_SEC};
-use crate::postgres::schema::{index_name, unique_name, Column, Identity, Index, Schema, COLUMN_UPDATED_AT};
+use crate::postgres::schema::{index_name, parent_name, unique_name, Column, Identity, Index, Schema, COLUMN_UPDATED_AT};
 
 // The guards a table can have, each a trigger of this name calling one of two functions.
 const TRIGGER_UPDATED_AT_SET: &str = "electron_updated_at_set";
@@ -24,6 +24,8 @@ CREATE OR REPLACE FUNCTION electron_refuse() RETURNS trigger LANGUAGE plpgsql AS
 // and table. A check's comment goes on with its SQL, the only way to see that the SQL changed.
 const MARK: &str = "electron";
 const CHECK_MARK: &str = "electron: ";
+// on the rule that ties a row to its parent, with the parent's table: a tie to another table is replaced
+const PARENT_MARK: &str = "electron: parent ";
 // Empty tables made and removed during startup, to ask Postgres whether it accepts a piece of SQL.
 const TRIAL_DEFAULT: &str = "electron_trial_default";
 const TRIAL_INDEX: &str = "electron_trial_index";
@@ -61,6 +63,8 @@ struct State {
     indexes: HashMap<(String, String), (bool, Option<String>)>,
     // (table, check) -> its comment
     checks: HashMap<(String, String), Option<String>>,
+    // (table, the rule that ties it to a parent) -> its comment
+    parents: HashMap<(String, String), Option<String>>,
     // (table, guard) -> its argument
     triggers: HashMap<(String, String), String>,
 }
@@ -119,13 +123,17 @@ async fn state_read(client: &Client, schema: &Schema) -> Result<State, tokio_pos
         .await?;
     let checks = rows.iter().map(|row| ((row.get(0), row.get(1)), row.get(2))).collect();
     let rows = client
+        .query(&format!("SELECT c.relname::text, o.conname::text, obj_description(o.oid, 'pg_constraint') FROM pg_constraint o JOIN pg_class c ON c.oid = o.conrelid WHERE {OF_TABLES} AND o.contype = 'f'"), &[&table_names])
+        .await?;
+    let parents = rows.iter().map(|row| ((row.get(0), row.get(1)), row.get(2))).collect();
+    let rows = client
         .query(
             &format!("SELECT c.relname::text, t.tgname::text, replace(encode(t.tgargs, 'escape'), '\\000', '') FROM pg_trigger t JOIN pg_class c ON c.oid = t.tgrelid WHERE {OF_TABLES} AND NOT t.tgisinternal AND t.tgname::text = ANY($2)"),
             &[&table_names, &TRIGGERS.to_vec()],
         )
         .await?;
     let triggers = rows.iter().map(|row| ((row.get(0), row.get(1)), row.get(2))).collect();
-    Ok(State { datatype_postgres, extensions, tables, columns, primary_keys, indexes, checks, triggers })
+    Ok(State { datatype_postgres, extensions, tables, columns, primary_keys, indexes, checks, parents, triggers })
 }
 
 // A column of the schema against the one the database holds; `None` when they agree.
@@ -326,6 +334,27 @@ async fn plan(client: &Client, schema: &Schema, state: &State) -> Result<Plan, t
                 plan.statements.push(format!("CREATE TRIGGER \"{name}\" {}", definition.replace("{table}", &format!("\"{table_name}\""))));
                 plan.changed.push(format!("guard {table_name}.{name}"));
             }
+        }
+    }
+    // 5. the parents, once every table is there: a new tie is added (Postgres reads the rows there
+    // are, and refuses when one names a parent that is not there), Electron's others removed
+    for (table_name, table) in &schema.table {
+        let wanted: Vec<(String, String, &str)> = table.parent.iter().map(|parent| (parent_name(table_name, &parent.column), format!("{PARENT_MARK}{}", parent.table), parent.column.as_str())).collect();
+        for ((_, name), comment) in state.parents.iter().filter(|((table, _), _)| table == table_name) {
+            let is_ours = comment.as_deref().is_some_and(|comment| comment.starts_with(PARENT_MARK));
+            if is_ours && !wanted.iter().any(|(wanted, mark, _)| wanted == name && comment.as_deref() == Some(mark)) {
+                plan.statements.push(format!("ALTER TABLE \"{table_name}\" DROP CONSTRAINT \"{name}\""));
+                plan.changed.push(format!("parent {table_name}.{name} removed"));
+            }
+        }
+        for ((name, mark, column), parent) in wanted.iter().zip(&table.parent) {
+            if state.parents.get(&(table_name.clone(), name.clone())).is_some_and(|comment| comment.as_deref() == Some(mark)) {
+                continue;
+            }
+            let key = &schema.table[&parent.table].primary_key[0];
+            plan.statements.push(format!("ALTER TABLE \"{table_name}\" ADD CONSTRAINT \"{name}\" FOREIGN KEY (\"{column}\") REFERENCES \"{}\" (\"{key}\") ON DELETE CASCADE", parent.table));
+            plan.statements.push(format!("COMMENT ON CONSTRAINT \"{name}\" ON \"{table_name}\" IS '{mark}'"));
+            plan.changed.push(format!("parent {table_name}.{column} of {}", parent.table));
         }
     }
     Ok(plan)

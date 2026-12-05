@@ -475,7 +475,8 @@ impl GroupRequest {
 // Rows counted by the values of one to `GROUP_COLUMN_MAX` columns: one row of the answer for each
 // combination found, with how many rows have it (`count`), the largest first. `sum`, `avg`, `min`
 // and `max` each add what they are of one column (`rating_sum`). The different values of a column
-// are its groups, so this is also how they are listed.
+// are its groups, so this is also how they are listed; a list column's groups are the values its
+// lists hold.
 fn group_plan(table: &Table, request: &GroupRequest) -> Result<Plan, String> {
     let mut build = Build { table, values: Vec::new(), conditions: 0 };
     let is_plain = |datatype: &str| !datatype.ends_with("[]") && datatype != "jsonb";
@@ -484,15 +485,26 @@ fn group_plan(table: &Table, request: &GroupRequest) -> Result<Plan, String> {
     if groups.len() > GROUP_COLUMN_MAX {
         return Err(format!("group holds at most {GROUP_COLUMN_MAX} columns"));
     }
+    // a list column is counted by its values: every value a row's list holds is a group (the tags
+    // in use), so the row is spread into one row a value before the counting
+    let mut spread = String::new();
+    let mut by: Vec<String> = Vec::new();
     for (position, column) in groups.iter().enumerate() {
-        if !is_plain(build.datatype(column)?) {
-            return Err(format!("group: '{column}' is a list or JSON column"));
+        let datatype = build.datatype(column)?;
+        if datatype == "jsonb" {
+            return Err(format!("group: '{column}' is a JSON column"));
         }
         if groups[..position].contains(column) {
             return Err(format!("group: '{column}' is named twice"));
         }
+        if datatype.ends_with("[]") {
+            spread.push_str(&format!(" CROSS JOIN LATERAL unnest(t.\"{column}\") AS \"v{position}\"(v)"));
+            by.push(format!("\"v{position}\".v"));
+        } else {
+            by.push(format!("t.\"{column}\""));
+        }
     }
-    let mut selected: Vec<String> = groups.iter().map(|column| format!("t.\"{column}\"")).collect();
+    let mut selected: Vec<String> = groups.iter().zip(&by).map(|(column, value)| if value.starts_with("t.") { value.clone() } else { format!("{value} AS \"{column}\"") }).collect();
     let mut names: Vec<String> = groups.iter().map(|column| column.to_string()).collect();
     selected.push("count(*) AS \"count\"".to_string());
     names.push("count".to_string());
@@ -532,9 +544,8 @@ fn group_plan(table: &Table, request: &GroupRequest) -> Result<Plan, String> {
     };
     // one group more is read, to know whether some were left out
     let place = build.value((limit + 1).to_string(), "bigint");
-    let by: Vec<String> = groups.iter().map(|column| format!("t.\"{column}\"")).collect();
     let filter = if conditions.is_empty() { String::new() } else { format!(" WHERE {}", conditions.join(" AND ")) };
-    let sql = format!("SELECT row_to_json(r)::text FROM (SELECT {} FROM \"{}\" t{filter} GROUP BY {} ORDER BY count(*) DESC, {} LIMIT {place}) r", selected.join(", "), table.name, by.join(", "), by.join(", "));
+    let sql = format!("SELECT row_to_json(r)::text FROM (SELECT {} FROM \"{}\" t{spread}{filter} GROUP BY {} ORDER BY count(*) DESC, {} LIMIT {place}) r", selected.join(", "), table.name, by.join(", "), by.join(", "));
     Ok(Plan { sql, flat: String::new(), values: build.values, limit, keys: 0 })
 }
 
@@ -706,7 +717,10 @@ mod tests {
         assert_eq!(refused(GroupRequest::default()), "'group' is required: the columns to count the rows by");
         assert_eq!(refused(GroupRequest { group: text("role,name,id,created_at"), ..GroupRequest::default() }), "group holds at most 3 columns");
         assert_eq!(refused(GroupRequest { group: text("role,role"), ..GroupRequest::default() }), "group: 'role' is named twice");
-        assert_eq!(refused(GroupRequest { group: text("tags"), ..GroupRequest::default() }), "group: 'tags' is a list or JSON column");
+        assert_eq!(refused(GroupRequest { group: text("data"), ..GroupRequest::default() }), "group: 'data' is a JSON column");
+        // a list column is counted by the values its lists hold
+        let plan = group(GroupRequest { group: text("role,tags"), ..GroupRequest::default() }).unwrap();
+        assert_eq!(plan.sql, r#"SELECT row_to_json(r)::text FROM (SELECT t."role", "v1".v AS "tags", count(*) AS "count" FROM "item" t CROSS JOIN LATERAL unnest(t."tags") AS "v1"(v) GROUP BY t."role", "v1".v ORDER BY count(*) DESC, t."role", "v1".v LIMIT ($1::text)::bigint) r"#);
         assert_eq!(refused(GroupRequest { group: text("password"), ..GroupRequest::default() }), "column 'password' cannot be read");
         assert_eq!(refused(GroupRequest { group: text("role"), sum: text("name"), ..GroupRequest::default() }), "'sum' cannot be taken of 'name', a text column");
         assert_eq!(refused(GroupRequest { group: text("role"), min: text("data"), ..GroupRequest::default() }), "'min' cannot be taken of 'data', a jsonb column");

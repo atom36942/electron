@@ -133,7 +133,7 @@ fn column(name: &str, datatype: &str, is_not_null: bool, default: Option<&str>) 
 }
 
 fn table(columns: Vec<Value>) -> Value {
-    json!({"column": columns, "primary_key": [], "unique": [], "index": [], "check": [], "is_update_disabled": false, "is_delete_disabled": false})
+    json!({"column": columns, "primary_key": [], "unique": [], "index": [], "check": [], "parent": [], "is_update_disabled": false, "is_delete_disabled": false})
 }
 
 fn schema(tables: Value) -> Value {
@@ -884,6 +884,8 @@ fn an_admin_changes_another_users_profile_and_password() {
     const PORT: u16 = 8061;
     let deployment = Deployment::new("admin");
     deployment.schema(include_str!("../schema.json"));
+    // the project lets `deactivated_at` be read by any logged-in user: deactivated users are then answered too
+    deployment.access(r#"{"GET /private/user-read": {"users": {"allowed_column": ["id", "username", "name", "deactivated_at"]}}}"#);
     let _server = deployment.serve(PORT);
     let username = format!("electron_test_admin_{}", std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos());
     let login = |name: &str, password: &str, role: i64| call(PORT, "POST", "/login", None, json!({"username": name, "password": password, "role": role}));
@@ -1018,6 +1020,12 @@ fn an_admin_changes_another_users_profile_and_password() {
     assert_eq!(login(&username, "password-2", 2), (403, json!({"status": 0, "message": "account deactivated"})));
     assert_eq!(refused(PORT, "PUT", "/my/profile-update", Some(&user), json!({"name": "x"})), (403, "account deactivated".to_string()));
     assert_eq!(call(PORT, "PUT", "/admin/user-update", Some(&admin), json!({"id": id, "name": "Still Reachable"})).0, 200);
+    // where `deactivated_at` may be read, a logged-in caller is answered the deactivated user too
+    // (the name on what they made), and leaves them out with a filter
+    let found = |filter: String| call(PORT, "GET", &with_query("/private/user-read", &[("filter", filter.as_str())]), Some(&admin), Value::Null).1["message"]["rows"].clone();
+    let rows = found(format!(r#"[["id","=",{id}]]"#));
+    assert!(rows[0]["username"] == json!(username) && rows[0]["deactivated_at"].is_string(), "{rows}");
+    assert_eq!(found(format!(r#"[["id","=",{id}],["deactivated_at","is null"]]"#)), json!([]));
     // activating clears who and why; it is refused for a user who is not deactivated
     assert_eq!(call(PORT, "PUT", "/admin/user-activate", Some(&admin), json!({"id": id})), (200, json!({"status": 1, "message": "activated"})));
     assert_eq!(sql(&format!("SELECT (deactivated_at IS NULL AND deactivated_by_id IS NULL AND deactivated_reason IS NULL)::text FROM users WHERE id = {id}")), ["true"]);
@@ -1830,11 +1838,16 @@ fn rows_are_counted_by_the_values_of_their_columns() {
     assert_eq!(groups("admin", Some(&admin), &[("group", "type")])["rows"], json!([{"type": 1, "count": 4}, {"type": 2, "count": 1}]));
     assert_eq!(groups("public", None, &[("group", "status")])["rows"][0], json!({"status": 1, "count": 4}));
 
+    // a list column is counted by the values its lists hold: the tags in use, the most used first
+    sql(&format!("UPDATE test SET tags = CASE WHEN status = 1 THEN '{{red,blue}}'::text[] ELSE '{{red}}'::text[] END WHERE title = '{mark}'"));
+    assert_eq!(groups("private", Some(&second), &[("group", "tags")]), json!({"rows": [{"tags": "red", "count": 5}, {"tags": "blue", "count": 4}], "is_more": false}));
+    assert_eq!(groups("my", Some(&second), &[("group", "tags,status")])["rows"], json!([{"tags": "blue", "status": 1, "count": 1}, {"tags": "red", "status": 1, "count": 1}]));
+
     // what is refused, each named
     let refuse = |tier: &str, token: Option<&str>, query: &[(&str, &str)]| refused(PORT, "GET", &with_query(&format!("/{tier}/object-group/test"), query), token, Value::Null);
     assert_eq!(refuse("private", Some(&first), &[("filter", &marked)]), (400, "'group' is required: the columns to count the rows by".to_string()));
     assert_eq!(refuse("private", Some(&first), &[("group", "status,type,code,slug")]), (400, "group holds at most 3 columns".to_string()));
-    assert_eq!(refuse("private", Some(&first), &[("group", "tags")]), (400, "group: 'tags' is a list or JSON column".to_string()));
+    assert_eq!(refuse("private", Some(&first), &[("group", "metadata")]), (400, "group: 'metadata' is a JSON column".to_string()));
     assert_eq!(refuse("private", Some(&first), &[("group", "status"), ("sum", "title")]), (400, "'sum' cannot be taken of 'title', a text column".to_string()));
     assert_eq!(refuse("private", Some(&first), &[("group", "status"), ("order", "status")]), (400, "'order' is not accepted".to_string()));
     assert_eq!(refuse("public", None, &[("group", "email")]), (400, "column 'email' cannot be read".to_string()));
@@ -2220,6 +2233,59 @@ fn the_schema_plan_shows_what_a_start_would_change() {
     assert!(code == Some(0) && out.starts_with("# Building a project on Electron") && out.contains("## Routes (`api.json`)") && out.trim_end().ends_with(&format!("Electron {}", env!("CARGO_PKG_VERSION"))), "{out}");
 }
 
+// A row that belongs to a row of another table (`parent` in schema.json): its column holds that
+// row's key, a key no row has is refused, and it is removed with the row it belongs to.
+#[test]
+fn a_row_goes_with_its_parent() {
+    const PORT: u16 = 8084;
+    const POST: &str = "electron_test_parent_post";
+    const NOTE: &str = "electron_test_parent_note";
+    let tie = format!("{NOTE}_post_id_parent");
+    sql(&format!("DROP TABLE IF EXISTS {NOTE}, {POST}"));
+    let key = json!({"name": "id", "datatype": "bigint", "is_not_null": true, "default": null, "identity": "always", "old_name": null});
+    let mut post = table(vec![key.clone(), column("title", "text", true, None)]);
+    post["primary_key"] = json!(["id"]);
+    let mut note = table(vec![key, column("post_id", "bigint", true, None), column("text", "text", true, None)]);
+    note["primary_key"] = json!(["id"]);
+    note["parent"] = json!([{"column": "post_id", "table": POST}]);
+    let deployment = Deployment::new("parent");
+    // the access file goes after the schema, which writes an empty one
+    let reach = || {
+        let both = json!({POST: {"blocked_column": []}, NOTE: {"blocked_column": []}});
+        deployment.access(&json!({"POST /admin/object-create/{table}": both, "DELETE /admin/object-delete/{table}": both}).to_string());
+    };
+    // removing a parent looks its children up by the column: without an index on it, startup stops
+    deployment.schema(&schema(json!({POST: post, NOTE: note})).to_string());
+    let message = deployment.stops(&postgres_url()).1;
+    assert!(message.contains(&format!("table '{NOTE}' parent column 'post_id' needs a btree index that starts with it")), "got: {message}");
+    note["index"] = json!([{"method": "btree", "on": "post_id, id"}]);
+    deployment.schema(&schema(json!({POST: post, NOTE: note})).to_string());
+    reach();
+    {
+        let _server = deployment.serve(PORT);
+        let admin = root_token(PORT);
+        let create = |table: &str, row: Value| call(PORT, "POST", &format!("/admin/object-create/{table}"), Some(&admin), row);
+        let made = create(POST, json!({"title": "one"}));
+        let first = made.1["message"]["id"].as_i64().unwrap_or_else(|| panic!("the post's id: {made:?}"));
+        let second = create(POST, json!({"title": "two"})).1["message"]["id"].as_i64().unwrap();
+        for (parent, text) in [(first, "a"), (first, "b"), (second, "c")] {
+            assert_eq!(create(NOTE, json!({"post_id": parent, "text": text})).0, 200);
+        }
+        // a note of a post that is not there is refused, with the name of the tie
+        assert_eq!(refused(PORT, "POST", &format!("/admin/object-create/{NOTE}"), Some(&admin), json!({"post_id": 999999999, "text": "x"})), (400, format!("no such parent row: {tie}")));
+        // the post is removed, and its notes with it; the other post keeps its own
+        assert_eq!(call(PORT, "DELETE", &format!("/admin/object-delete/{POST}?id={first}"), Some(&admin), Value::Null).1["message"], json!({"deleted": 1}));
+        assert_eq!(sql(&format!("SELECT string_agg(text, ',') FROM {NOTE}")), ["c"]);
+    }
+    // no longer written, the tie is removed at the next start; the rows stay
+    note["parent"] = json!([]);
+    deployment.schema(&schema(json!({POST: post, NOTE: note})).to_string());
+    reach();
+    deployment.starts(PORT);
+    assert_eq!(sql(&format!("SELECT count(*) FROM pg_constraint WHERE conname = '{tie}'")), ["0"]);
+    sql(&format!("DROP TABLE {NOTE}, {POST}"));
+}
+
 // A read's JSON is written by Electron from the bytes Postgres sends, not by Postgres. For every
 // datatype a column may have, with the values hardest to write, it is the JSON Postgres itself
 // writes for the row (`row_to_json`, in UTC): the same values, and for a number the same digits.
@@ -2383,34 +2449,34 @@ fn a_project_serves_its_own_pages() {
         std::fs::write(path, text).unwrap();
     };
     write("hello.html", "<p>hello</p>");
-    write("pulse/index.html", r#"<script src="/static/pulse/js/app.js"></script>"#);
-    write("pulse/js/app.js", "let pulse = 1;");
-    write("pulse/css/pulse.css", "body { margin: 0 }");
+    write("panel/index.html", r#"<script src="/static/panel/js/app.js"></script>"#);
+    write("panel/js/app.js", "let panel = 1;");
+    write("panel/css/panel.css", "body { margin: 0 }");
     // a problem in the folder stops startup, named; and the root page must be one there is
     write("api.html", "");
     assert!(deployment.stops(&postgres_url()).1.contains("'page/api.html': page 'api' is Electron's own, choose another name"));
     std::fs::remove_file(deployment.folder.join("page/api.html")).unwrap();
     deployment.root_page = "nothing".to_string();
-    assert!(deployment.stops(&postgres_url()).1.contains("'config_root_page' must be none or a page (api, pgweb, monitor, hello, pulse); got 'nothing'"));
+    assert!(deployment.stops(&postgres_url()).1.contains("'config_root_page' must be none or a page (api, pgweb, monitor, hello, panel); got 'nothing'"));
 
-    deployment.root_page = "pulse".to_string();
+    deployment.root_page = "panel".to_string();
     let _server = deployment.serve(PORT);
-    let index = request(PORT, "GET", "/page/pulse");
-    assert_eq!(index, (200, r#"<script src="/static/pulse/js/app.js"></script>"#.to_string()));
+    let index = request(PORT, "GET", "/page/panel");
+    assert_eq!(index, (200, r#"<script src="/static/panel/js/app.js"></script>"#.to_string()));
     assert_eq!(request(PORT, "GET", "/"), index);
     assert_eq!(request(PORT, "GET", "/page/hello"), (200, "<p>hello</p>".to_string()));
-    assert_eq!(request(PORT, "GET", "/static/pulse/js/app.js"), (200, "let pulse = 1;".to_string()));
+    assert_eq!(request(PORT, "GET", "/static/panel/js/app.js"), (200, "let panel = 1;".to_string()));
     // each file is sent as what it is, and a page says what it may load
     let head = |path: &str| head_of(PORT, path, &[]).to_lowercase();
-    assert!(head("/static/pulse/js/app.js").contains("content-type: text/javascript") && head("/static/pulse/css/pulse.css").contains("content-type: text/css"));
-    assert!(head("/page/pulse").contains("content-security-policy") && head("/page/pulse").contains("etag"));
+    assert!(head("/static/panel/js/app.js").contains("content-type: text/javascript") && head("/static/panel/css/panel.css").contains("content-type: text/css"));
+    assert!(head("/page/panel").contains("content-security-policy") && head("/page/panel").contains("etag"));
     // what is not there, and what is outside the folder
-    assert_eq!(request(PORT, "GET", "/static/pulse/js/none.js").0, 404);
+    assert_eq!(request(PORT, "GET", "/static/panel/js/none.js").0, 404);
     assert_eq!(request(PORT, "GET", "/static/../schema.json").0, 404);
     assert_eq!(request(PORT, "GET", "/page/js").0, 404);
     let (_, list) = call(PORT, "GET", "/openapi.json", None, Value::Null);
-    assert_eq!(list["x-page"], json!(["api", "pgweb", "monitor", "hello", "pulse"]));
-    assert_eq!(list["paths"]["/page/{name}"]["get"]["parameters"][0]["schema"]["enum"], json!(["api", "pgweb", "monitor", "hello", "pulse"]));
+    assert_eq!(list["x-page"], json!(["api", "pgweb", "monitor", "hello", "panel"]));
+    assert_eq!(list["paths"]["/page/{name}"]["get"]["parameters"][0]["schema"]["enum"], json!(["api", "pgweb", "monitor", "hello", "panel"]));
 }
 
 // A create written later (`mode=buffer`): only for a table whose entry under the route says

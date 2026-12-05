@@ -61,6 +61,22 @@ At every start the database is made to match the file: what is missing is added,
       "unique": [],
       "index": [{"method": "btree", "on": "created_by_id, id"}],
       "check": [{"name": "task_status_known", "sql": "status in (1, 2)"}],
+      "parent": [],
+      "is_update_disabled": false,
+      "is_delete_disabled": false
+    },
+    "task_comment": {
+      "column": [
+        {"name": "id", "datatype": "bigint", "is_not_null": true, "default": null, "identity": "always", "old_name": null},
+        {"name": "created_by_id", "datatype": "bigint", "is_not_null": false, "default": null, "identity": null, "old_name": null},
+        {"name": "task_id", "datatype": "bigint", "is_not_null": true, "default": null, "identity": null, "old_name": null},
+        {"name": "description", "datatype": "text", "is_not_null": true, "default": null, "identity": null, "old_name": null}
+      ],
+      "primary_key": ["id"],
+      "unique": [],
+      "index": [{"method": "btree", "on": "task_id, id"}],
+      "check": [],
+      "parent": [{"column": "task_id", "table": "task"}],
       "is_update_disabled": false,
       "is_delete_disabled": false
     }
@@ -81,6 +97,7 @@ At every start the database is made to match the file: what is missing is added,
 
 - `table`: the project's own tables, each whole. A table of Electron's written here stops the start.
 - `extend`: what is added to a table of Electron's (`users`, `message`, `log_api`, `test`): columns, unique rules, indexes, checks, each a list of only what is added.
+- `parent`: the rows belong to a row of another table (a comment to its task): the column holds that row's key, a key no row has is refused (400 `no such parent row`), and the rows are removed with the row they belong to. Never write a trigger or a second call to delete children. The column needs a btree index that starts with it, and the other table a one-column primary key of the same datatype.
 - `label`: the word for each code a whole-number column holds. It changes nothing in the database; a page reads it from `GET /info` and never writes the words itself. A code is stored as a number (`smallint`), never as its word.
 - `extension`: Postgres extensions the project's own indexes need (`pg_trgm` for a fast "contains" search). Electron needs none. On a hosted database an admin may have to allow one first.
 - `sql`: name → a statement run at every start, inside the same transaction, so it must be safe to run again. For what the keys above cannot say.
@@ -109,6 +126,7 @@ A table is reached only by the routes it is written under. A route written here 
 - `blocked_column`: never answered on a read, refused when sent on a write. Always written, `[]` for none (a delete takes none).
 - `owner_column`: on a `/my` read, group, export, update or delete, the bigint columns that hold whose row it is. Mandatory there, refused elsewhere.
 - `users` under a `/public` or `/private` read names `allowed_column` instead: only those are answered, so a column added to `users` is shown to nobody until it is written there. `password` is never readable.
+- Deactivated users are not answered there, unless `deactivated_at` is among the `allowed_column`: then every user is answered, and the page leaves the deactivated out with `["deactivated_at", "is null"]` where it wants only the active (a list to pick an assignee from) and keeps them where it shows a name on old work.
 - The four tiers: `/public` (no token), `/private` (any logged-in user), `/my` (the caller's own rows), `/admin` (a user whose `permissions` hold the route's id; `admin` holds them all).
 
 ## Routes (`api.json`)
@@ -182,6 +200,8 @@ GET /my/object-read/task?column=id,title,status&filter=[["status","in",[1,2]],["
 ```
 
 - A create or update body is one row (`{"title": "Pay"}`; an update also names `id`) or up to 100 (`{"obj_list": [{...}, {...}]}`), all or none.
+- `GET /<tier>/object-group/<table>?group=status` counts the rows by a column's values (a dashboard, a filter's choices); `group` takes up to 3 columns. A list column is counted by the values its lists hold: `group=tags` answers every tag in use with how many times.
+- A board with one column a status is one read a status, all sent together (`filter=[["status","=",1]]`, each with its own `after`).
 - `/page/api` lists every route, the project's too, with what each takes and a runner to try it. Read it before writing a call.
 
 ## Upgrading

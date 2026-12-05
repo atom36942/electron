@@ -133,14 +133,14 @@ mod tests {
 
     #[test]
     fn a_page_is_a_file_or_a_folder_with_an_index() {
-        let folder = folder("good", &[("home.html", "<p>home</p>"), ("pulse/index.html", "<p>pulse</p>"), ("pulse/js/app.js", "let a;"), ("pulse/part.html", "<p>part</p>"), (".DS_Store", "x")]);
+        let folder = folder("good", &[("home.html", "<p>home</p>"), ("panel/index.html", "<p>panel</p>"), ("panel/js/app.js", "let a;"), ("panel/part.html", "<p>part</p>"), (".DS_Store", "x")]);
         let pages = read(&folder, electron()).unwrap();
-        assert_eq!(pages.name, ["api", "home", "pulse"]);
-        assert!(pages.page.contains_key("pulse") && pages.page.contains_key("home") && !pages.page.contains_key("part"));
+        assert_eq!(pages.name, ["api", "home", "panel"]);
+        assert!(pages.page.contains_key("panel") && pages.page.contains_key("home") && !pages.page.contains_key("part"));
         // every file is sent by its path, the pages' own too; what a system leaves is not
         let mut paths: Vec<&String> = pages.file.keys().collect();
         paths.sort();
-        assert_eq!(paths, ["home.html", "pulse/index.html", "pulse/js/app.js", "pulse/part.html"]);
+        assert_eq!(paths, ["home.html", "panel/index.html", "panel/js/app.js", "panel/part.html"]);
         // no folder: only Electron's
         assert_eq!(read(&folder.join("nothing"), electron()).unwrap().name, ["api"]);
         let _ = std::fs::remove_dir_all(folder);

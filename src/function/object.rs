@@ -103,6 +103,7 @@ pub fn owner_of<'a>(listed: &'a [String], named: Option<&str>) -> Result<&'a str
 fn refused(error: tokio_postgres::Error) -> Failure {
     match error.as_db_error() {
         Some(database) if database.code() == &SqlState::UNIQUE_VIOLATION => Failure::new(StatusCode::CONFLICT, format!("already exists: {}", database.constraint().unwrap_or("a unique rule"))),
+        Some(database) if database.code() == &SqlState::FOREIGN_KEY_VIOLATION => Failure::new(StatusCode::BAD_REQUEST, format!("no such parent row: {}", database.constraint().unwrap_or("a parent"))),
         Some(database) if database.code() == &SqlState::CHECK_VIOLATION => Failure::new(StatusCode::BAD_REQUEST, format!("check failed: {}", database.constraint().unwrap_or("unknown"))),
         Some(database) if database.code() == &SqlState::NOT_NULL_VIOLATION => Failure::new(StatusCode::BAD_REQUEST, format!("'{}' cannot be null", database.column().unwrap_or("a column"))),
         // a value Postgres cannot turn into the column's type: its own words say which and why

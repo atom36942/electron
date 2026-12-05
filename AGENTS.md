@@ -68,19 +68,20 @@ What follows is the whole schema, as Electron reads it after the project's file 
 |---|---|
 | Top | `control`, `table` (name → table), `sql` (name → statement) |
 | `control` | `extension` (list), `is_updated_at_set`, `is_truncate_disabled`, `is_root_user_set` |
-| Table | `column`, `primary_key` (column list), `unique` (list of column lists), `index` (`{"method", "on"}`), `check` (`{"name", "sql"}`), `is_update_disabled`, `is_delete_disabled` |
+| Table | `column`, `primary_key` (column list), `unique` (list of column lists), `index` (`{"method", "on"}`), `check` (`{"name", "sql"}`), `parent` (`{"column", "table"}`), `is_update_disabled`, `is_delete_disabled` |
 | Column | `name`, `datatype`, `is_not_null`, `default` (SQL text or `null`), `identity` (`"always"`, `"by_default"`, `null`), `old_name` (`null` or the previous name) |
 
 - Names: lowercase letters, digits and `_`, starting with a letter. Datatypes: `POSTGRES_DATATYPE` in `constant.rs`; index methods: `POSTGRES_INDEX_METHOD`. `deleted_at` and `deleted_by_id` are refused: a delete removes the row, and a row is switched off with `deactivated_at`.
 - An index's `on` is what SQL writes inside the brackets (`"created_at desc"`, `"lower(email), role"`, `"title gin_trgm_ops"`). Its name, and a unique rule's, is made from the table and what it covers (`users_email_btree`, `users_username_role_unique`); a check's `name` is its constraint name, which Postgres gives when it refuses a row.
+- `parent`: a row belongs to a row of another table (a comment to its task). `column` holds that row's key or nothing; Postgres refuses a key no row has (400 `no such parent row: <table>_<column>_parent`) and removes the row with the one it belongs to, whichever route or statement removes it. It is a foreign key with `ON DELETE CASCADE`, the one kind Electron writes, known as its own by its comment (`electron: parent <table>`). Checked at startup: the column and the other table are there, that table has a one-column primary key of the column's datatype, the table is not `is_delete_disabled`, and a btree index, unique rule or primary key starts with the column (removing a parent looks its children up by it). Rows already there that name a parent that is not stop the start, with Postgres's words. Electron's own tables have none.
 - Guards are triggers named `electron_*`: `is_updated_at_set` sets `updated_at` on every update of a table that has the column; `is_truncate_disabled` refuses `TRUNCATE`; a table's `is_update_disabled` and `is_delete_disabled` refuse every update or delete.
 - `is_root_user_set` (`src/function/users.rs`): at every start the root user exists (id `ROOT_USER_ID`, username `ROOT_USER_USERNAME`, role `ROOT_USER_ROLE`), its password is `config_root_user_password`, stored as an Argon2 hash (a password changed anywhere else is set again, so `.env` always wins), and its `permissions` are the ids of every route whose entry has `is_permission: true`, as `api.json` lists them at that start. After that it is a user like any other: nothing in the code lets it skip a check. It needs `users` with `id`, `username`, `password`, `role`, `permissions`. `false`: Electron never writes a `users` row. Skipped in read-only mode.
 - `src/postgres/schema.rs` holds the file's shapes and its check; `src/postgres/migrate.rs` reads what the database holds, plans the gap and closes it:
 | What | Rule |
 |---|---|
-| Added when missing | Extension, table, column, primary key, unique rule, index, check, guard |
+| Added when missing | Extension, table, column, primary key, unique rule, index, check, parent, guard |
 | Changed | A column renamed through `old_name`; a default that differs set again; a check whose `sql` changed replaced |
-| Removed | An index, unique rule or check Electron made that the file no longer lists; a guard switched off. They hold no data |
+| Removed | An index, unique rule, check or parent Electron made that the file no longer lists; a guard switched off. They hold no data |
 | Never touched | A table or column the file does not list, and any index or check Electron did not make (another service may own them). Electron knows its own by their comment (`electron`, and `electron: <sql>` on a check) |
 | Refused, startup stops | A column that exists with another datatype, null rule or identity; another primary key; a new `is_not_null` column without a default on a table that has rows; a default or an index's `on` Postgres does not accept (asked of Postgres on an empty trial table, before anything is applied) |
 - Everything but the indexes is one transaction: all of it, or none. Indexes are then built one by one with `CONCURRENTLY`, so writes to a large table go on; a build that fails stops startup and is built again at the next start. Each `sql` statement runs inside the transaction, at every start, so it must be safe to run again.
@@ -203,8 +204,8 @@ Every route is listed there once with what it takes (`.add(Method::GET, "/page/{
 | `GET /page/{name}` | A page: one packed inside the program (`pgweb`, `api`, `monitor`) or one of the project's own. |
 | `GET /static/{*path}` | A file of the project's `page` folder, by its path inside it. |
 | `POST /pgweb` | One PgWeb action, named in the body (see PgWeb). |
-| `GET /public/user-read` | Users as anyone may see them, never a deactivated one. Off as shipped, and its entry names no table: a project that wants it writes the columns (`{"users": {"allowed_column": [...]}}`) and switches it on. |
-| `GET /private/user-read` | Users as any logged-in user may see them: the columns its entry allows (`id`, `username`, `name` as shipped), never a deactivated one. |
+| `GET /public/user-read` | Users as anyone may see them, never a deactivated one (unless its entry allows `deactivated_at`, as below). Off as shipped, and its entry names no table: a project that wants it writes the columns (`{"users": {"allowed_column": [...]}}`) and switches it on. |
+| `GET /private/user-read` | Users as any logged-in user may see them: the columns its entry allows (`id`, `username`, `name` as shipped), never a deactivated one, unless the entry allows `deactivated_at`: then every user is answered with it, and the caller leaves the deactivated out with a filter (`["deactivated_at", "is null"]`). This is how a page still shows the name on what a deactivated user made. |
 | `GET /public/object-read/{table}` | The rows of a table `access.json` writes under it, for anyone. |
 | `GET /private/object-read/{table}` | The same for any logged-in user. |
 | `GET /public/object-group/{table}` | A table's rows counted by the values of columns, for anyone. |
@@ -287,7 +288,7 @@ Messages between two users, the one module written for a use, not for any table.
 
 ## Group (`read::groups`)
 The rows of a table counted by the values of columns: `GET /<tier>/object-group/{table}` on public, private, my (the caller's own rows) and admin. One route for the two things a page asks of a table besides its rows: how many rows have each value (a dashboard), and which values a column holds (a filter's list: the values are the groups). There is no route that counts a whole table.
-- `group` is required: one to `GROUP_COLUMN_MAX` (3) columns, `status` or `status,type`. Each combination found is one row of the answer with its `count`, the largest first: `{"rows": [{"status": 1, "count": 4}], "is_more": false}`. `sum`, `avg`, `min`, `max` each take one column and add `<column>_<what>` to every row (`rating_sum`); `sum` and `avg` of a number column only. `filter` is a read's; `limit` is how many groups (100, at most 1000), and `is_more` says some were left out. A list or JSON column is not grouped by.
+- `group` is required: one to `GROUP_COLUMN_MAX` (3) columns, `status` or `status,type`. Each combination found is one row of the answer with its `count`, the largest first: `{"rows": [{"status": 1, "count": 4}], "is_more": false}`. `sum`, `avg`, `min`, `max` each take one column and add `<column>_<what>` to every row (`rating_sum`); `sum` and `avg` of a number column only. `filter` is a read's; `limit` is how many groups (100, at most 1000), and `is_more` says some were left out. A list column is grouped by the values its lists hold (`group=tags`: every tag in use with how many times, a row counted once for each value of its list; a row with an empty list is in no group). A JSON column is not grouped by.
 - Each route has its own entry in `access.json`, in the shape of its tier's `object-read`: a blocked column is not grouped by, taken of or filtered on. `users` is never written under them.
 - It reads every matching row, as any count does, so it is bounded by time: past `GROUP_TIMEOUT_SEC` (5) it is stopped, on the server too (504). A route like this is what `cache` in `api.json` is for.
 - Measured on the development machine against a local database: about 200,000 rows grouped in 0.015 s.
@@ -398,4 +399,4 @@ A database tool beside Electron, separate from Electron's own database: it conne
 - Never print `.env` values (key names only). Commit and push only when asked.
 
 ## Not yet
-No foreign keys (`parent_id`, `created_by_id` are plain numbers). Left out of `schema.json` until its feature is built: generated columns (with search), more datatypes. A project's route has no `{name}` in its path and no file as its body; nothing runs on a schedule; no file is taken from a caller and kept. An encrypted connection has not been run against a real hosted database yet.
+No foreign key but a table's `parent` (`parent_id`, `created_by_id` are plain numbers). Left out of `schema.json` until its feature is built: generated columns (with search), more datatypes. A project's route has no `{name}` in its path and no file as its body; nothing runs on a schedule; no file is taken from a caller and kept. An encrypted connection has not been run against a real hosted database yet.

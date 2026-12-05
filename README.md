@@ -101,7 +101,7 @@ Install the newer version with the same command and start again. Your files do n
         {"name": "title", "datatype": "text", "is_not_null": true, "default": null, "identity": null, "old_name": null}
       ],
       "primary_key": ["id"], "unique": [], "index": [{"method": "btree", "on": "status, id"}], "check": [],
-      "is_update_disabled": false, "is_delete_disabled": false
+      "parent": [], "is_update_disabled": false, "is_delete_disabled": false
     }
   },
   "extend": {
@@ -120,6 +120,7 @@ Install the newer version with the same command and start again. Your files do n
 
 - `table`: your own tables, whole.
 - `extend`: what you add to a table of Electron's. You cannot change or remove what Electron has there.
+- `parent` (on a table): its rows belong to a row of another table, as `[{"column": "task_id", "table": "task"}]` on a comment. A key no row has is refused, and the rows are removed with the row they belong to.
 - `label`: the words for the codes a column holds. Your pages read them from `/info`.
 
 ## Who reaches what

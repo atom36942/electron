@@ -11,7 +11,7 @@ use std::collections::BTreeMap;
 
 use serde::Deserialize;
 
-use crate::constant::{OBJECT_BUFFER_ROWS_LIMIT, LOG_TABLE, SCHEMA_FILE, SYSTEM_COLUMN, USERS_ACTIVE_ONLY, USERS_READ_BLOCKED_COLUMN, USERS_SYSTEM_COLUMN, USERS_UPDATE_BLOCKED_COLUMN};
+use crate::constant::{USERS_DEACTIVATED_AT, OBJECT_BUFFER_ROWS_LIMIT, LOG_TABLE, SCHEMA_FILE, SYSTEM_COLUMN, USERS_ACTIVE_ONLY, USERS_READ_BLOCKED_COLUMN, USERS_SYSTEM_COLUMN, USERS_UPDATE_BLOCKED_COLUMN};
 use crate::postgres::schema::{Schema, TABLE_USERS};
 
 pub const MY_PROFILE: &str = "GET /my/profile";
@@ -339,12 +339,16 @@ pub fn users_update_column(access: &Access, schema: &Schema, route: &str) -> Vec
 }
 
 // The tables a read route may reach, each with the columns it may read; `users_only` is the
-// condition every row of `users` read through it meets.
+// condition every row of `users` read through it meets (not on a user route that shows
+// `deactivated_at`).
 pub fn read_tables(access: &Access, schema: &Schema, route: &str, users_only: Option<&'static str>) -> crate::function::read::Tables {
     let mut tables = crate::function::read::Tables::new();
     for (name, rule) in access.get(route).into_iter().flatten() {
         let Some(table) = schema.table.get(name.as_str()) else { continue };
-        let column = table.column.iter().filter(|column| !rule.blocked_column.contains(&column.name)).map(|column| (column.name.clone(), column.datatype.clone())).collect();
+        let column: Vec<(String, String)> = table.column.iter().filter(|column| !rule.blocked_column.contains(&column.name)).map(|column| (column.name.clone(), column.datatype.clone())).collect();
+        // a user route that lets `deactivated_at` be read answers deactivated users too: the caller
+        // sees who they are and leaves them out with a filter when it wants only the active
+        let is_deactivated_shown = [PUBLIC_USER_READ, PRIVATE_USER_READ].contains(&route) && column.iter().any(|(name, _)| name == USERS_DEACTIVATED_AT);
         let key = match table.primary_key.as_slice() {
             [key] => Some(key.clone()),
             _ => None,
@@ -353,7 +357,7 @@ pub fn read_tables(access: &Access, schema: &Schema, route: &str, users_only: Op
         let name: &'static str = Box::leak(name.clone().into_boxed_str());
         let owner = rule.owner_column.clone().unwrap_or_default();
         let not_null = table.column.iter().filter(|column| column.is_not_null || table.primary_key.contains(&column.name)).map(|column| column.name.clone()).collect();
-        tables.insert(name, crate::function::read::Table { name: name.to_string(), column, key, not_null, only: users_only.filter(|_| name == TABLE_USERS), owner });
+        tables.insert(name, crate::function::read::Table { name: name.to_string(), column, key, not_null, only: users_only.filter(|_| name == TABLE_USERS && !is_deactivated_shown), owner });
     }
     tables
 }
@@ -418,6 +422,9 @@ mod tests {
         let tables = read_tables(&access, &schema, PRIVATE_USER_READ, only(PRIVATE_USER_READ));
         assert_eq!(tables[TABLE_USERS].column.iter().map(|(name, _)| name.as_str()).collect::<Vec<_>>(), ["id", "username", "name"]);
         assert_eq!(tables[TABLE_USERS].only, Some(USERS_ACTIVE_ONLY));
+        // written among the allowed columns, `deactivated_at` shows the deactivated users too
+        let shown = parse(&crate::core::access(r#"{"GET /private/user-read": {"users": {"allowed_column": ["id", "username", "name", "deactivated_at"]}}}"#).unwrap(), &schema).unwrap();
+        assert_eq!(read_tables(&shown, &schema, PRIVATE_USER_READ, only(PRIVATE_USER_READ))[TABLE_USERS].only, None);
 
         let with = |rule: &str| crate::core::repo_access().replace(r#"{"users":{"allowed_column":["id","username","name"]}}"#, rule);
         assert_eq!(refused(&with(r#"{"users": {"blocked_column": ["password"]}}"#)), ["'GET /private/user-read': table 'users' is shown to others here: it names allowed_column, the only columns answered, and no blocked_column"]);
@@ -489,7 +496,7 @@ mod tests {
     #[test]
     fn the_owner_columns_are_named_under_my_and_only_there() {
         let column = |name: &str, datatype: &str| format!(r#"{{"name": "{name}", "datatype": "{datatype}", "is_not_null": {}, "default": null, "identity": null, "old_name": null}}"#, ["id", "a", "b"].contains(&name));
-        let table = |columns: &str, key: &str, is_update_disabled: bool| format!(r#"{{"column": [{columns}], "primary_key": [{key}], "unique": [], "index": [], "check": [], "is_update_disabled": {is_update_disabled}, "is_delete_disabled": false}}"#);
+        let table = |columns: &str, key: &str, is_update_disabled: bool| format!(r#"{{"column": [{columns}], "primary_key": [{key}], "unique": [], "index": [], "check": [], "parent": [], "is_update_disabled": {is_update_disabled}, "is_delete_disabled": false}}"#);
         let kept = table(&[column("id", "bigint"), column("user_id", "bigint")].join(", "), r#""id""#, false).replace(r#""is_delete_disabled": false"#, r#""is_delete_disabled": true"#);
         let city = table(&[column("id", "bigint"), column("user_id", "bigint"), column("label", "text")].join(", "), r#""id""#, false);
         let frozen = table(&[column("id", "bigint"), column("user_id", "bigint")].join(", "), r#""id""#, true);

@@ -49,6 +49,7 @@
         {"name": "users_mobile_format", "sql": "mobile ~ '^\\+?[0-9][0-9 -]{5,19}$'"},
         {"name": "users_deactivated_reason_length", "sql": "length(deactivated_reason) <= 500"}
       ],
+      "parent": [],
       "is_update_disabled": false,
       "is_delete_disabled": true
     },
@@ -74,6 +75,7 @@
       "check": [
         {"name": "log_api_method_code", "sql": "method between 1 and 5"}
       ],
+      "parent": [],
       "is_update_disabled": true,
       "is_delete_disabled": false
     },
@@ -99,6 +101,7 @@
       "check": [
         {"name": "message_description_length", "sql": "length(description) <= 5000"}
       ],
+      "parent": [],
       "is_update_disabled": false,
       "is_delete_disabled": false
     },
@@ -143,6 +146,7 @@
         {"name": "test_email_format", "sql": "email ~ '^[a-zA-Z0-9+_.-]+@[a-zA-Z0-9.-]+$'"},
         {"name": "test_rating_range", "sql": "rating between 0 and 10"}
       ],
+      "parent": [],
       "is_update_disabled": false,
       "is_delete_disabled": false
     }

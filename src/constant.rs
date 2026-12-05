@@ -259,6 +259,8 @@ pub const USERS_READ_BLOCKED_COLUMN: [&str; 1] = ["password"];
 // what /public/user-read and /private/user-read read of `users`: never a deactivated user
 // (`{t}` is the table's name in the statement)
 pub const USERS_ACTIVE_ONLY: &str = "{t}.\"deactivated_at\" IS NULL";
+// the column that says a user is deactivated: a user route that lets it be read answers them too
+pub const USERS_DEACTIVATED_AT: &str = "deactivated_at";
 
 // api
 pub const API_TITLE: &str = "Electron";

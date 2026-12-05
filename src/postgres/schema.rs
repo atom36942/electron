@@ -36,6 +36,7 @@ pub struct Table {
     pub unique: Vec<Vec<String>>,
     pub index: Vec<Index>,
     pub check: Vec<Check>,
+    pub parent: Vec<Parent>,
     pub is_update_disabled: bool,
     pub is_delete_disabled: bool,
 }
@@ -75,6 +76,15 @@ pub struct Index {
 pub struct Check {
     pub name: String,
     pub sql: String,
+}
+
+// A row belongs to a row of another table: `column` holds that row's key (or nothing), Postgres
+// refuses a key no row has, and removes the row with the one it belongs to (a task's comments).
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Parent {
+    pub column: String,
+    pub table: String,
 }
 
 // Reads the file's text: every key present, then every value sensible. All problems at once.
@@ -220,6 +230,35 @@ fn check(schema: &Schema) -> Vec<String> {
                 errors.push(format!("table '{table_name}' check '{}' has an empty sql", check.name));
             }
         }
+        for (position, parent) in table.parent.iter().enumerate() {
+            let Parent { column: name, table: other } = parent;
+            if table.parent[..position].iter().any(|earlier| &earlier.column == name) {
+                errors.push(format!("table '{table_name}' parent column '{name}' is listed twice"));
+            }
+            let Some(own) = column(name) else {
+                errors.push(format!("table '{table_name}' parent column '{name}' is not a column of the table"));
+                continue;
+            };
+            // the key the column holds: the other table's one-column primary key, of the same datatype
+            match schema.table.get(other).map(|other| (other, other.primary_key.as_slice())) {
+                None => errors.push(format!("table '{table_name}' parent table '{other}' is not a table of the schema")),
+                Some((found, [key])) => {
+                    if found.column.iter().find(|column| &column.name == key).is_some_and(|key| key.datatype != own.datatype) {
+                        errors.push(format!("table '{table_name}' parent column '{name}' is {}, the key of '{other}' is not", own.datatype));
+                    }
+                }
+                Some(_) => errors.push(format!("table '{table_name}' parent table '{other}' needs a primary key of one column")),
+            }
+            if table.is_delete_disabled {
+                errors.push(format!("table '{table_name}' is never deleted from (is_delete_disabled), so its rows cannot go with a parent's"));
+            }
+            // removing a parent row looks its children up by this column: without an index that
+            // starts with it, every delete would read the whole table
+            let starts = |on: &str| on.split(',').next().is_some_and(|first| first.trim().trim_matches('"') == name);
+            if !(table.index.iter().any(|index| index.method == "btree" && starts(&index.on)) || table.unique.iter().any(|unique| unique.first() == Some(name)) || table.primary_key.first() == Some(name)) {
+                errors.push(format!("table '{table_name}' parent column '{name}' needs a btree index that starts with it (\"on\": \"{name}\")"));
+            }
+        }
 
         if schema.control.is_updated_at_set && column(COLUMN_UPDATED_AT).is_some_and(|column| column.datatype != "timestamptz") {
             errors.push(format!("table '{table_name}' column '{COLUMN_UPDATED_AT}' needs datatype timestamptz while control is_updated_at_set is true"));
@@ -281,6 +320,11 @@ pub fn index_name(table: &str, index: &Index) -> String {
 }
 
 // Postgres cuts a name at 63 bytes; a longer one keeps its start and ends with a mark of the whole.
+// The name of the rule that ties a row to its parent, which Postgres gives when it refuses a row.
+pub fn parent_name(table: &str, column: &str) -> String {
+    name_fit(&format!("{table}_{column}_parent"))
+}
+
 fn name_fit(name: &str) -> String {
     const MARK_LENGTH: usize = 8;
     if name.len() <= POSTGRES_NAME_LENGTH_MAX {
@@ -299,7 +343,7 @@ mod tests {
         format!(r#"{{"control": {{"extension": [], "is_updated_at_set": true, "is_truncate_disabled": true, "is_root_user_set": false}}, "table": {{"a": {{"column": [{columns}], {rules}}}}}, "sql": {{}}}}"#)
     }
 
-    const RULES_NONE: &str = r#""primary_key": [], "unique": [], "index": [], "check": [], "is_update_disabled": false, "is_delete_disabled": false"#;
+    const RULES_NONE: &str = r#""primary_key": [], "unique": [], "index": [], "check": [], "parent": [], "is_update_disabled": false, "is_delete_disabled": false"#;
 
     fn column_text(name: &str, datatype: &str) -> String {
         format!(r#"{{"name": "{name}", "datatype": "{datatype}", "is_not_null": false, "default": null, "identity": null, "old_name": null}}"#)
@@ -318,7 +362,7 @@ mod tests {
     #[test]
     fn good_schema_passes() {
         let columns = r#"{"name": "id", "datatype": "bigint", "is_not_null": true, "default": null, "identity": "always", "old_name": null}, {"name": "title", "datatype": "text", "is_not_null": true, "default": "'none'", "identity": null, "old_name": "name"}"#;
-        let rules = r#""primary_key": ["id"], "unique": [["title"]], "index": [{"method": "btree", "on": "lower(title)"}], "check": [{"name": "title_short", "sql": "length(title) <= 100"}], "is_update_disabled": false, "is_delete_disabled": false"#;
+        let rules = r#""primary_key": ["id"], "unique": [["title"]], "index": [{"method": "btree", "on": "lower(title)"}], "check": [{"name": "title_short", "sql": "length(title) <= 100"}], "parent": [], "is_update_disabled": false, "is_delete_disabled": false"#;
         assert_eq!(schema(&schema_text(columns, rules)), Vec::<String>::new());
     }
 
@@ -356,7 +400,7 @@ mod tests {
             r#"{"name": "z", "datatype": "text", "is_not_null": false, "default": " ", "identity": null, "old_name": "x"}"#.to_string(),
         ]
         .join(", ");
-        let rules = r#""primary_key": ["x", "missing"], "unique": [[], ["x", "x"]], "index": [{"method": "fast", "on": ""}, {"method": "btree", "on": "x"}, {"method": "btree", "on": "x"}], "check": [{"name": "Bad", "sql": ""}, {"name": "ok", "sql": "x <> ''"}, {"name": "ok", "sql": "x <> ''"}], "is_update_disabled": false, "is_delete_disabled": true"#;
+        let rules = r#""primary_key": ["x", "missing"], "unique": [[], ["x", "x"]], "index": [{"method": "fast", "on": ""}, {"method": "btree", "on": "x"}, {"method": "btree", "on": "x"}], "check": [{"name": "Bad", "sql": ""}, {"name": "ok", "sql": "x <> ''"}, {"name": "ok", "sql": "x <> ''"}], "parent": [], "is_update_disabled": false, "is_delete_disabled": true"#;
         let text = schema_text(&columns, rules).replace(r#""extension": []"#, r#""extension": ["pg trgm"]"#).replace(r#""sql": {}"#, r#""sql": {"a b": "", "ok": "SELECT 1"}"#);
         assert_eq!(schema(&text), [
             "control extension 'pg trgm' must be lowercase letters, digits and _, starting with a letter",
@@ -393,5 +437,30 @@ mod tests {
         let (first, second) = (index_name("users", &index(&long)), index_name("users", &index(&format!("{long}b"))));
         assert_eq!(first.len(), POSTGRES_NAME_LENGTH_MAX);
         assert_ne!(first, second);
+    }
+
+    // A row tied to a parent: the column, the other table and its key must fit, and the column
+    // must lead an index. Each problem is named.
+    #[test]
+    fn a_parent_must_fit_its_column() {
+        let schema = |parent: &str, index: &str, is_delete_disabled: bool| {
+            let column = |name: &str, datatype: &str| format!(r#"{{"name": "{name}", "datatype": "{datatype}", "is_not_null": true, "default": null, "identity": null, "old_name": null}}"#);
+            let table = |columns: String, key: &str, index: &str, parent: &str, is_delete_disabled: bool| format!(r#"{{"column": [{columns}], "primary_key": [{key}], "unique": [], "index": [{index}], "check": [], "parent": [{parent}], "is_update_disabled": false, "is_delete_disabled": {is_delete_disabled}}}"#);
+            let post = table(column("id", "bigint"), r#""id""#, "", "", false);
+            let pair = table(format!("{}, {}", column("a", "bigint"), column("b", "bigint")), r#""a", "b""#, "", "", false);
+            let note = table(format!("{}, {}, {}", column("id", "bigint"), column("post_id", "bigint"), column("code", "text")), r#""id""#, index, parent, is_delete_disabled);
+            read(&format!(r#"{{"control": {{"extension": [], "is_updated_at_set": true, "is_truncate_disabled": true, "is_root_user_set": false}}, "table": {{"post": {post}, "pair": {pair}, "note": {note}}}, "sql": {{}}}}"#))
+        };
+        const INDEX: &str = r#"{"method": "btree", "on": "post_id, id"}"#;
+        let good = schema(r#"{"column": "post_id", "table": "post"}"#, INDEX, false).expect("a parent that fits is accepted");
+        assert_eq!(parent_name("note", &good.table["note"].parent[0].column), "note_post_id_parent");
+        let refused = |parent: &str, index: &str, is_delete_disabled: bool| schema(parent, index, is_delete_disabled).unwrap_err();
+        assert_eq!(refused(r#"{"column": "post_id", "table": "post"}"#, "", false), ["table 'note' parent column 'post_id' needs a btree index that starts with it (\"on\": \"post_id\")"]);
+        assert_eq!(refused(r#"{"column": "post_id", "table": "post"}"#, INDEX, true), ["table 'note' is never deleted from (is_delete_disabled), so its rows cannot go with a parent's"]);
+        assert_eq!(refused(r#"{"column": "post_id", "table": "nothing"}"#, INDEX, false), ["table 'note' parent table 'nothing' is not a table of the schema"]);
+        assert_eq!(refused(r#"{"column": "post_id", "table": "pair"}"#, INDEX, false), ["table 'note' parent table 'pair' needs a primary key of one column"]);
+        assert_eq!(refused(r#"{"column": "missing", "table": "post"}"#, INDEX, false), ["table 'note' parent column 'missing' is not a column of the table"]);
+        assert_eq!(refused(r#"{"column": "code", "table": "post"}"#, r#"{"method": "btree", "on": "code"}"#, false), ["table 'note' parent column 'code' is text, the key of 'post' is not"]);
+        assert_eq!(refused(r#"{"column": "post_id", "table": "post"}, {"column": "post_id", "table": "post"}"#, INDEX, false), ["table 'note' parent column 'post_id' is listed twice"]);
     }
 }
