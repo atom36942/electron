@@ -186,8 +186,9 @@ dialog.dlg .choices button[aria-checked="true"]{background:var(--card);border-co
 .login-intro h1{margin:16px 0;font-family:Georgia,"Times New Roman",serif;font-size:38px;font-weight:600;line-height:1.15}
 .login-intro>p{margin:0 0 28px;color:var(--muted);font-size:15px;max-width:520px}
 .login-features{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px}
-.login-feature{display:flex;align-items:center;gap:12px;padding:14px 16px;border:1px solid var(--line);border-radius:12px;background:var(--card)}
+.login-feature{display:flex;align-items:flex-start;gap:12px;padding:14px 16px;border:1px solid var(--line);border-radius:12px;background:var(--card)}
 .login-feature strong{display:block;font-size:14px;font-weight:600}
+.login-feature p{margin:3px 0 0;color:var(--muted);font-size:13px;line-height:1.5}
 .feature-icon{flex:none;display:grid;place-items:center;width:34px;height:34px;border-radius:8px;background:rgba(43,108,176,.18);color:var(--brand-ink)}
 .feature-icon svg,.login-input>svg{width:17px;height:17px;fill:none;stroke:currentColor;stroke-width:2;stroke-linecap:round;stroke-linejoin:round}
 .login-card{border:1px solid var(--line-strong);border-radius:12px;background:var(--card);box-shadow:0 20px 50px rgba(0,0,0,.45);overflow:hidden}
@@ -361,7 +362,7 @@ dialog.dlg:has(.list-box){width:min(900px,calc(100vw - 32px))}
   <div class="login-wrap">
     <div class="login-intro"><span class="login-badge">Monitor</span><h1>See how your server is doing</h1><p>Users, the API log, the database and the server itself, live.</p><div class="login-features" id="loginFeatures"></div></div>
     <form class="login-card" id="loginForm" novalidate>
-      <div class="dlg-head"><div><h3 id="loginTitle">Login</h3><p class="dlg-sub">For role 1 accounts</p></div></div>
+      <div class="dlg-head"><div><h3 id="loginTitle">Login</h3><p class="dlg-sub" id="loginRole">For role 1 accounts</p></div></div>
       <div class="login-body">
         <div class="field"><span class="login-input"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="7" r="4"/><path d="M4 21v-3a5 5 0 0 1 5-5h6a5 5 0 0 1 5 5v3"/></svg><input id="loginUsername" autocomplete="username" maxlength="120" placeholder=" "><label for="loginUsername">Username</label></span></div>
         <div class="field"><span class="login-input pw-wrap"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="4" y="10" width="16" height="11" rx="2"/><path d="M8 10V6a4 4 0 0 1 8 0v4"/></svg><input id="loginPassword" type="password" autocomplete="current-password" maxlength="200" placeholder=" "><label for="loginPassword">Password</label><button type="button" class="pw-eye" id="loginEye" aria-label="Show password" data-tip="Show password"></button></span></div>
@@ -877,8 +878,8 @@ const formatClock = sec => new Date(sec * 1000).toLocaleTimeString([], { hour: "
 const formatPct = (part, total) => total ? `${(part / total * 100).toFixed(1)}%` : "—";
 
 /* ==== the login page: this page's own; a login that works goes to the account block (Page.signIn) ==== */
-const FEATURES = [['<circle cx="9" cy="8" r="4"/><path d="M2 21a7 7 0 0 1 14 0M17 4a4 4 0 0 1 0 8M22 21a7 7 0 0 0-4-6.3"/>', "Users"], ['<path d="M4 19V10M10 19V5M16 19v-7M22 19V8"/>', "Requests"], ['<ellipse cx="12" cy="5" rx="8" ry="3"/><path d="M4 5v14c0 1.7 3.6 3 8 3s8-1.3 8-3V5M4 12c0 1.7 3.6 3 8 3s8-1.3 8-3"/>', "Database"], ['<rect x="3" y="4" width="18" height="7" rx="2"/><rect x="3" y="13" width="18" height="7" rx="2"/><path d="M7 7.5h.01M7 16.5h.01"/>', "Server"]];
-$("loginFeatures").innerHTML = FEATURES.map(([icon, title]) => `<div class="login-feature"><span class="feature-icon"><svg viewBox="0 0 24 24" aria-hidden="true">${icon}</svg></span><strong>${esc(title)}</strong></div>`).join("");
+const FEATURES = [['<circle cx="9" cy="8" r="4"/><path d="M2 21a7 7 0 0 1 14 0M17 4a4 4 0 0 1 0 8M22 21a7 7 0 0 0-4-6.3"/>', "Users", "Who signed up, who is active, by role."], ['<path d="M4 19V10M10 19V5M16 19v-7M22 19V8"/>', "Requests", "Every call: how many, how fast, what failed."], ['<ellipse cx="12" cy="5" rx="8" ry="3"/><path d="M4 5v14c0 1.7 3.6 3 8 3s8-1.3 8-3V5M4 12c0 1.7 3.6 3 8 3s8-1.3 8-3"/>', "Database", "Size, tables, connections, slow queries."], ['<rect x="3" y="4" width="18" height="7" rx="2"/><rect x="3" y="13" width="18" height="7" rx="2"/><path d="M7 7.5h.01M7 16.5h.01"/>', "Server", "Memory, uptime, settings, versions."]];
+$("loginFeatures").innerHTML = FEATURES.map(([icon, title, line]) => `<div class="login-feature"><span class="feature-icon"><svg viewBox="0 0 24 24" aria-hidden="true">${icon}</svg></span><div><strong>${esc(title)}</strong><p>${esc(line)}</p></div></div>`).join("");
 Page.eyeToggle($("loginPassword"), $("loginEye"));
 const loginShow = () => { for (const node of document.body.children) node.inert = !(node === $("loginPage") || node.tagName === "DIALOG" || node.tagName === "SCRIPT" || node.id === "toast"); $("loginPage").hidden = false; $("loginUsername").focus() };
 const loginHide = () => { $("loginPage").hidden = true; for (const node of document.body.children) node.inert = false };
@@ -1148,6 +1149,9 @@ const pageOpen = () => {
   openTab(readStore().tab);
 };
 Page.start();
+
+/* who the login is for: the role's number, which is what is stored, then its word from /info in brackets (the number alone until it is read) */
+fetch("/info").then(r => r.json()).then(info => { const word = info?.message?.meta?.label?.users?.role?.[ROOT_ROLE]; if (word) document.getElementById("loginRole").textContent = `For role ${ROOT_ROLE} (${word}) accounts` }).catch(() => {});
 
 /* the API list, read once: Electron's version small after the page title, and the names the account block shows (the profile's columns, the routes behind the permissions) */
 fetch("/openapi.json").then(r => r.json()).then(spec => { SPEC = spec; const v = spec?.info?.version; if (v) document.querySelectorAll(".page-ver").forEach(e => { e.textContent = "v" + v }) }).catch(() => {});
