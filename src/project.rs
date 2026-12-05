@@ -16,14 +16,16 @@
 // Nothing here adds a route by itself. A route in code is served only through its entry in
 // `api.json`, which names it (`"code": "report_import"`), so it is checked by the one middleware
 // like every route before it runs; a function registered that no entry names stops the start.
-// Electron's own routes and the middleware are not reachable from here.
+// Electron's own routes are added the same way (`router/mod.rs`): each is a function of the same
+// shape, named by its entry. What only they need of a request (`pub(crate)` below) and the
+// middleware are not reachable from a project.
 
 use std::future::Future;
 use std::pin::Pin;
 use std::sync::Arc;
 
 use axum::body::Bytes;
-use axum::http::{header, HeaderValue};
+use axum::http::{header, HeaderMap, HeaderValue};
 use axum::response::IntoResponse;
 use serde_json::{Map, Value};
 
@@ -33,11 +35,12 @@ pub use crate::router::middleware::User;
 pub use crate::router::response::Failure;
 
 use crate::constant::{ENV_APP_KEY_PREFIX, JOB_EVERY_SEC_MIN};
-use crate::function::route::{Place, Route};
-use crate::router::input::Kind;
+use crate::function::route::Route;
+use crate::router::input::{Kind, Place};
 use crate::{App, AppState};
 
 // A route in code and a job, as the program gave them: any `async fn` of the right shape.
+// Electron's own routes are of the same type.
 pub(crate) type Handler = Arc<dyn Fn(Call) -> Pin<Box<dyn Future<Output = Result<Answer, Failure>> + Send>> + Send + Sync>;
 pub(crate) type JobHandler = Arc<dyn Fn(Job) -> Pin<Box<dyn Future<Output = Result<(), String>> + Send>> + Send + Sync>;
 
@@ -169,28 +172,39 @@ pub struct Call {
     app: App,
     route: Arc<Route>,
     user: Option<User>,
-    input: Map<String, Value>,
+    // the declared values, in the order of the route's input
+    input: Vec<Option<Value>>,
+    rest: Map<String, Value>,
     file: Option<Bytes>,
+    head: HeaderMap,
+    address: Option<std::net::SocketAddr>,
 }
 
 impl Call {
-    pub(crate) fn new(app: App, route: Arc<Route>, user: Option<User>, input: Map<String, Value>, file: Option<Bytes>) -> Call {
-        Call { app, route, user, input, file }
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn new(app: App, route: Arc<Route>, user: Option<User>, input: Vec<Option<Value>>, rest: Map<String, Value>, file: Option<Bytes>, head: HeaderMap, address: Option<std::net::SocketAddr>) -> Call {
+        Call { app, route, user, input, rest, file, head, address }
     }
 
-    // The value sent under a name of the route's input. A name that is not there, or asked for as
+    // Where a name of the route's input is held. A name that is not there, or asked for as
     // another kind than its datatype, is a mistake in the program: it crashes the call (500),
     // printed with its file and line, so the first test of the route finds it.
-    fn sent(&self, name: &str, kind: &[Kind], asked: &str) -> Option<&Value> {
+    fn position(&self, name: &str, kind: &[Kind], asked: &str) -> usize {
         let key = &self.route.key;
-        let Some(taken) = self.route.input.iter().find(|taken| taken.name == name) else { panic!("route '{key}' asked for '{name}', which is not in its input") };
+        let Some(position) = self.route.input.taken.iter().position(|taken| taken.name == name) else { panic!("route '{key}' asked for '{name}', which is not in its input") };
+        let taken = &self.route.input.taken[position];
         if taken.place == Place::File {
             panic!("route '{key}' asked for '{name}', which is its file: read it with file()");
         }
         if !kind.is_empty() && !kind.contains(&Kind::of(&taken.datatype)) {
             panic!("route '{key}' asked for '{name}' as {asked}, and its input says {}", taken.datatype);
         }
-        self.input.get(name)
+        position
+    }
+
+    // The value sent under a name of the route's input.
+    fn sent(&self, name: &str, kind: &[Kind], asked: &str) -> Option<&Value> {
+        self.input[self.position(name, kind, asked)].as_ref()
     }
 
     /// A text input (`text`, `date`, `timestamptz`, `uuid`); `None` when it was not sent.
@@ -219,9 +233,15 @@ impl Call {
         self.sent(name, &[], "")
     }
 
+    /// The other keys of the JSON body, on a route whose input has `*`: each as it was sent, a
+    /// null too. The route checks them itself. Empty on any other route.
+    pub fn rest(&self) -> &Map<String, Value> {
+        &self.rest
+    }
+
     /// The request's body as sent, on a route with a `file` input; `None` when it was empty.
     pub fn file(&self) -> Option<&[u8]> {
-        if !self.route.input.iter().any(|taken| taken.place == Place::File) {
+        if !self.route.input.taken.iter().any(|taken| taken.place == Place::File) {
             panic!("route '{}' asked for its file, and its input has none", self.route.key);
         }
         self.file.as_deref()
@@ -243,6 +263,46 @@ impl Call {
             eprintln!("electron: route '{}': {error}", self.route.key);
             Failure::new(StatusCode::SERVICE_UNAVAILABLE, "postgres cannot be reached")
         })
+    }
+
+    // What only Electron's own routes use of a request: what every request shares, the route's
+    // key (the name of its rules in `access.json`), the request's headers (a kept answer, the
+    // refresh token), who connected (PgWeb), and a value, the open body's keys or the file taken
+    // out whole, so none is copied on its way to the function that uses it.
+    pub(crate) fn app(&self) -> &App {
+        &self.app
+    }
+
+    pub(crate) fn key(&self) -> &str {
+        &self.route.key
+    }
+
+    pub(crate) fn headers(&self) -> &HeaderMap {
+        &self.head
+    }
+
+    pub(crate) fn address(&self) -> Option<std::net::SocketAddr> {
+        self.address
+    }
+
+    pub(crate) fn take(&mut self, name: &str) -> Option<Value> {
+        let position = self.position(name, &[], "");
+        self.input[position].take()
+    }
+
+    pub(crate) fn take_text(&mut self, name: &str) -> Option<String> {
+        match self.take(name) {
+            Some(Value::String(text)) => Some(text),
+            _ => None,
+        }
+    }
+
+    pub(crate) fn take_rest(&mut self) -> Map<String, Value> {
+        std::mem::take(&mut self.rest)
+    }
+
+    pub(crate) fn take_file(&mut self) -> Bytes {
+        self.file.take().unwrap_or_default()
     }
 }
 
@@ -276,6 +336,11 @@ impl Answer {
             response.headers_mut().insert(header::CONTENT_DISPOSITION, named);
             response.headers_mut().insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
         }
+        Answer(Ok(response))
+    }
+
+    // An answer one of Electron's own routes made itself: sent as it is.
+    pub(crate) fn ready(response: axum::response::Response) -> Answer {
         Answer(Ok(response))
     }
 

@@ -9,7 +9,7 @@ use tokio_postgres::types::{ToSql, Type};
 
 use crate::function::access::{Access, Write};
 use crate::constant::{OBJECT_BUFFERED, CREATOR_COLUMN, DEACTIVATED_AT_COLUMN, DEACTIVATED_BY_COLUMN, DEACTIVATED_COLUMN, OBJECT_ID_KEY, OBJECT_LIST_KEY, OBJECT_LIST_MAX, IMPORT_ROW_MAX, IMPORT_TABLE, OBJECT_ID_MAX, SYSTEM_COLUMN, UPDATER_COLUMN};
-use crate::router::input::{Body, Field, Input, Kind};
+use crate::router::input::{Kind, Place, Taken};
 use crate::router::response::Failure;
 use crate::postgres::schema::Schema;
 use crate::AppState;
@@ -20,7 +20,7 @@ pub struct Writable {
     // a row is switched off (`DEACTIVATED_COLUMN`: their own routes write them) and the blocked
     // ones; for an update also the table's key, which says which row. None where the route
     // removes rows or switches them off or on: it takes their keys alone
-    input: Input,
+    field: Vec<Taken>,
     // the row answered, as the tier reads the table
     row: String,
     // the table's key and its datatype, where the route changes or removes a row that is there
@@ -42,8 +42,8 @@ pub struct Writable {
 
 impl Writable {
     // What the route takes of the table, for the API list: the body's fields and the owner columns.
-    pub fn fields(&self) -> &'static [Field] {
-        self.input.body.as_ref().map_or(&[], |body| body.field)
+    pub fn fields(&self) -> &[Taken] {
+        &self.field
     }
 
     pub fn owner(&self) -> &[String] {
@@ -67,9 +67,8 @@ pub fn writables(access: &Access, schema: &Schema, routes: &[(&'static str, &'st
                 [key] if *write != Write::Create => Some(key.clone()),
                 _ => None,
             };
-            // kept for as long as the server runs, like the routes themselves
-            let field = |name: &str, datatype: &str, is_required: bool| Field { name: Box::leak(name.to_string().into_boxed_str()), kind: Kind::of(datatype), is_required, default: None, options: &[] };
-            let mut fields: Vec<Field> = table.column.iter().filter(|column| key.as_ref() == Some(&column.name)).map(|column| field(&column.name, &column.datatype, true)).collect();
+            let field = |name: &str, datatype: &str, is_required: bool| Taken { name: name.to_string(), datatype: datatype.to_string(), is_required, place: Place::Body };
+            let mut fields: Vec<Taken> = table.column.iter().filter(|column| key.as_ref() == Some(&column.name)).map(|column| field(&column.name, &column.datatype, true)).collect();
             fields.extend(table.column.iter().filter(|column| !SYSTEM_COLUMN.contains(&column.name.as_str()) && !DEACTIVATED_COLUMN.contains(&column.name.as_str()) && !rule.blocked_column.contains(&column.name) && key.as_ref() != Some(&column.name)).map(|column| field(&column.name, &column.datatype, false)));
             if *write == Write::Named {
                 fields.clear();
@@ -83,7 +82,7 @@ pub fn writables(access: &Access, schema: &Schema, routes: &[(&'static str, &'st
             tables.insert(
                 name.clone(),
                 Writable {
-                    input: Input { file: None, path: &[], query: &[], body: Some(Body { field: Box::leak(fields.into_boxed_slice()), is_open: false }), is_bearer: false },
+                    field: fields,
                     row: format!("(to_jsonb(t) - ARRAY[{}]::text[])::text", hidden.join(", ")),
                     key_datatype: key.as_ref().and_then(|key| table.column.iter().find(|column| &column.name == key)).map(|column| column.datatype.clone()).unwrap_or_default(),
                     key,
@@ -137,21 +136,26 @@ async fn client(app: &AppState) -> Result<crate::postgres::Lent<'_>, Failure> {
 
 // The rows a body gives: one, as an object of its columns, or several as
 // `{"obj_list": [{...}, {...}]}`, at most `OBJECT_LIST_MAX`, every one naming the same columns
-// (they are written by one statement). Each row is checked as a body of one row is.
-fn rows_given(writable: &Writable, body: &str) -> Result<(Vec<serde_json::Map<String, serde_json::Value>>, bool), Failure> {
-    let list = match serde_json::from_str::<serde_json::Value>(body) {
-        Ok(serde_json::Value::Object(mut given)) if given.len() == 1 && given.contains_key(OBJECT_LIST_KEY) => given.remove(OBJECT_LIST_KEY),
-        _ => None,
+// (they are written by one statement). Each row is checked against the table's fields, in the
+// wording of every route (`input::check`).
+fn rows_given(writable: &Writable, mut given: serde_json::Map<String, serde_json::Value>) -> Result<(Vec<serde_json::Map<String, serde_json::Value>>, bool), Failure> {
+    let list = if given.len() == 1 { given.remove(OBJECT_LIST_KEY) } else { None };
+    let Some(list) = list else {
+        crate::router::input::check(&writable.field, &given)?;
+        return Ok((vec![given], false));
     };
-    let Some(list) = list else { return Ok((vec![writable.input.read(body)?.object("")], false)) };
     let serde_json::Value::Array(items) = list else { return Err(refuse(format!("'{OBJECT_LIST_KEY}' must be a list of rows"))) };
     if items.is_empty() || items.len() > OBJECT_LIST_MAX {
         return Err(refuse(format!("'{OBJECT_LIST_KEY}' holds 1 to {OBJECT_LIST_MAX} rows")));
     }
-    let mut rows = Vec::with_capacity(items.len());
-    for (position, item) in items.iter().enumerate() {
-        let row = writable.input.read(&item.to_string()).map_err(|failure| Failure::new(failure.0, format!("{OBJECT_LIST_KEY} row {}: {}", position + 1, failure.1)))?.object("");
-        if rows.first().is_some_and(|first: &serde_json::Map<String, serde_json::Value>| !(first.len() == row.len() && first.keys().all(|column| row.contains_key(column)))) {
+    let mut rows: Vec<serde_json::Map<String, serde_json::Value>> = Vec::with_capacity(items.len());
+    for (position, item) in items.into_iter().enumerate() {
+        let row = match item {
+            serde_json::Value::Object(row) => crate::router::input::check(&writable.field, &row).map(|()| row),
+            _ => Err(refuse("the body must be a JSON object")),
+        };
+        let row = row.map_err(|failure| Failure::new(failure.0, format!("{OBJECT_LIST_KEY} row {}: {}", position + 1, failure.1)))?;
+        if rows.first().is_some_and(|first| !(first.len() == row.len() && first.keys().all(|column| row.contains_key(column)))) {
             return Err(refuse(format!("{OBJECT_LIST_KEY} row {} names other columns than row 1: every row names the same columns", position + 1)));
         }
         rows.push(row);
@@ -185,9 +189,10 @@ fn rows_answered(found: &[tokio_postgres::Row], is_list: bool) -> Vec<u8> {
 // Checked now: what the body's check says of every create, and a column that holds no null left
 // empty. Any other rule of the table (a check, a unique rule, a parent, a value Postgres cannot
 // read) is met only when the row is written: that row is then left out and printed.
-pub async fn create(app: &AppState, route: &str, table: &str, body: &str, caller: Option<i64>, is_buffered: bool) -> Result<Vec<u8>, Failure> {
+// `given`: the body's keys, as they were sent.
+pub async fn create(app: &AppState, route: &str, table: &str, given: serde_json::Map<String, serde_json::Value>, caller: Option<i64>, is_buffered: bool) -> Result<Vec<u8>, Failure> {
     let writable = writable(app, route, table, "created in")?;
-    let (mut rows, is_list) = rows_given(writable, body)?;
+    let (mut rows, is_list) = rows_given(writable, given)?;
     if rows[0].is_empty() {
         return Err(refuse("send at least one column"));
     }
@@ -233,11 +238,11 @@ pub async fn create(app: &AppState, route: &str, table: &str, body: &str, caller
 // several (`obj_list`) by the same statement: all or none. `owner`: on a /my route, the caller
 // and the column that must hold them, so only the caller's own rows are found. `caller` is
 // written as the one who changed them. Answers the row, or the list, as the tier reads the table.
-pub async fn update(app: &AppState, route: &str, table: &str, body: &str, caller: i64, owner: Option<Option<&str>>) -> Result<Vec<u8>, Failure> {
+pub async fn update(app: &AppState, route: &str, table: &str, given: serde_json::Map<String, serde_json::Value>, caller: i64, owner: Option<Option<&str>>) -> Result<Vec<u8>, Failure> {
     let writable = writable(app, route, table, "updated")?;
     let key = writable.key.as_deref().ok_or_else(|| refuse(format!("table '{table}' cannot be updated")))?;
     let owner = owner.map(|named| owner_of(&writable.owner, named)).transpose()?;
-    let (rows, is_list) = rows_given(writable, body)?;
+    let (rows, is_list) = rows_given(writable, given)?;
     let mut sets: Vec<String> = rows[0].keys().filter(|column| column.as_str() != key).map(|column| format!("\"{column}\" = r.\"{column}\"")).collect();
     if sets.is_empty() {
         return Err(refuse("send at least one column to change"));
@@ -440,7 +445,7 @@ pub async fn import(app: &AppState, route: &str, table: &str, mode: Import, body
     let key = writable.key.as_deref();
     let columns = header(&body)?;
     for (position, column) in columns.iter().enumerate() {
-        if !writable.fields().iter().any(|field| field.name == column) {
+        if !writable.fields().iter().any(|field| field.name == *column) {
             return Err(refuse(format!("'{column}' is not accepted")));
         }
         if columns[..position].contains(column) {
@@ -543,7 +548,7 @@ mod tests {
         assert!(DEACTIVATED_COLUMN.iter().all(|name| schema.table["test"].column.iter().any(|column| column.name == *name)));
         for (route, _, write) in WRITE_ROUTE {
             let table = &all[route]["test"];
-            let names: Vec<&str> = table.fields().iter().map(|field| field.name).collect();
+            let names: Vec<&str> = table.fields().iter().map(|field| field.name.as_str()).collect();
             assert!(!names.iter().any(|name| DEACTIVATED_COLUMN.contains(name)), "{route}: {names:?}");
             assert_eq!(names.contains(&"title"), write != Write::Named, "{route}");
             assert_eq!(table.key.as_deref(), (write != Write::Create).then_some("id"), "{route}");

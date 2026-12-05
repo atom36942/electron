@@ -15,7 +15,6 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use crate::constant::{tuned, LOG_METHOD, MEMORY_HISTORY_MAX, MEMORY_SAMPLE_SEC, MONITOR_GROUP, MONITOR_LOG_HOUR, MONITOR_LONG_QUERY_SEC, MONITOR_ROWS, MONITOR_TIMELINE_DAY, MONITOR_TIMEOUT_SEC, MONITOR_VIEW, USAGE_DAY_DEFAULT};
 use crate::App;
-use crate::function::message::Query;
 use crate::router::response::Failure;
 use crate::AppState;
 
@@ -27,8 +26,8 @@ fn refuse(message: impl Into<String>) -> Failure {
 }
 
 // A number of the query string from 1 to `max`; not sent, `default`.
-fn number(query: &Query, key: &str, default: i32, max: i32) -> Result<i32, Failure> {
-    match query.number(key)? {
+fn number(given: Option<i64>, key: &str, default: i32, max: i32) -> Result<i32, Failure> {
+    match given {
         None => Ok(default),
         Some(value) => i32::try_from(value).ok().filter(|value| (1..=max).contains(value)).ok_or_else(|| refuse(format!("{key} is a number from 1 to {max}"))),
     }
@@ -79,8 +78,8 @@ pub fn usage_day_default() -> i32 {
 }
 
 // `GET /my/api-usage`: the caller's calls of the last `day` days, by route, the most called first.
-pub async fn usage(app: &AppState, caller: i64, pairs: Vec<(String, String)>) -> Result<Vec<u8>, Failure> {
-    let day = number(&Query::read(pairs, &["day"])?, "day", usage_day_default(), tuned().log_retention_day)?;
+pub async fn usage(app: &AppState, caller: i64, day: Option<i64>) -> Result<Vec<u8>, Failure> {
+    let day = number(day, "day", usage_day_default(), tuned().log_retention_day)?;
     let (ids, keys) = routes(app);
     let sql = format!(
         "SELECT json_build_object('day', $1::integer, 'count', coalesce(sum(x.count), 0)::bigint, 'failed_count', coalesce(sum(x.failed_count), 0)::bigint, 'api', coalesce(json_agg(x ORDER BY x.count DESC, x.api), '[]'))::text \
@@ -91,10 +90,7 @@ pub async fn usage(app: &AppState, caller: i64, pairs: Vec<(String, String)>) ->
 }
 
 // `GET /admin/monitor`: the view named, as JSON.
-pub async fn report(app: &AppState, pairs: Vec<(String, String)>) -> Result<Vec<u8>, Failure> {
-    let query = Query::read(pairs, &["view", "group"])?;
-    let view = query.text("view").ok_or_else(|| refuse("'view' is required"))?;
-    let group = query.text("group");
+pub async fn report(app: &AppState, view: &str, group: Option<&str>) -> Result<Vec<u8>, Failure> {
     if group.is_some() && view != "users" {
         return Err(refuse("'group' is only for view users"));
     }

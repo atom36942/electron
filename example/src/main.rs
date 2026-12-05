@@ -12,6 +12,7 @@ fn main() {
         // the routes in code, each under the name its entry in `api.json` gives as `code`
         .route("note_create", route::note::create)
         .route("note_import", route::note::import)
+        .route("note_detail", route::note::detail)
         .route("note_download", route::note::download)
         // a job, every this many seconds
         .job("note_count", NOTE_COUNT_EVERY_SEC, job::note_count::run)

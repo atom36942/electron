@@ -636,6 +636,8 @@ dialog.fm .ft{box-sizing:border-box;min-height:54px;align-items:center;flex-wrap
 .login-blocked{display:flex;gap:10px;align-items:flex-start;margin:0 0 18px;padding:12px 14px;border:1px solid var(--err);border-left-width:4px;
   border-radius:6px;background:var(--hl);color:var(--fg);font-size:12.5px;line-height:1.5}
 .login-blocked[hidden]{display:none}
+.login-box.local-only form,.login-box.local-only .login-saved,.login-box.local-only #home-blocked-title{display:none}
+.login-box.local-only .login-blocked{margin:0}
 .login-blocked svg{flex:none;width:18px;height:18px;margin-top:1px;stroke:var(--err);fill:none;stroke-width:2;stroke-linecap:round;stroke-linejoin:round}
 .login-blocked strong{display:block;color:var(--err);margin-bottom:2px}
 .login-blocked code{font-family:Menlo,Monaco,Consolas,"Courier New",monospace;font-size:11.5px;word-break:break-all}
@@ -3441,6 +3443,15 @@ async function restorePage(saved, first){
   await openDefault();
 }
 
+/* the server says PgWeb is not reached on its own machine (known by the first sentence of its answer): that one line is shown alone, with nothing to connect with */
+const LOCAL_ONLY = 'PgWeb is a developer tool: it works only on your own machine.';
+function showLocalOnly(message){
+  $('home-blocked-msg').textContent = message;
+  $('home-blocked').hidden = false;
+  $('home-blocked').closest('.login-box').classList.add('local-only');
+  document.querySelector('.login-header h2').textContent = 'PgWeb';
+}
+
 /* the server holds one connection, so a reload just picks it back up */
 (async function boot(){
   const saved = getSavedPageState();
@@ -3456,14 +3467,15 @@ async function restorePage(saved, first){
     await restorePage(saved, first);
   }catch(e){
     setConnected(false);                             // shell stays, just empty
-    if([403, 404, 415].includes(e?.status)) showBlocked(e.message);
+    if(e?.status === 403 && e.message?.startsWith(LOCAL_ONLY)) showLocalOnly(e.message);
+    else if([403, 404, 415].includes(e?.status)) showBlocked(e.message);
   }
 })();
 
-/* the server refuses pgweb (switched off, or not reached directly from this machine): say so before anyone types a DSN */
+/* the server refuses pgweb for another reason (switched off, a request that is not its page's): say so before anyone types a DSN */
 function showBlocked(message){
   $('home-blocked-title').textContent = 'pgweb refused this request';
-  $('home-blocked-msg').textContent = message + '. Open PgWeb directly at http://localhost on the machine running the server; it is switched off when "POST /pgweb" has "is_active": false in api.json.';
+  $('home-blocked-msg').textContent = message + '. It is switched off when "POST /pgweb" has "is_active": false in api.json.';
   $('home-blocked').hidden = false;
   for(const id of ['home-dsn', 'home-connect-btn', 'home-connect-ro-btn']) if($(id)) $(id).disabled = true;
 }

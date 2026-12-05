@@ -239,9 +239,9 @@ ORDER BY t.id DESC LIMIT 100
 - And then do not also write that table under a generic route that answers more (`GET /private/object-read/{table}` would answer every project's tasks to every user): leave it out of `access.json` there, or keep only the `/my` and `/admin` entries.
 
 ## Routes (`api.json`)
-The rule for every route, Electron's own, a route in SQL and a route in code: it has exactly one entry in `api.json`, with every key written, and Electron checks each request against that entry before the route's work runs: is it active, the token, the role, the permission, the rate limit, the cache, the log. No route is served without an entry, and no entry is without a route: the start stops otherwise. What a caller may see or change inside the route (which rows) is the route's own work, written in its SQL or its code.
+The rule for every route, Electron's own, a route in SQL and a route in code: it has exactly one entry in `api.json`, with every key written, and Electron checks each request against that entry before the route's work runs: is it active, the token, the role, the permission, the rate limit, the cache, the log. No route is served without an entry, and no entry is without its work: the start stops otherwise. What a caller may see or change inside the route (which rows) is the route's own work, written in its SQL or its code.
 
-Every route of Electron's is there already (`electron core`). Write one only to change it, with only the keys that change:
+Every route of Electron's is there already (`electron core`), declared the same way as a project's route in code: its entry names its function (`code`) and what it takes (`input`). Write one only to change it, with only the keys that change:
 
 ```json
 {
@@ -265,11 +265,11 @@ Every entry has the same thirteen keys. A route of the project's own writes them
 | `is_log` | `true`: each call is one row of `log_api` |
 | `cache` | `null`, or `{"ttl_sec": 60, "is_per_user": false}` on a GET; it ends only by its time. `is_per_user` is `true` on a `/my` route |
 | `sql` | The route's statement: a file of `sql/` without `.sql`. `null` on a route in code |
-| `code` | The route's function: the name the project's program registered it under. `null` on a route in SQL |
-| `input` | The values a caller may send (see Inputs); `{}` for none |
+| `code` | The route's function: the name it is registered under, a project's by its program. `null` on a route in SQL |
+| `input` | The values a caller may send, and where each is sent (see Inputs); `{}` for none |
 | `is_one_row` | On a route in SQL: `true` answers the first row (404 when none), `false` the list. `null` on a route in code |
 
-- The last four say what the route does. On a route of Electron's all four are `null` and a project may not write them: its work is Electron's.
+- The last four say what the route does and takes. Electron's own routes write them too (`electron core` shows each route's `code` and `input`), and a project may not write them on a route of Electron's: its work is Electron's.
 - A route of the project's own has exactly one of `sql` and `code`.
 - The key is the method (GET, POST, PUT, DELETE), a space and the path. A path part is lowercase letters, digits, `-` and `_`, or the name of a value in braces (`/task/{id}/close`).
 - The path is not under `/page/` or `/static/`, and is not one a route of Electron's could answer (`/my/object-read/task` is Electron's `/my/object-read/{table}`; `/my/{thing}` could be `/my/profile`). One path is written one way: `/task/{id}` and `/task/{task}` are the same path.
@@ -292,13 +292,13 @@ An entry and one statement in `sql/`. No code.
     "id": 1000, "is_active": true, "is_token": true, "role": [2], "is_permission": false, "user_check_mode": "token",
     "rate_limit": {"limit": 60, "window_sec": 60}, "is_log": true, "cache": null,
     "sql": "task_summary", "code": null, "is_one_row": false,
-    "input": {"status": {"datatype": "smallint", "is_required": false}}
+    "input": {"status": {"datatype": "smallint", "is_required": false, "in": "query"}}
   },
   "PUT /task/{id}/close": {
     "id": 1001, "is_active": true, "is_token": true, "role": [2], "is_permission": false, "user_check_mode": "token",
     "rate_limit": null, "is_log": true, "cache": null,
     "sql": "task_close", "code": null, "is_one_row": true,
-    "input": {"id": {"datatype": "bigint", "is_required": true}, "note": {"datatype": "text", "is_required": true}}
+    "input": {"id": {"datatype": "bigint", "is_required": true, "in": "path"}, "note": {"datatype": "text", "is_required": true, "in": "body"}}
   }
 }
 ```
@@ -334,7 +334,7 @@ An entry that names the function, and the function in the project's program (see
     "id": 1002, "is_active": true, "is_token": true, "role": [3], "is_permission": false, "user_check_mode": "token",
     "rate_limit": {"limit": 10, "window_sec": 60}, "is_log": true, "cache": null,
     "sql": null, "code": "report_import", "is_one_row": null,
-    "input": {"month": {"datatype": "date", "is_required": true}, "file": {"datatype": "file", "is_required": true}}
+    "input": {"month": {"datatype": "date", "is_required": true, "in": "query"}, "file": {"datatype": "file", "is_required": true, "in": "body"}}
   }
 }
 ```
@@ -360,30 +360,32 @@ pub async fn import(call: Call) -> Result<Answer, Failure> {
 - The function runs only after Electron has checked the request against the entry, and read and checked the inputs. It does not check the token or the role itself.
 - `code` is the name the program registered the function under (`.route("report_import", route::report::import)`). Every `code` in `api.json` must be registered, and every function registered must be named by exactly one entry: the start stops otherwise. Started by the program `electron`, which has no code, an entry with `code` stops the start.
 - Which rows the caller may see or change is decided in the function, in each statement (`WHERE created_by_id = $1` with `call.user()`).
-- A value arrives as its `input` says: `call.text`, `call.int`, `call.number`, `call.flag`, or `call.value` for a list or JSON. A value of the wrong kind is refused before the function runs (400 `'month' must be text (date)`). Asking for a name that is not in `input`, or as another kind than its datatype, is a mistake in the program: that call answers 500 and the mistake is printed with its file and line.
+- A value arrives as its `input` says: `call.text`, `call.int`, `call.number`, `call.flag`, or `call.value` for a list or JSON. A value of the wrong kind is refused before the function runs (400 `'month' must be text`). Asking for a name that is not in `input`, or as another kind than its datatype, is a mistake in the program: that call answers 500 and the mistake is printed with its file and line.
 - It answers `Answer::json(...)`, sent as `{"status": 1, "message": ...}`, or `Answer::file(bytes, content_type, Some("report.csv"))`, a download. It fails with `Failure::new(StatusCode::..., "why")`, sent as `{"status": 0, "message": "why"}`.
 - A secret for another system is a setting of the project's own, read with `call.setting("app_storage_key")`. Never write one in the code or in `meta.json`.
 - Take the connection (`call.postgres()`) when the database is needed and let it go before a slow call to another system: the pool is shared with every route. A statement is stopped after 30 seconds; never `SET` anything on the connection outside a transaction.
 - A request that takes longer than 330 seconds, or whose caller leaves, is dropped where it waits: keep what belongs together in one transaction.
 
 ### Inputs (`input`)
-The same for a route in SQL and a route in code. `input` maps each name to its datatype and whether it must be sent, both always written:
+The same for every route: a route in SQL, a route in code, and Electron's own. `input` maps each name to its datatype, whether it must be sent, and where it is sent, all three always written:
 
 ```
-"input": {"id": {"datatype": "bigint", "is_required": true}, "tags": {"datatype": "text[]", "is_required": false}}
+"input": {"id": {"datatype": "bigint", "is_required": true, "in": "path"}, "tags": {"datatype": "text[]", "is_required": false, "in": "query"}, "note": {"datatype": "text", "is_required": true, "in": "body"}}
 ```
 
-| Where a value comes from | Which values |
-|---|---|
-| The path | A name written in braces in the route's path (`/task/{id}/close`). It must be in `input` with `is_required: true` |
-| The query string | Every other value of a GET or DELETE route, and of a route that takes a file |
-| A JSON body | Every other value of a POST or PUT route |
-| The body as sent | The one value of datatype `file` |
+| `in` | Where the value is sent | Rule |
+|---|---|---|
+| `"path"` | In the route's path | Exactly the names written in braces in the path (`/task/{id}/close`), each with `is_required: true` |
+| `"query"` | In the query string | On any route |
+| `"body"` | In a JSON body; a `file` is the body itself, as sent | Only on a POST or PUT route |
 
 - `datatype` is one of the datatypes of `schema.json`, or `file`. A name is lowercase letters, digits and `_`, and never `caller` or `role`.
-- A required value that is not sent answers 400 `'<name>' is required`. In a JSON body `null` is not sent. A key that is not in `input` answers 400.
+- A POST or PUT route may take some values in its query string and others in its body: each is taken only where its `in` says.
+- One function reads what was sent for every route, and names every problem at once, joined by `; `, with 400: `'<name>' is required`, `'<name>' is not accepted` (a key that is not in `input`, or sent elsewhere than its `in` says), `'<name>' is sent twice` (in a query string), `'<name>' cannot be empty or only spaces` (a text in a JSON body), `the body has a character that cannot be stored (\u0000)`. In a JSON body `null` is not sent. A POST or PUT route without a file reads a JSON object; a body not sent is `{}`.
+- On a route in code a value that is not of its kind answers `'<name>' must be a whole number` (or `text`, `a number`, `true or false`, `a list`, `JSON`), and one of the kind that is not of its datatype names it: `'<name>' must be a whole number (smallint)`. On a route in SQL Postgres says what it refuses.
 - A list (`text[]`, `integer[]`, `bigint[]`) is sent as a JSON list, in a body (`"tags": ["a", "b"]`) and in a query string (`tags=["a","b"]`). A `jsonb` value is sent as JSON.
-- A file: at most one input has the datatype `file`, on a POST or PUT route. The request's body is then the file's bytes as sent, with any content type, and every other value is in the query string. It reaches a statement as a `bytea` value (`convert_from(:file, 'UTF8')`, `octet_length(:file)`) and a function as bytes (`call.file()`). It is 10 MB at most (`constant_route_file_mb_max`); a larger one answers 413. It is held in memory, and Electron stores it nowhere: the route does.
+- A file: at most one input has the datatype `file`, with `"in": "body"`, on a POST or PUT route. The request's body is then the file's bytes as sent, with any content type, and every other value is in the query string or the path. It reaches a statement as a `bytea` value (`convert_from(:file, 'UTF8')`, `octet_length(:file)`) and a function as bytes (`call.file()`). It is 10 MB at most (`constant_route_file_mb_max`); a larger one answers 413. It is held in memory, and Electron stores it nowhere: the route does.
+- An open body: on a route in code, the input named `*`, written `"*": {"datatype": "jsonb", "is_required": false, "in": "body"}`, says the JSON body may hold other keys than the ones named. The function reads them with `call.rest()`, each as it was sent (a `null` too), and checks them itself. Never beside a file. Electron's own routes use it where the keys are a table's columns (the object create and update routes, the two updates of `users`).
 
 ## A project with code
 A project with code is a Rust program of its own. It names Electron as a library at a version, declares what it adds, and starts the server. Electron's own code stays closed: the program cannot change Electron's routes or the check in front of every route.
@@ -404,7 +406,7 @@ version = "0.1.0"
 edition = "2021"
 
 [dependencies]
-electron = { git = "https://github.com/atom36942/electron", tag = "v3.1.1" }
+electron = { git = "https://github.com/atom36942/electron", tag = "v4.0.0" }
 
 [profile.release]
 lto = true
@@ -428,7 +430,7 @@ fn main() {
 
 - Run it as Electron is run, in the project's folder: `cargo run --release`, and `cargo run --release -- schema-plan`, `-- guide`, `-- core` for the three commands.
 - `electron::serde_json` and `electron::tokio_postgres` are the versions Electron is built with: use them and add neither to `Cargo.toml`. Any other crate the code needs (an HTTP client, a storage client) is the project's own dependency.
-- The folder `example/` of Electron's repo is a whole small project with code: one route in SQL, three in code, one job, one setting.
+- The folder `example/` of Electron's repo is a whole small project with code: one route in SQL, four in code (one with an open body), one job, one setting.
 
 ### Settings of the project's own
 - A key of `.env` that starts with `app_` (`app_storage_key=...`). The program declares each (`.setting("app_storage_key")`). A declared one that is missing or empty stops the start; so does an `app_` key that was not declared.
@@ -473,6 +475,7 @@ Everything is at the root of the crate `electron`. Nothing else of Electron is p
 | `Call::number(name)` | A `numeric` or `double precision` input (or a whole number) as `Option<f64>` |
 | `Call::flag(name)` | A `boolean` input as `Option<bool>` |
 | `Call::value(name)` | Any input as `Option<&serde_json::Value>`: the way to read a list and `jsonb` |
+| `Call::rest()` | The other keys of the JSON body, on a route whose `input` has `*`, as `&serde_json::Map<String, serde_json::Value>`; empty on any other |
 | `Call::file()` | The body of a route with a `file` input as `Option<&[u8]>`; `None` when empty |
 | `Call::user()` | The caller as `Option<&User>`: `Some` exactly when the entry has `is_token: true` |
 | `Call::setting(name)` | A declared setting as `&str` |
@@ -492,7 +495,7 @@ A project that is files only installs the program and copies its files:
 
 ```dockerfile
 FROM rust:1 AS build
-RUN cargo install --locked --git https://github.com/atom36942/electron --tag v3.1.1 --root /out electron
+RUN cargo install --locked --git https://github.com/atom36942/electron --tag v4.0.0 --root /out electron
 
 FROM debian:stable-slim
 COPY --from=build /out/bin/electron /usr/local/bin/electron
@@ -549,7 +552,7 @@ The same from every route: Electron's own, a route in SQL, and a route in code t
 
 | Code | Message | When |
 |---|---|---|
-| 400 | `'<name>' is required`, `'<name>' is not accepted`, `'<name>' must be a whole number` | What was sent is not what the route takes; every problem is named |
+| 400 | `'<name>' is required`, `'<name>' is not accepted`, `'<name>' is sent twice`, `'<name>' must be a whole number`, `'<name>' cannot be empty or only spaces` | What was sent is not what the route's `input` takes (see Inputs); every problem is named |
 | 400 | `check failed: <check>` | A `check` of the table |
 | 400 | `'<column>' cannot be null` | An `is_not_null` column left empty |
 | 400 | `no such parent row: <table>_<column>_parent` | A `parent` column names a row that is not there |
@@ -690,6 +693,19 @@ What the generic routes do not decide for a project. Go through it before the fi
 - Files only: install the newer version of `electron` and start again.
 - With code: change the `tag` of `electron` in `Cargo.toml`, run `cargo update -p electron`, and build. A new minor or patch version compiles as it is; a major one may change what the program uses, and says so.
 - In both, the project's files change only when a major version says so. Run `schema-plan` first, then read the guide again: it is the new version's.
+
+From 3.x to 4.0.0:
+
+| File | Change |
+|---|---|
+| `api.json` | Every value of the `input` of a route of the project's own gets the key `in`: `"path"` for a name in braces in the route's path, `"body"` for a `file` and for what a POST or PUT route took in its JSON body, `"query"` for every other. The start stops and names each value still written without it |
+| Calls | A route of the project's own refuses a text in a JSON body that is empty or only spaces (`'<name>' cannot be empty or only spaces`) and a body that holds `\u0000`, as Electron's routes do |
+| Calls | One wording on every route. A project's route says `'<name>' is not accepted` (it said `unknown key '<name>': only ... are accepted`), `'<name>' is sent twice` (`key '<name>' is sent twice`), and every problem at once. A route in code says `'<name>' must be text` for a value of another kind (it said `'<name>' must be text (text)`); the datatype is named only for a value of the kind that does not fit it |
+| Calls | Electron's routes check each value as its datatype: a `role` past 32767 answers `'role' must be a whole number (smallint)`, a `permissions` list that holds something else than whole numbers `'permissions' must be a list (integer[])`, a `limit` that is no number `'limit' must be a whole number` |
+| Calls | Electron's routes take only what their `input` names: `GET /health`, `GET /info` and `GET /openapi.json` refuse a query string (a page, a static file and `/` leave theirs to the page), an export refuses `after` and `relation` as any key it does not take, and a route that takes no body value (`POST /my/logout`, `POST /token-refresh`) refuses a JSON body that holds a key. A body not sent is `{}`: `POST /login` without one answers `'username' is required; ...` |
+| Calls | `POST /pgweb` reads its body as every route does: `'action' is required`, and a body that is not a JSON object answers `the body must be a JSON object` |
+| Calls | PgWeb is a developer tool for the machine that runs the server. Anywhere else (a server behind a proxy, a request through one, from another address or under another host name) it answers 403 with one message, `PgWeb is a developer tool: it works only on your own machine. Open it at http://localhost:<port>/page/pgweb on the machine that runs the server.`, with the server's port, and its page shows that line alone |
+| Code | `Call::rest()` is new. Nothing a program used is changed |
 
 From 2.x to 3.0.0:
 

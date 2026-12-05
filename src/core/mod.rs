@@ -242,9 +242,9 @@ fn label(project: Value, schema: &crate::postgres::schema::Schema) -> Result<Val
 }
 
 // `api.json`. A project writes a route of Electron's only to change it, with only the keys it
-// changes (`{"is_active": false}`); the route's id is Electron's and stays, and so does its work
-// (ROUTE_KEY, null on each of them: what the route does is Electron's code). Any other key is a
-// route of the project's own, written whole.
+// changes (`{"is_active": false}`); the route's id is Electron's and stays, and so do its work
+// and what it takes (ROUTE_KEY: Electron's own entry names its function and declares its input,
+// as a project's route in code does). Any other key is a route of the project's own, written whole.
 pub fn api(project: &str) -> Result<String, Vec<String>> {
     let file = written(project, "api file")?;
     let mut whole = own(API);
@@ -270,6 +270,11 @@ pub fn api(project: &str) -> Result<String, Vec<String>> {
         }
     }
     if errors.is_empty() { Ok(Value::Object(whole).to_string()) } else { Err(errors) }
+}
+
+// The key of every route of Electron's own, in the order of its file.
+pub fn api_keys() -> Vec<String> {
+    own(API).into_iter().map(|(key, _)| key).collect()
 }
 
 // `access.json`. A route a project writes takes the place of Electron's entry for it, whole: the
@@ -420,11 +425,11 @@ mod tests {
         assert_eq!(crate::function::access::users_update_column(&reached, &schema, crate::function::access::MY_PROFILE_UPDATE).into_iter().map(|(name, _)| name).collect::<Vec<_>>(), ["name", "email", "mobile", "city"]);
         // each file of routes goes through the whole check of a project's api.json: Electron's
         // routes changed, a route in SQL with a value of its path, a route in code that is registered
-        let keys = crate::router::keys();
+        let keys = crate::router::electron_names();
         let Ok((api, _)) = crate::load::api_read(changed, &keys, &[]) else { panic!("the guide's changed routes are refused") };
         assert_eq!(api["POST /signup"].rate_limit.map(|rate_limit| rate_limit.limit), Some(5));
         let Ok((api, route)) = crate::load::api_read(in_sql, &keys, &[]) else { panic!("the guide's routes in SQL are refused") };
-        assert_eq!((api["GET /task/summary"].id, api["PUT /task/{id}/close"].sql.as_deref(), route.len()), (1000, Some("task_close"), 2));
+        assert_eq!((api["GET /task/summary"].id, api["PUT /task/{id}/close"].sql.as_deref(), route.iter().filter(|written| !written.route.is_core).count()), (1000, Some("task_close"), 2));
         let Ok((api, _)) = crate::load::api_read(in_code, &keys, &["report_import".to_string()]) else { panic!("the guide's route in code is refused") };
         assert!(api["POST /report/import"].code.as_deref() == Some("report_import") && api["POST /report/import"].takes_file());
     }

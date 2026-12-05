@@ -27,7 +27,7 @@ You need Rust (to install the program once) and a Postgres database.
 1. Install Electron at a version:
 
 ```bash
-cargo install --git https://github.com/atom36942/electron --tag v3.1.1 electron
+cargo install --git https://github.com/atom36942/electron --tag v4.0.0 electron
 ```
 
 2. Make a folder for the project with these files (this repo's own `schema.json`, `meta.json`, `api.json` and `access.json` are an empty project to copy from):
@@ -92,6 +92,12 @@ To work on Electron itself, clone this repo and use `cargo run --release` in it:
 
 Install the newer version with the same command and start again; a project with code changes the `tag` in its `Cargo.toml` and builds. Your files change only when a major version says so: what a new version adds to Electron's tables and routes comes with it, and `electron schema-plan` shows what the start would change in the database first.
 
+From 3.x to 4.0.0:
+
+- `api.json`: each value of the `input` of a route of your own gets the key `in`, which says where it is sent: `"path"` for a name in braces in the route's path, `"body"` for a `file` and for what a POST or PUT route took in its JSON body, `"query"` for every other.
+- Calls: every route reads what it is sent the same way and refuses in the same words (`'<name>' is not accepted`, `'<name>' is sent twice`, `'<name>' is required`). Your own routes now refuse a text in a JSON body that is empty or only spaces. `GET /health`, `GET /info` and `GET /openapi.json` refuse a query string. [GUIDE.md](GUIDE.md) lists every change.
+- PgWeb says it is a developer tool wherever it is not opened on the machine that runs the server.
+
 From 2.x to 3.0.0:
 
 - `api.json`: each route of your own gets the key `code` (`null`), and each value of its `input` is written `{"datatype": "...", "is_required": false}`.
@@ -106,7 +112,7 @@ From 2.x to 3.0.0:
 |---|---|
 | `http://localhost:3000/page/api` | Every route, yours too, with a runner to try it. Log in as `admin`, role `1`, with the root password |
 | `http://localhost:3000/page/monitor` | Users, the API log, the database, memory and the server, each on its tab. Log in as `admin` with the root password |
-| `http://localhost:3000/page/pgweb` | A database tool: tables, rows, editing, SQL, downloads. It answers only on the machine the server runs on |
+| `http://localhost:3000/page/pgweb` | A database tool for developers: tables, rows, editing, SQL, downloads. It works only on the machine the server runs on, and says so anywhere else |
 | `http://localhost:3000/health` | Whether the server reaches Postgres |
 | `http://localhost:3000/info` | The version, who may sign up, the name of each permission, and your `meta.json` whole |
 
@@ -198,7 +204,7 @@ A route of your own is one more entry, with every key written (`null` where one 
     "id": 1000, "is_active": true, "is_token": true, "role": null, "is_permission": false, "user_check_mode": "token",
     "rate_limit": null, "is_log": true, "cache": null,
     "sql": "task_summary", "code": null, "is_one_row": false,
-    "input": {"status": {"datatype": "smallint", "is_required": false}}
+    "input": {"status": {"datatype": "smallint", "is_required": false, "in": "query"}}
   }
 }
 ```
@@ -212,7 +218,7 @@ GROUP BY status ORDER BY status
 ```
 
 - `:status` is the value the caller sent (null when not sent); `:caller` is the caller's id and `:role` their role.
-- `input` names each value with its datatype and whether it must be sent. A name in braces in the path (`/task/{id}/close`) comes from the path; the others from the query string on a GET or DELETE route and from a JSON body on a POST or PUT route. One input may be a `file`: the body as sent.
+- `input` names each value with its datatype, whether it must be sent, and where it is sent (`in`): `"path"` for a name in braces in the path (`/task/{id}/close`), `"query"` for the query string, `"body"` for a JSON body on a POST or PUT route. One input may be a `file`: the body as sent. Electron's own routes are declared the same way (`electron core` shows them).
 - The route appears on the API page with what it takes.
 - Ids from 1000 are yours. The statement decides what a caller may see, so write that into it.
 
@@ -223,7 +229,7 @@ Write a route in SQL whenever one statement does the job. When it cannot (a call
 ```toml
 # Cargo.toml
 [dependencies]
-electron = { git = "https://github.com/atom36942/electron", tag = "v3.1.1" }
+electron = { git = "https://github.com/atom36942/electron", tag = "v4.0.0" }
 ```
 
 ```rust
@@ -245,7 +251,7 @@ fn main() {
     "id": 1001, "is_active": true, "is_token": false, "role": null, "is_permission": false, "user_check_mode": null,
     "rate_limit": {"limit": 60, "window_sec": 60}, "is_log": true, "cache": null,
     "sql": null, "code": "hello", "is_one_row": null,
-    "input": {"name": {"datatype": "text", "is_required": false}}
+    "input": {"name": {"datatype": "text", "is_required": false, "in": "query"}}
   }
 }
 ```

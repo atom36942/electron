@@ -52,28 +52,6 @@ pub struct Request {
     pub is_export: bool,
 }
 
-impl Request {
-    // The query string as declared: a key that is not one of the six is refused.
-    pub fn read(pairs: Vec<(String, String)>) -> Result<Request, String> {
-        let mut request = Request::default();
-        for (key, value) in pairs {
-            let place = match key.as_str() {
-                "column" => &mut request.column,
-                "filter" => &mut request.filter,
-                "order" => &mut request.order,
-                "limit" => &mut request.limit,
-                "after" => &mut request.after,
-                "relation" => &mut request.relation,
-                _ => return Err(format!("'{key}' is not accepted")),
-            };
-            if place.replace(value).is_some() {
-                return Err(format!("'{key}' is sent twice"));
-            }
-        }
-        Ok(request)
-    }
-}
-
 // The statement of a read and what it is run with. Every value is sent as text and turned into
 // its column's type by Postgres, so no value is ever part of the SQL.
 #[derive(Debug, PartialEq)]
@@ -459,28 +437,6 @@ pub struct GroupRequest {
     pub owner: Option<(String, i64)>,
 }
 
-impl GroupRequest {
-    pub fn read(pairs: Vec<(String, String)>) -> Result<GroupRequest, String> {
-        let mut request = GroupRequest::default();
-        for (key, value) in pairs {
-            let place = match key.as_str() {
-                "group" => &mut request.group,
-                "sum" => &mut request.sum,
-                "avg" => &mut request.avg,
-                "min" => &mut request.min,
-                "max" => &mut request.max,
-                "filter" => &mut request.filter,
-                "limit" => &mut request.limit,
-                _ => return Err(format!("'{key}' is not accepted")),
-            };
-            if place.replace(value).is_some() {
-                return Err(format!("'{key}' is sent twice"));
-            }
-        }
-        Ok(request)
-    }
-}
-
 // Rows counted by the values of one to `GROUP_COLUMN_MAX` columns: one row of the answer for each
 // combination found, with how many rows have it (`count`), the largest first. `sum`, `avg`, `min`
 // and `max` each add what they are of one column (`rating_sum`). The different values of a column
@@ -730,8 +686,6 @@ mod tests {
         assert_eq!(refused(GroupRequest { group: text("rating,count"), ..GroupRequest::default() }), "group: the row already has 'count', how many rows the group holds, so a column of that name cannot be grouped by");
         assert_eq!(refused(GroupRequest { group: text("rating_sum"), sum: text("rating"), ..GroupRequest::default() }), "'sum' of 'rating' would be 'rating_sum', and the row already has 'rating_sum'");
         assert!(group_plan(&clashing, &GroupRequest { group: text("rating"), sum: text("count"), max: text("rating_sum"), ..GroupRequest::default() }).is_ok());
-        assert_eq!(GroupRequest::read(vec![("order".to_string(), "x".to_string())]).err().unwrap(), "'order' is not accepted");
-        assert_eq!(GroupRequest::read(vec![("group".to_string(), "a".to_string()), ("group".to_string(), "b".to_string())]).err().unwrap(), "'group' is sent twice");
     }
 
     #[test]
@@ -817,8 +771,6 @@ mod tests {
         assert_eq!(refused(request(None, None, Some("role sideways"), None, None)), "order 'role sideways' is a column, then asc or desc");
         assert_eq!(refused(request(None, None, Some("role, role desc"), None, None)), "order: 'role' is named twice");
         assert_eq!(refused(request(None, None, None, Some("0"), None)), format!("limit is a number from 1 to {}", tuned().read_limit_max));
-        assert_eq!(Request::read(vec![("page".to_string(), "2".to_string())]).err(), Some("'page' is not accepted".to_string()));
-        assert_eq!(Request::read(vec![("limit".to_string(), "2".to_string()), ("limit".to_string(), "3".to_string())]).err(), Some("'limit' is sent twice".to_string()));
     }
 
     #[test]

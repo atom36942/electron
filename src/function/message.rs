@@ -45,48 +45,17 @@ fn writable(app: &AppState) -> Result<(), Failure> {
     if app.config.config_is_read_only { Err(crate::router::response::read_only()) } else { Ok(()) }
 }
 
-// What a route takes in its query string: each key once, none that is not named.
-pub struct Query(Vec<(String, String)>);
-
-impl Query {
-    pub fn read(pairs: Vec<(String, String)>, accepted: &[&str]) -> Result<Query, Failure> {
-        for (position, (key, _)) in pairs.iter().enumerate() {
-            if !accepted.contains(&key.as_str()) {
-                return Err(refuse(format!("'{key}' is not accepted")));
-            }
-            if pairs[..position].iter().any(|(earlier, _)| earlier == key) {
-                return Err(refuse(format!("'{key}' is sent twice")));
-            }
-        }
-        Ok(Query(pairs))
-    }
-
-    pub fn text(&self, key: &str) -> Option<&str> {
-        self.0.iter().find(|(name, _)| name == key).map(|(_, text)| text.as_str())
-    }
-
-    pub fn number(&self, key: &str) -> Result<Option<i64>, Failure> {
-        match self.0.iter().find(|(name, _)| name == key) {
-            None => Ok(None),
-            Some((_, text)) => text.parse::<i64>().map(Some).map_err(|_| refuse(format!("'{key}' must be a whole number"))),
-        }
-    }
-
-    // The other user of the conversation: required, and never the caller.
-    pub fn user(&self, caller: i64) -> Result<i64, Failure> {
-        other(self.number("user_id")?.ok_or_else(|| refuse("'user_id' is required"))?, caller)
-    }
-
-    fn limit(&self) -> Result<i64, Failure> {
-        let max = i64::try_from(tuned().read_limit_max).unwrap_or(i64::MAX);
-        match self.number("limit")? {
-            None => Ok(i64::try_from(tuned().read_limit_default).unwrap_or(max)),
-            Some(limit) if (1..=max).contains(&limit) => Ok(limit),
-            Some(_) => Err(refuse(format!("limit is a number from 1 to {}", tuned().read_limit_max))),
-        }
+// How many rows a page holds: what was sent, within the limits of a read; not sent, a read's default.
+fn limit(given: Option<i64>) -> Result<i64, Failure> {
+    let max = i64::try_from(tuned().read_limit_max).unwrap_or(i64::MAX);
+    match given {
+        None => Ok(i64::try_from(tuned().read_limit_default).unwrap_or(max)),
+        Some(limit) if (1..=max).contains(&limit) => Ok(limit),
+        Some(_) => Err(refuse(format!("limit is a number from 1 to {}", tuned().read_limit_max))),
     }
 }
 
+// The other user of the conversation: never the caller.
 pub fn other(user: i64, caller: i64) -> Result<i64, Failure> {
     if user == caller { Err(refuse("'user_id' is another user, not the caller")) } else { Ok(user) }
 }
@@ -138,8 +107,8 @@ pub async fn send(app: &AppState, caller: i64, user: i64, description: &str) -> 
 // `GET /my/message-inbox`: the caller's conversations, the one with the newest message
 // first. Each is its last message, the other user (`user_id`, `name`), whether the caller wrote
 // it, and how many messages from that user the caller has not read.
-pub async fn inbox(app: &AppState, caller: i64, query: &Query) -> Result<Vec<u8>, Failure> {
-    let (limit, after) = (query.limit()?, query.number("after")?);
+pub async fn inbox(app: &AppState, caller: i64, limit_given: Option<i64>, after: Option<i64>) -> Result<Vec<u8>, Failure> {
+    let limit = limit(limit_given)?;
     // The other users are found by stepping through the two indexes from one to the next, and each
     // conversation's last message by the end of its index: the cost follows the number of
     // conversations, not the number of messages.
@@ -161,8 +130,8 @@ const THREAD: &str = "((m.created_by_id = $1 AND m.received_by_id = $2 AND NOT m
 
 // `GET /my/message-thread`: one conversation, the newest message first. Reading does not
 // mark it read: that is its own route.
-pub async fn thread(app: &AppState, caller: i64, query: &Query) -> Result<Vec<u8>, Failure> {
-    let (user, limit, after) = (query.user(caller)?, query.limit()?, query.number("after")?);
+pub async fn thread(app: &AppState, caller: i64, user: i64, limit_given: Option<i64>, after: Option<i64>) -> Result<Vec<u8>, Failure> {
+    let (user, limit) = (other(user, caller)?, limit(limit_given)?);
     // each direction is read from its own index, newest first, only as far as the page goes, and
     // the two are joined: asked as one condition with an OR, Postgres would read the whole
     // conversation for every page of it

@@ -146,7 +146,7 @@ fn schema_plain(table_name: &str) -> String {
 }
 
 // Electron's own api.json as a project may write it: every route with the keys a project may
-// change. What a route of Electron's does (its four keys of work, all null) is not a project's to write.
+// change. What a route of Electron's does and takes (its four keys of work) is not a project's to write.
 fn api_shipped() -> Value {
     let mut api: Value = serde_json::from_str(include_str!("../src/core/api.json")).unwrap();
     for entry in api.as_object_mut().unwrap().values_mut() {
@@ -294,6 +294,14 @@ fn routes_answer() {
     // Every failure has the same shape.
     assert_eq!(request(PORT, "GET", "/nothing"), (404, r#"{"status":0,"message":"route not found"}"#.to_string()));
     assert_eq!(request(PORT, "POST", "/health"), (405, r#"{"status":0,"message":"method not allowed"}"#.to_string()));
+    // Electron's own routes take what their entries' input names, as a project's do: a key that
+    // is not named is refused, and a body not sent holds nothing. A page, a static file and `/`
+    // leave the query string to the page.
+    assert_eq!(request(PORT, "GET", "/health?probe=1"), (400, r#"{"status":0,"message":"'probe' is not accepted"}"#.to_string()));
+    assert_eq!((request(PORT, "GET", "/?task=5").0, request(PORT, "GET", "/page/api?task=5&task=6").0, request(PORT, "GET", "/static/nothing.js?v=2")), (200, 200, (404, r#"{"status":0,"message":"file not found"}"#.to_string())));
+    assert_eq!(refused(PORT, "POST", "/login", None, Value::Null), (400, "'username' is required; 'password' is required; 'role' is required".to_string()));
+    assert_eq!(refused(PORT, "POST", "/login?role=2", None, json!({"username": "admin", "password": "password-1"})), (400, "'role' is not accepted; 'role' is required".to_string()));
+    assert_eq!(refused(PORT, "POST", "/token-refresh", None, json!({"refresh_token": "x"})), (400, "'refresh_token' is not accepted".to_string()));
 
     // The repo's schema.json switches the root user on: it is user 1, its password stored as a hash.
     const ROOT: &str = "SELECT username || ' ' || role || ' ' || (password LIKE '$argon2id$%') FROM users WHERE id = 1";
@@ -554,12 +562,17 @@ fn pgweb_page_and_first_actions() {
 
     // Only its own page on this machine may call it.
     assert_eq!(send(PORT, "POST", "/pgweb", &[], r#"{"action":"schema"}"#), (415, r#"{"status":0,"message":"pgweb requires Content-Type: application/json"}"#.to_string()));
-    assert_eq!(send(PORT, "POST", "/pgweb", &[("Content-Type", "application/json"), ("X-Forwarded-For", "1.2.3.4")], r#"{"action":"schema"}"#).0, 403);
+    // not reached on its own machine (here: through a proxy, by its header): the one answer, with where it is opened
+    let local_only = format!(r#"{{"status":0,"message":"PgWeb is a developer tool: it works only on your own machine. Open it at http://localhost:{PORT}/page/pgweb on the machine that runs the server."}}"#);
+    assert_eq!(send(PORT, "POST", "/pgweb", &[("Content-Type", "application/json"), ("X-Forwarded-For", "1.2.3.4")], r#"{"action":"schema"}"#), (403, local_only));
     assert_eq!(send(PORT, "POST", "/pgweb", &[("Content-Type", "application/json"), ("Origin", "http://evil.example")], r#"{"action":"schema"}"#).0, 403);
 
     // Nothing works before connecting, and a wrong URL does not connect.
     assert_eq!(pgweb(PORT, json!({"action": "schema"})), (400, json!({"status": 0, "message": "not_connected"})));
     assert_eq!(pgweb(PORT, json!({"action": "connect"})), (400, json!({"status": 0, "message": "dsn is required"})));
+    // its body is read as every route's: the action is named, and the action's own keys follow it
+    assert_eq!(pgweb(PORT, json!({"dsn": "postgres://localhost:1/nothing"})), (400, json!({"status": 0, "message": "'action' is required"})));
+    assert_eq!(send(PORT, "POST", "/pgweb", &[("Content-Type", "application/json")], "not json"), (400, r#"{"status":0,"message":"the body must be a JSON object"}"#.to_string()));
     assert_eq!(pgweb(PORT, json!({"action": "connect", "dsn": "postgres://localhost:1/nothing"})).0, 400);
     assert_eq!(pgweb(PORT, json!({"action": "schema"})).1["message"], "not_connected");
 
@@ -602,6 +615,15 @@ fn pgweb_is_switched_off_in_api_json() {
     deployment.schema(&schema_plain("electron_test_pgweb_off"));
     let _server = deployment.serve(PORT);
     assert_eq!(pgweb(PORT, json!({"action": "schema"})), (404, json!({"status": 0, "message": "route is switched off"})));
+    drop(_server);
+    // and on a server that stands behind a proxy it says what it is, whoever asks and from where:
+    // its page shows that line alone
+    let mut deployment = deployment;
+    deployment.api(&api_unlogged());
+    deployment.more = vec![("config_is_behind_proxy", "true")];
+    let _server = deployment.serve(PORT);
+    assert_eq!(pgweb(PORT, json!({"action": "schema"})), (403, json!({"status": 0, "message": format!("PgWeb is a developer tool: it works only on your own machine. Open it at http://localhost:{PORT}/page/pgweb on the machine that runs the server.")})));
+    assert!(request(PORT, "GET", "/page/pgweb").1.contains("const LOCAL_ONLY = 'PgWeb is a developer tool: it works only on your own machine.';"));
     sql("DROP TABLE IF EXISTS electron_test_pgweb_off");
 }
 
@@ -1038,9 +1060,9 @@ fn an_admin_changes_another_users_profile_and_password() {
     assert_eq!(refused(PORT, "PUT", "/admin/user-role-update", Some(&admin), json!({"id": id})), (400, "'role' is required".to_string()));
     // a permission is the id of a route that asks for one, a whole number, once; no list is not null
     for (permissions, message) in [
-        (json!(["15"]), "'permissions' must hold whole numbers, not \"15\""),
-        (json!([15.5]), "'permissions' must hold whole numbers, not 15.5"),
-        (json!([null]), "'permissions' must hold whole numbers, not null"),
+        (json!(["15"]), "'permissions' must be a list (integer[])"),
+        (json!([15.5]), "'permissions' must be a list (integer[])"),
+        (json!([null]), "'permissions' must be a list (integer[])"),
         (json!([999]), "'permissions' has an unknown id: 999 (no route with is_permission true has it)"),
         (json!([9]), "'permissions' has an unknown id: 9 (no route with is_permission true has it)"),
         (json!([15, 15]), "'permissions' has 15 more than once"),
@@ -1081,9 +1103,10 @@ fn an_admin_changes_another_users_profile_and_password() {
     assert_eq!(refused(PORT, "PUT", "/admin/user-update", Some(&admin), json!({"id": id, "created_at": "2026-01-01", "password": "x", "nothing": 1})), (400, "'created_at' is not accepted; 'password' is not accepted; 'nothing' is not accepted".to_string()));
     assert_eq!(refused(PORT, "PUT", "/admin/user-role-update", Some(&admin), json!({"id": id, "role": "three"})), (400, "'role' must be a whole number".to_string()));
     assert_eq!(refused(PORT, "PUT", "/admin/user-role-update", Some(&admin), json!({"id": id, "role": null})), (400, "'role' is required".to_string()));
-    for role in [0, -1, 99999] {
-        assert_eq!(refused(PORT, "PUT", "/admin/user-role-update", Some(&admin), json!({"id": id, "role": role})), (400, "'role' must be from 1 to 32767".to_string()));
-        assert_eq!(refused(PORT, "POST", "/admin/user-create", Some(&admin), json!({"username": format!("{username}_never"), "password": "password-1", "role": role})), (400, "'role' must be from 1 to 32767".to_string()));
+    // a role is a smallint from 1: one past the datatype is refused as every value is, by the route's input
+    for (role, message) in [(0, "'role' must be from 1 to 32767"), (-1, "'role' must be from 1 to 32767"), (99999, "'role' must be a whole number (smallint)")] {
+        assert_eq!(refused(PORT, "PUT", "/admin/user-role-update", Some(&admin), json!({"id": id, "role": role})), (400, message.to_string()));
+        assert_eq!(refused(PORT, "POST", "/admin/user-create", Some(&admin), json!({"username": format!("{username}_never"), "password": "password-1", "role": role})), (400, message.to_string()));
     }
     // on every route: a text is never empty or only spaces, nothing holds \u0000, and a body over the limit is refused in the same shape
     assert_eq!(refused(PORT, "PUT", "/admin/user-update", Some(&admin), json!({"id": id, "name": "  "})), (400, "'name' cannot be empty or only spaces".to_string()));
@@ -1832,8 +1855,8 @@ fn a_table_is_sent_as_a_csv_file() {
 
     // what is refused, each named, as a JSON answer and not a file
     let refuse = |tier: &str, token: Option<&str>, query: &[(&str, &str)]| refused(PORT, "GET", &with_query(&format!("/{tier}/object-export/test"), query), token, Value::Null);
-    assert_eq!(refuse("my", Some(&first), &[("relation", "[]")]), (400, "'relation' is not accepted: an export sends every row found, as plain columns".to_string()));
-    assert_eq!(refuse("my", Some(&first), &[("after", "x")]), (400, "'after' is not accepted: an export sends every row found, as plain columns".to_string()));
+    assert_eq!(refuse("my", Some(&first), &[("relation", "[]")]), (400, "'relation' is not accepted".to_string()));
+    assert_eq!(refuse("my", Some(&first), &[("after", "x")]), (400, "'after' is not accepted".to_string()));
     assert_eq!(refuse("my", Some(&first), &[("limit", "1000001")]), (400, "limit is a number from 1 to 1000000".to_string()));
     assert_eq!(refuse("my", Some(&first), &[("column", "nothing")]), (400, "column 'nothing' cannot be read".to_string()));
     assert_eq!(refuse("my", Some(&first), &[("owner", "updated_by_id")]), (400, "owner is one of created_by_id".to_string()));
@@ -1996,7 +2019,7 @@ fn rows_are_counted_by_the_values_of_their_columns() {
 
     // what is refused, each named
     let refuse = |tier: &str, token: Option<&str>, query: &[(&str, &str)]| refused(PORT, "GET", &with_query(&format!("/{tier}/object-group/test"), query), token, Value::Null);
-    assert_eq!(refuse("private", Some(&first), &[("filter", &marked)]), (400, "'group' is required: the columns to count the rows by".to_string()));
+    assert_eq!(refuse("private", Some(&first), &[("filter", &marked)]), (400, "'group' is required".to_string()));
     assert_eq!(refuse("private", Some(&first), &[("group", "status,type,code,slug")]), (400, "group holds at most 3 columns".to_string()));
     assert_eq!(refuse("private", Some(&first), &[("group", "metadata")]), (400, "group: 'metadata' is a JSON column".to_string()));
     assert_eq!(refuse("private", Some(&first), &[("group", "status"), ("sum", "title")]), (400, "'sum' cannot be taken of 'title', a text column".to_string()));
@@ -2057,7 +2080,8 @@ fn a_csv_file_is_imported_all_or_none() {
     assert_eq!(file("POST", "create", &admin, "title,created_by_id\nx,2\n"), (400, json!("'created_by_id' is not accepted")));
     assert_eq!(file("POST", "create", &admin, "title,title\nx,y\n"), (400, json!("'title' is named twice")));
     assert_eq!(file("POST", "create", &admin, "title\n"), (400, json!("the file holds no row")));
-    assert_eq!(file("POST", "create", &admin, ""), (400, json!("the file is empty: its first line names the columns")));
+    assert_eq!(file("POST", "create", &admin, ""), (400, json!("'file' is required")));
+    assert_eq!(file("POST", "create", &admin, "\n"), (400, json!("the file is empty: its first line names the columns")));
     assert_eq!(file("POST", "create", &user, "title\nx\n"), (403, json!("permission missing")));
     for table in ["users", "log_api", "message"] {
         let (code, text) = send(PORT, "POST", &format!("/admin/object-import-create/{table}"), &[("Authorization", &format!("Bearer {admin}"))], "id\n1\n");
@@ -2637,15 +2661,15 @@ fn a_project_adds_its_own_routes() {
         entry.as_object_mut().unwrap().extend(more.as_object().unwrap().clone());
         entry
     };
-    let taken = |datatype: &str, is_required: bool| json!({"datatype": datatype, "is_required": is_required});
+    let taken = |datatype: &str, is_required: bool, place: &str| json!({"datatype": datatype, "is_required": is_required, "in": place});
     let mut api: Value = serde_json::from_str(&api_unlogged()).unwrap();
-    api["GET /test/count"] = entry(1000, true, json!({"sql": "test_count", "input": {"code": taken("text", false), "type": taken("smallint", false)}, "is_one_row": true}));
-    api["POST /test/add"] = entry(1001, true, json!({"sql": "test_add", "input": {"title": taken("text", true), "code": taken("text", true), "tags": taken("text[]", false), "tags_int": taken("integer[]", false), "metadata": taken("jsonb", false)}, "is_one_row": true}));
-    api["GET /test/list"] = entry(1002, false, json!({"sql": "test_list", "input": {"code": taken("text", false)}, "is_one_row": false}));
+    api["GET /test/count"] = entry(1000, true, json!({"sql": "test_count", "input": {"code": taken("text", false, "query"), "type": taken("smallint", false, "query")}, "is_one_row": true}));
+    api["POST /test/add"] = entry(1001, true, json!({"sql": "test_add", "input": {"title": taken("text", true, "body"), "code": taken("text", true, "body"), "tags": taken("text[]", false, "body"), "tags_int": taken("integer[]", false, "body"), "metadata": taken("jsonb", false, "body")}, "is_one_row": true}));
+    api["GET /test/list"] = entry(1002, false, json!({"sql": "test_list", "input": {"code": taken("text", false, "query")}, "is_one_row": false}));
     // a value of the path, a list in a query string, and a file as the body
-    api["PUT /test/{id}/title"] = entry(1004, true, json!({"sql": "test_title", "input": {"id": taken("bigint", true), "title": taken("text", true)}, "is_one_row": true}));
-    api["GET /test/tagged/{code}"] = entry(1005, false, json!({"sql": "test_tagged", "input": {"code": taken("text", true), "tags": taken("text[]", true)}, "is_one_row": false}));
-    api["POST /test/{code}/file"] = entry(1006, true, json!({"sql": "test_file", "input": {"code": taken("text", true), "title": taken("text", false), "file": taken("file", true)}, "is_one_row": true}));
+    api["PUT /test/{id}/title"] = entry(1004, true, json!({"sql": "test_title", "input": {"id": taken("bigint", true, "path"), "title": taken("text", true, "body"), "suffix": taken("text", false, "query")}, "is_one_row": true}));
+    api["GET /test/tagged/{code}"] = entry(1005, false, json!({"sql": "test_tagged", "input": {"code": taken("text", true, "path"), "tags": taken("text[]", true, "query")}, "is_one_row": false}));
+    api["POST /test/{code}/file"] = entry(1006, true, json!({"sql": "test_file", "input": {"code": taken("text", true, "path"), "title": taken("text", false, "query"), "file": taken("file", true, "body")}, "is_one_row": true}));
     deployment.api(&api.to_string());
     let write = |name: &str, text: &str| {
         std::fs::create_dir_all(deployment.folder.join("sql")).unwrap();
@@ -2653,7 +2677,7 @@ fn a_project_adds_its_own_routes() {
     };
     write("test_add.sql", "INSERT INTO test (title, code, created_by_id, tags, tags_int, metadata) VALUES (:title, :code, :caller, :tags, :tags_int, :metadata) RETURNING id, title, created_by_id, tags, tags_int, metadata;");
     write("test_list.sql", "SELECT title -- the titles of a code\nFROM test WHERE code = :code ORDER BY id");
-    write("test_title.sql", "UPDATE test SET title = :title WHERE id = :id AND created_by_id = :caller RETURNING id, title");
+    write("test_title.sql", "UPDATE test SET title = :title || coalesce(:suffix, '') WHERE id = :id AND created_by_id = :caller RETURNING id, title");
     write("test_tagged.sql", "SELECT title FROM test WHERE code = :code AND tags && :tags ORDER BY id");
     write("test_file.sql", "INSERT INTO test (title, code, description, created_by_id) VALUES (coalesce(:title, 'file'), :code, convert_from(:file, 'UTF8'), :caller) RETURNING title, description, octet_length(:file) AS bytes");
 
@@ -2671,15 +2695,18 @@ fn a_project_adds_its_own_routes() {
     assert!(message.contains("'GET /test/list': 'sql/test_list.sql' uses :caller or :role, which only a token gives: is_token must be true"), "got: {message}");
     write("test_list.sql", "SELECT title -- the titles of a code\nFROM test WHERE code = :code ORDER BY id");
     let mut taken_path = api.clone();
-    taken_path["GET /my/object-read/test"] = entry(1003, true, json!({"sql": "test_list", "input": {"code": taken("text", false)}, "is_one_row": false}));
-    // one path written two ways (its value named differently) is refused too, and an input written the old way
-    taken_path["GET /test/{key}/title"] = entry(1007, false, json!({"sql": "test_list", "input": {"key": taken("text", true), "code": "text"}, "is_one_row": false}));
-    taken_path["DELETE /test/{key}/title"] = entry(1008, false, json!({"sql": "test_list", "input": {"key": taken("text", true), "code": taken("text", false)}, "is_one_row": false}));
+    taken_path["GET /my/object-read/test"] = entry(1003, true, json!({"sql": "test_list", "input": {"code": taken("text", false, "query")}, "is_one_row": false}));
+    // one path written two ways (its value named differently) is refused too, an input written
+    // the old way (without where it is sent), and one that says another place than its route gives it
+    taken_path["GET /test/{key}/title"] = entry(1007, false, json!({"sql": "test_list", "input": {"key": taken("text", true, "path"), "code": {"datatype": "text", "is_required": false}}, "is_one_row": false}));
+    taken_path["DELETE /test/{key}/title"] = entry(1008, false, json!({"sql": "test_list", "input": {"key": taken("text", true, "path"), "code": taken("text", false, "query")}, "is_one_row": false}));
+    taken_path["DELETE /test/placed/{key}"] = entry(1009, false, json!({"sql": "test_list", "input": {"key": taken("text", true, "query"), "code": taken("text", false, "body")}, "is_one_row": false}));
     deployment.api(&taken_path.to_string());
     let message = deployment.stops(&postgres_url()).1;
     assert!(message.contains("'GET /my/object-read/test': Electron's route 'GET /my/object-read/{table}' answers this path"), "got: {message}");
-    assert!(message.contains("'GET /test/{key}/title': input 'code' must be a name in lowercase letters, digits and _ (not caller or role, which Electron gives) with {\"datatype\": one of the datatypes of schema.json or \"file\", \"is_required\": true or false}"), "got: {message}");
-    assert!(message.contains("'PUT /test/{id}/title': its path is the path of 'DELETE /test/{key}/title' with its values named differently"), "got: {message}");
+    assert!(message.contains("'GET /test/{key}/title': input 'code' must be a name in lowercase letters, digits and _ (not caller or role, which Electron gives) with {\"datatype\": one of the datatypes of schema.json or \"file\", \"is_required\": true or false, \"in\": \"path\", \"query\" or \"body\"}"), "got: {message}");
+    assert!(message.contains("'DELETE /test/placed/{key}': input 'key' is the path's '{key}', so its 'in' must be \"path\"") && message.contains("'DELETE /test/placed/{key}': input 'code' is in the body, and only a POST or PUT route reads one"), "got: {message}");
+    assert!(message.contains("'DELETE /test/{key}/title': its path is the path of 'PUT /test/{id}/title' with its values named differently"), "got: {message}");
     deployment.api(&api.to_string());
     write("test_count.sql", "SELECT count(*) AS total, :caller AS caller, :role AS role FROM test WHERE code = :code AND (:type IS NULL OR type = :type)");
     // a statement no route names is a leftover: it stops the start, named; a file that is no statement is not looked at
@@ -2710,16 +2737,25 @@ fn a_project_adds_its_own_routes() {
     assert_eq!(call(PORT, "GET", &format!("/test/list?code={mark}"), None, Value::Null).1["message"], json!([{"title": "one"}, {"title": "two"}]));
     assert_eq!(call(PORT, "GET", "/test/list?code=nothing-has-this", None, Value::Null).1["message"], json!([]));
 
-    // a value of the path is taken from it, and the others from where the method says
+    // a value of the path is taken from it, and the others from where the route's input says:
+    // a PUT route takes one in its query string beside the ones of its body, each only there
+    assert_eq!(call(PORT, "PUT", &format!("/test/{two}/title?suffix=!"), Some(&token), json!({"title": "second"})).1["message"]["title"], "second!");
+    assert_eq!(refused(PORT, "PUT", &format!("/test/{two}/title?title=x"), Some(&token), json!({"suffix": "!"})), (400, "'title' is not accepted; 'suffix' is not accepted; 'title' is required".to_string()));
     assert_eq!(call(PORT, "PUT", &format!("/test/{two}/title"), Some(&token), json!({"title": "second"})), (200, json!({"status": 1, "message": {"id": two, "title": "second"}})));
     assert_eq!(refused(PORT, "PUT", "/test/abc/title", Some(&token), json!({"title": "second"})).0, 400);
-    assert_eq!(refused(PORT, "PUT", &format!("/test/{two}/title"), Some(&token), json!({"title": "x", "id": 5})), (400, "unknown key 'id': only title are accepted".to_string()));
+    assert_eq!(refused(PORT, "PUT", &format!("/test/{two}/title"), Some(&token), json!({"title": "x", "id": 5})), (400, "'id' is not accepted".to_string()));
     // a list in a query string is a JSON list too
     assert_eq!(call(PORT, "GET", &with_query(&format!("/test/tagged/{mark}"), &[("tags", r#"["b c","none"]"#)]), None, Value::Null).1["message"], json!([{"title": "second"}]));
     assert_eq!(refused(PORT, "GET", &with_query(&format!("/test/tagged/{mark}"), &[("tags", "{a}")]), None, Value::Null), (400, "'tags' must be a JSON list of values ([\"a\", \"b\"])".to_string()));
     // a required value that is not sent is refused, every one named
     assert_eq!(refused(PORT, "POST", "/test/add", Some(&token), json!({"code": null})), (400, "'title' is required; 'code' is required".to_string()));
     assert_eq!(refused(PORT, "GET", &format!("/test/tagged/{mark}"), None, Value::Null), (400, "'tags' is required".to_string()));
+    // what is sent is read as Electron's own routes read it, in the same words, every problem at
+    // once: a key the route does not take, one sent twice, a text of a body that says nothing, \u0000
+    assert_eq!(refused(PORT, "POST", "/test/add", Some(&token), json!({"title": "  ", "other": 1})), (400, "'other' is not accepted; 'title' cannot be empty or only spaces; 'code' is required".to_string()));
+    assert_eq!(refused(PORT, "POST", "/test/add", Some(&token), json!({"title": "a\u{0}", "code": mark})), (400, "the body has a character that cannot be stored (\\u0000)".to_string()));
+    assert_eq!(refused(PORT, "POST", "/test/add", Some(&token), json!(["title"])), (400, "the body must be a JSON object".to_string()));
+    assert_eq!(refused(PORT, "GET", &format!("/test/count?code={mark}&code=b&other=1"), Some(&token), Value::Null), (400, "'code' is sent twice; 'other' is not accepted".to_string()));
 
     // a file is the body as sent, whatever it says it is; the other values are in the query string
     let bearer = format!("Bearer {token}");
@@ -2730,14 +2766,14 @@ fn a_project_adds_its_own_routes() {
     assert_eq!(upload(&format!("/test/{mark}/file?title=notes"), "line one\nline two"), (200, json!({"title": "notes", "description": "line one\nline two", "bytes": 17})));
     assert_eq!(upload(&format!("/test/{mark}/file"), "{\"title\": \"not read as JSON\"}").1["title"], "file");
     assert_eq!(upload(&format!("/test/{mark}/file"), ""), (400, json!("'file' is required")));
-    assert_eq!(upload(&format!("/test/{mark}/file?other=1"), "x"), (400, json!("unknown key 'other': only title are accepted")));
+    assert_eq!(upload(&format!("/test/{mark}/file?other=1"), "x"), (400, json!("'other' is not accepted")));
     // one larger than the constant allows is refused, and any other route keeps the usual limit
     assert_eq!(upload(&format!("/test/{mark}/file"), &"x".repeat(1024 * 1024 + 1)), (413, json!("the body is larger than 1048576 bytes")));
     assert_eq!(upload(&format!("/test/{mark}/file"), &"x".repeat(1024 * 1024)).0, 200);
 
     // it is checked by its entry like every route, and what it is sent is checked by its input
     assert_eq!(call(PORT, "GET", &format!("/test/count?code={mark}"), None, Value::Null).0, 401);
-    assert_eq!(refused(PORT, "GET", "/test/count?other=1", Some(&token), Value::Null), (400, "unknown key 'other': only code, type are accepted".to_string()));
+    assert_eq!(refused(PORT, "GET", "/test/count?other=1", Some(&token), Value::Null), (400, "'other' is not accepted".to_string()));
     let (code, message) = refused(PORT, "GET", "/test/count?type=abc", Some(&token), Value::Null);
     assert!(code == 400 && message.contains("smallint"), "{message}");
     // and it is listed with what it takes: each value where it is sent, with whether it must be
@@ -2747,7 +2783,7 @@ fn a_project_adds_its_own_routes() {
     let body = &list["paths"]["/test/add"]["post"]["requestBody"]["content"]["application/json"]["schema"];
     assert_eq!((&body["properties"]["title"]["type"], &body["properties"]["tags"]["type"], &body["required"]), (&json!("string"), &json!("array"), &json!(["title", "code"])));
     let titled = &list["paths"]["/test/{id}/title"]["put"];
-    assert_eq!((&titled["parameters"], &titled["requestBody"]["content"]["application/json"]["schema"]["required"]), (&json!([{"name": "id", "in": "path", "required": true, "schema": {"type": "integer"}}]), &json!(["title"])));
+    assert_eq!((&titled["parameters"], &titled["requestBody"]["content"]["application/json"]["schema"]["required"]), (&json!([{"name": "id", "in": "path", "required": true, "schema": {"type": "integer"}}, {"name": "suffix", "in": "query", "required": false, "schema": {"type": "string"}}]), &json!(["title"])));
     let filed = &list["paths"]["/test/{code}/file"]["post"];
     assert_eq!(filed["requestBody"], json!({"required": true, "content": {"application/octet-stream": {"schema": {"type": "string", "format": "binary"}}}}));
     assert_eq!(filed["parameters"], json!([{"name": "code", "in": "path", "required": true, "schema": {"type": "string"}}, {"name": "title", "in": "query", "required": false, "schema": {"type": "string"}}]));
@@ -3013,8 +3049,8 @@ fn the_example_project_runs_its_routes_in_code_and_its_job() {
     let note_id = made["message"]["id"].as_i64().expect("the new note's id");
     assert_eq!(sql(&format!("SELECT created_by_id || ' ' || source FROM example_note WHERE id = {note_id}")), [format!("{user_id} {SOURCE}")]);
     assert_eq!(refused(PORT, "POST", "/note", Some(&token), json!({})), (400, "'title' is required".to_string()));
-    assert_eq!(refused(PORT, "POST", "/note", Some(&token), json!({"title": 5})), (400, "'title' must be text (text)".to_string()));
-    assert_eq!(refused(PORT, "POST", "/note", Some(&token), json!({"title": mark, "other": 1})), (400, "unknown key 'other': only title are accepted".to_string()));
+    assert_eq!(refused(PORT, "POST", "/note", Some(&token), json!({"title": 5})), (400, "'title' must be text".to_string()));
+    assert_eq!(refused(PORT, "POST", "/note", Some(&token), json!({"title": mark, "other": 1})), (400, "'other' is not accepted".to_string()));
     // what Postgres refuses of its statement is answered in Postgres's words
     let (code, message) = refused(PORT, "POST", "/note", Some(&token), json!({"title": "x".repeat(201)}));
     assert!(code == 400 && message.contains("example_note_title_length"), "{message}");
@@ -3028,6 +3064,18 @@ fn the_example_project_runs_its_routes_in_code_and_its_job() {
     assert_eq!(refused(PORT, "PUT", &format!("/note/{note_id}/title"), None, json!({"title": "renamed"})).0, 401);
     // which rows a caller may change is the route's own work: another user's note is not found
     assert_eq!(refused(PORT, "PUT", &format!("/note/{note_id}/title"), Some(&root), json!({"title": "taken"})), (404, "not found".to_string()));
+
+    // an open body (`*` in the route's input): its keys reach the function as they were sent, a
+    // null too, beside a value of the path and one of the query string
+    let detail = format!("/note/{note_id}/detail");
+    assert_eq!(call(PORT, "PUT", &detail, Some(&token), json!({"color": "red", "size": null, "tags": ["a", 1]})), (200, json!({"status": 1, "message": {"id": note_id, "detail": {"color": "red", "size": null, "tags": ["a", 1]}}})));
+    assert_eq!(call(PORT, "PUT", &format!("{detail}?is_merged=true"), Some(&token), json!({"size": 2})).1["message"]["detail"], json!({"color": "red", "size": 2, "tags": ["a", 1]}));
+    assert_eq!(call(PORT, "PUT", &detail, Some(&token), json!({"only": true})).1["message"]["detail"], json!({"only": true}));
+    // what the entry names is still checked before the function runs, and the rest by the function
+    assert_eq!(refused(PORT, "PUT", &format!("{detail}?is_merged=yes&other=1"), Some(&token), json!({"size": 2})), (400, "'other' is not accepted; 'is_merged' must be true or false".to_string()));
+    assert_eq!(refused(PORT, "PUT", &detail, Some(&token), json!({"note": "a\u{0}"})), (400, "the body has a character that cannot be stored (\\u0000)".to_string()));
+    assert_eq!(refused(PORT, "PUT", &detail, Some(&token), json!({})), (400, "send 1 to 20 keys to keep with the note".to_string()));
+    assert_eq!(refused(PORT, "PUT", &detail, Some(&root), json!({"taken": true})), (404, "not found".to_string()));
 
     // a file as the body of a route in code, with a value beside it in the query string
     let bearer = format!("Bearer {token}");
@@ -3048,6 +3096,8 @@ fn the_example_project_runs_its_routes_in_code_and_its_job() {
     let import = &list["paths"]["/note/import"]["post"];
     assert_eq!((&import["x-id"], &import["x-roles-allowed"], &import["parameters"][0]["name"], import["requestBody"]["content"]["application/octet-stream"].is_object()), (&json!(1002), &json!({"roles": [2]}), &json!("prefix"), true));
     assert_eq!(list["paths"]["/note/{id}/title"]["put"]["parameters"][0], json!({"name": "id", "in": "path", "required": true, "schema": {"type": "integer"}}));
+    let detailed = &list["paths"]["/note/{id}/detail"]["put"];
+    assert_eq!((&detailed["parameters"][1], &detailed["requestBody"]["content"]["application/json"]["schema"]), (&json!({"name": "is_merged", "in": "query", "required": false, "schema": {"type": "boolean"}}), &json!({"type": "object", "properties": {}, "required": [], "additionalProperties": true})));
 
     drop(_server);
     sql("DROP TABLE example_note, example_stat");
@@ -3349,7 +3399,7 @@ fn what_postgres_refuses_is_answered_alike_by_every_route() {
     deployment.access(&json!({"POST /admin/object-create/{table}": {"electron_test_slot": {"blocked_column": []}}, "PUT /admin/object-update/{table}": {"electron_test_slot": {"blocked_column": []}}, "GET /admin/object-read/{table}": {"electron_test_slot": {"blocked_column": []}}}).to_string());
     let mut api: Value = serde_json::from_str(&api_unlogged()).unwrap();
     api["POST /slot"] = json!({"id": 1000, "is_active": true, "is_token": true, "role": null, "is_permission": false, "user_check_mode": "token", "rate_limit": null, "is_log": false, "cache": null, "sql": "slot_add", "code": null, "is_one_row": true,
-        "input": {"resource_id": {"datatype": "bigint", "is_required": false}, "status": {"datatype": "smallint", "is_required": false}, "code": {"datatype": "text", "is_required": false}}});
+        "input": {"resource_id": {"datatype": "bigint", "is_required": false, "in": "body"}, "status": {"datatype": "smallint", "is_required": false, "in": "body"}, "code": {"datatype": "text", "is_required": false, "in": "body"}}});
     deployment.api(&api.to_string());
     std::fs::create_dir_all(deployment.folder.join("sql")).unwrap();
     std::fs::write(deployment.folder.join("sql").join("slot_add.sql"), "INSERT INTO electron_test_slot (resource_id, status, code) VALUES (:resource_id, coalesce(:status, 1), :code) RETURNING id").unwrap();

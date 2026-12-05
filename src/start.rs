@@ -35,14 +35,16 @@ pub async fn run(project: Project) {
     }
     let Project { setting: declared, route: registered, job } = project;
     let code: Vec<String> = registered.iter().map(|(name, _)| name.clone()).collect();
+    // Electron's own functions, registered by name as the project's are
+    let functions = router::electron();
+    let electron_code: Vec<String> = functions.iter().map(|(name, _)| name.to_string()).collect();
     // 1. the settings
-    let load::Loaded { config, setting, tuned, tuned_changed, source, postgres_schema, meta, api, access, route, signup_role } = match load::read(&router::keys(), &load::Declared { setting: &declared, code: &code }) {
+    let load::Loaded { config, setting, tuned, tuned_changed, source, postgres_schema, meta, api, access, route, signup_role } = match load::read(&load::Declared { setting: &declared, code: &code, electron: &electron_code }) {
         Ok(loaded) => loaded,
         Err(errors) => stop(&errors),
     };
     // the tunable constants, before anything reads one (the static files below are the first)
     constant::tune(tuned);
-    router::users_columns_set(&postgres_schema, &access);
     // the static files: Electron's three pages, packed inside, and the project's folder `static`
     const HTML: &str = "text/html; charset=utf-8";
     let electron = vec![(openapi::PAGE_NAME, response::Kept::new(openapi::PAGE, HTML)), (pgweb::PAGE_NAME, response::Kept::new(pgweb::PAGE, HTML)), (monitor::PAGE_NAME, response::Kept::new(monitor::PAGE, HTML))];
@@ -123,13 +125,15 @@ pub async fn run(project: Project) {
         }
     }
 
-    // 5. the project's own routes: each statement is read and prepared, so a wrong one stops here
-    let route = match function::route::prepare(&pool, route, registered.into_iter().collect()).await {
+    // 5. the routes, Electron's and the project's own: each takes its function, and each
+    // statement is read and prepared, so a wrong one stops here
+    let route = match function::route::prepare(&pool, route, functions.into_iter().map(|(name, handler)| (name.to_string(), handler)).collect(), registered.into_iter().collect()).await {
         Ok(route) => route,
         Err(errors) => stop(&errors),
     };
-    if !route.is_empty() {
-        println!("electron: the project's own routes are ready: {}", route.len());
+    let own = route.iter().filter(|ready| !ready.route.is_core).count();
+    if own > 0 {
+        println!("electron: the project's own routes are ready: {own}");
     }
 
     // 6. serve
@@ -144,8 +148,11 @@ pub async fn run(project: Project) {
     said.insert("permission".to_string(), middleware::permission_names(&api));
     said.insert("meta".to_string(), serde_json::Value::Object(meta));
     let info = response::Kept::new(serde_json::json!({"status": constant::RESPONSE_STATUS_OK, "message": said}).to_string(), "application/json");
-    let openapi = response::Kept::new(openapi::document(&router::list_with(&route), &api, &openapi::tables(&read, &write), &page_name), "application/json");
-    let app: App = Arc::new(AppState { config, setting, job: job.iter().map(|(name, _, _)| name.clone()).collect(), buffer: buffer::Buffer::new(), shared: postgres::Shared::new(pool.clone()), pool, pgweb: pgweb::Pgweb::new(), api, signup_role, openapi, info, page, file, rate_limit_counters: middleware::RateLimitCounters::new(), log: log::Buffer::new(), read, users: access::Users::new(&access, &postgres_schema), write, cache: cache::Store::new(constant::CACHE_BYTES_MAX, constant::CACHE_ANSWER_BYTES_MAX), cors, started: std::time::Instant::now(), memory: monitor::MemoryHistory::default() });
+    let users = access::Users::new(&access, &postgres_schema);
+    // the two users updates take the columns their entries in access.json allow: listed with them
+    let open: [(&str, &[router::input::Taken]); 2] = [(access::MY_PROFILE_UPDATE, &users.my_update), (access::ADMIN_USER_UPDATE, &users.admin_update)];
+    let openapi = response::Kept::new(openapi::document(&route.iter().map(|ready| &*ready.route).collect::<Vec<_>>(), &api, &openapi::tables(&read, &write), &page_name, &open), "application/json");
+    let app: App = Arc::new(AppState { config, setting, job: job.iter().map(|(name, _, _)| name.clone()).collect(), buffer: buffer::Buffer::new(), shared: postgres::Shared::new(pool.clone()), pool, pgweb: pgweb::Pgweb::new(port), api, signup_role, openapi, info, page, file, rate_limit_counters: middleware::RateLimitCounters::new(), log: log::Buffer::new(), read, users, write, cache: cache::Store::new(constant::CACHE_BYTES_MAX, constant::CACHE_ANSWER_BYTES_MAX), cors, started: std::time::Instant::now(), memory: monitor::MemoryHistory::default() });
     monitor::memory_sample_start(app.clone());
     middleware::rate_limit_cleanup_start(app.clone());
     // the log is written and cleaned only where the database can be written

@@ -7,7 +7,8 @@
         {"name": "created_at", "datatype": "timestamptz", "is_not_null": true, "default": "now()", "identity": null, "old_name": null},
         {"name": "created_by_id", "datatype": "bigint", "is_not_null": true, "default": null, "identity": null, "old_name": null},
         {"name": "title", "datatype": "text", "is_not_null": true, "default": null, "identity": null, "old_name": null},
-        {"name": "source", "datatype": "text", "is_not_null": true, "default": null, "identity": null, "old_name": null}
+        {"name": "source", "datatype": "text", "is_not_null": true, "default": null, "identity": null, "old_name": null},
+        {"name": "detail", "datatype": "jsonb", "is_not_null": false, "default": null, "identity": null, "old_name": null}
       ],
       "primary_key": ["id"],
       "unique": [],

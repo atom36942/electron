@@ -1,6 +1,6 @@
 // The one middleware: every request to a route is checked against the route's entry in
 // `api.json` before the route runs. Nothing else decides whether a request may proceed.
-// A route that passed a token check finds the caller in the request (`Extension<User>`).
+// A route that passed a token check finds the caller in the request (`User`, among its extensions).
 
 use std::collections::{BTreeMap, HashMap};
 use std::net::{IpAddr, SocketAddr};
@@ -40,9 +40,9 @@ pub struct Entry {
     pub is_log: bool,
     #[serde(deserialize_with = "written")]
     pub cache: Option<Cache>,
-    // the route's work, where it is a project's own: one statement (`sql`) or a function of its
-    // program (`code`), with what a caller may send. All four are null on a route of Electron's,
-    // whose work is its own code (`function/route.rs` reads them)
+    // the route's work: one statement (`sql`) or a function registered by name (`code`:
+    // Electron's own in `router/mod.rs`, a project's by its program), with what a caller may
+    // send (`function/route.rs` reads them)
     #[serde(deserialize_with = "written")]
     pub sql: Option<String>,
     #[serde(deserialize_with = "written")]

@@ -14,8 +14,8 @@ use tokio_postgres::types::{ToSql, Type};
 
 use crate::constant::{ROUTE_CALLER, ROUTE_FOLDER, ROUTE_ROLE, ROUTE_SQL_BYTES_MAX};
 use crate::function::encode::{Style, Writer};
-use crate::function::route::{Given, Place, Route, Taken, Work, Written};
-use crate::router::input::Kind;
+use crate::function::route::{Route, Work, Written};
+use crate::router::input::{Given, Kind, Place, Taken};
 use crate::router::middleware::{Entry, User};
 use crate::router::response::Failure;
 use crate::App;
@@ -175,14 +175,15 @@ pub fn text(taken: &Taken, given: Given) -> Result<String, Failure> {
 // Runs the route's statement with what the caller sent and answers its rows as JSON: the list
 // of them, or the first one (`is_one_row`; none is 404). A GET shares a connection as a read of a
 // table does, once its statement has shown itself quick; any other goes with the writes.
-pub async fn rows(app: &App, route: &Route, statement: &Statement, user: Option<&User>, given: &[(String, String)], file: Option<&[u8]>) -> Result<Vec<u8>, Failure> {
+// `given`: what was sent, as text, in the order of the route's input (none where a value was not).
+pub async fn rows(app: &App, route: &Route, statement: &Statement, user: Option<&User>, given: &[Option<String>], file: Option<&[u8]>) -> Result<Vec<u8>, Failure> {
     let Statement { sql: statement, name, kind, is_one_row } = statement;
     let held: Vec<Option<String>> = name
         .iter()
         .map(|name| match name.as_str() {
             ROUTE_CALLER => user.map(|user| user.id.to_string()),
             ROUTE_ROLE => user.map(|user| user.role.to_string()),
-            _ => given.iter().find(|(known, _)| known == name).map(|(_, value)| value.clone()),
+            _ => route.input.taken.iter().position(|taken| taken.name == *name).and_then(|position| given[position].clone()),
         })
         .collect();
     let values: Vec<(&(dyn ToSql + Sync), Type)> = held.iter().zip(kind).map(|(value, kind)| (if *kind == Type::BYTEA { &file as &(dyn ToSql + Sync) } else { value as &(dyn ToSql + Sync) }, kind.clone())).collect();
@@ -222,10 +223,10 @@ mod tests {
     use super::*;
     use crate::constant::ROUTE_FILE;
     use crate::function::route::written;
+    use crate::router::input::taken;
 
     fn input() -> Vec<Taken> {
-        let taken = |name: &str, datatype: &str, place| Taken { name: name.to_string(), datatype: datatype.to_string(), is_required: false, place };
-        vec![taken("status", "smallint", Place::Query), taken("title", "text", Place::Query), taken("photo", ROUTE_FILE, Place::File)]
+        vec![taken("status", "smallint", false, Place::Query), taken("title", "text", false, Place::Query), taken("photo", ROUTE_FILE, false, Place::File)]
     }
 
     // A statement of the folder that no route names stops the start; what is not a statement of
@@ -240,7 +241,7 @@ mod tests {
             std::fs::write(folder.join(name), "SELECT 1").unwrap();
         }
         let entry: Entry = serde_json::from_str(r#"{"id": 1000, "is_active": true, "is_token": false, "role": null, "is_permission": false, "user_check_mode": null, "rate_limit": null, "is_log": false, "cache": null, "sql": "task_summary", "code": null, "input": {}, "is_one_row": false}"#).expect("every key of the entry is written");
-        let route = written("GET /task/summary", entry).ok().unwrap();
+        let route = written("GET /task/summary", entry, false).ok().unwrap();
         assert_eq!(unused(&folder, &[route]), ["'sql/also_old.sql' is used by no route: remove it, or name it in a route's 'sql' in api.json", "'sql/old.sql' is used by no route: remove it, or name it in a route's 'sql' in api.json"]);
         std::fs::remove_dir_all(&folder).unwrap();
     }
@@ -257,7 +258,7 @@ mod tests {
     // A list reaches a statement as Postgres reads one, from a body and from a query string alike.
     #[test]
     fn a_list_is_sent_to_a_statement_as_postgres_reads_one() {
-        let text = |datatype: &str, given: Given| text(&Taken { name: "x".to_string(), datatype: datatype.to_string(), is_required: false, place: Place::Body }, given).map_err(|failure| failure.1);
+        let text = |datatype: &str, given: Given| text(&taken("x", datatype, false, Place::Body), given).map_err(|failure| failure.1);
         assert_eq!(text("text[]", Given::Json(serde_json::json!(["a", "b c", "say \"hi\"", "back\\slash", null, "{x,y}"]))).unwrap(), r#"{"a","b c","say \"hi\"","back\\slash",NULL,"{x,y}"}"#);
         assert_eq!(text("bigint[]", Given::Text("[1, 2, 3]".to_string())).unwrap(), "{1,2,3}");
         assert_eq!(text("text[]", Given::Json(serde_json::json!([]))).unwrap(), "{}");
@@ -271,5 +272,4 @@ mod tests {
         assert_eq!(text("jsonb", Given::Json(serde_json::json!("five"))).unwrap(), r#""five""#);
         assert_eq!(text("jsonb", Given::Text(r#"{"a": 1}"#.to_string())).unwrap(), r#"{"a": 1}"#);
     }
-
 }

@@ -3,21 +3,62 @@
 
 use serde_json::{json, Map, Value};
 
-use crate::constant::{API_TITLE, OPENAPI_VERSION};
-use crate::router::input::{Input, Kind, Unsent};
+use crate::constant::{tuned, API_TITLE, MONITOR_GROUP_NAME, MONITOR_VIEW, OBJECT_ID_KEY, OBJECT_MODE, OBJECT_MODE_KEY, OBJECT_MODE_NOW, OPENAPI_VERSION, ROUTE_FILE_MEDIA};
+use crate::function::route::Route;
+use crate::router::input::{Body, Kind, Place, Taken};
 use crate::router::middleware::Api;
 
 pub const PAGE_NAME: &str = "api";
 const PAGE_ROUTE: &str = "GET /page/{name}";
 pub const PAGE: &str = include_str!("../static/api.html");
 
-// A route as `router/mod.rs` lists it: its key ("GET /health") and what it takes.
-pub struct Route {
-    pub key: String,
-    pub input: Input,
+// What the list shows of a value of one of Electron's routes beside what its entry declares.
+// Only shown, never checked here: the route's function is what uses or refuses a value.
+#[derive(Default, PartialEq, Debug)]
+pub struct Shown {
+    // what the route uses when the value is not sent, written as it would be sent
+    pub default: Option<String>,
+    // the only values it takes, where they are a fixed few: the page shows them as a choice
+    pub options: &'static [&'static str],
+    // a list whatever it holds (the keys of a table's rows, of the key's own datatype)
+    pub is_list: bool,
 }
 
-// The schema of a field: its JSON type, or nothing said for one that takes any value.
+// The one table of what is only shown, by the route's key and the value's name: the defaults of
+// a read (what `read.rs` does when a key is not sent; a test holds the two together), of a page
+// of messages, of a count of groups and of the caller's usage; the choices of `mode`, and of the
+// monitor's `view` and `group`; the keys of the rows to switch off or on.
+pub fn shown(key: &str, name: &str) -> Shown {
+    let (_, path) = key.split_once(' ').unwrap_or_default();
+    let is_export = path.contains("/object-export/");
+    let is_read = path.ends_with("/user-read") || path.contains("/object-read/");
+    let default = |text: String| Shown { default: Some(text), ..Shown::default() };
+    match name {
+        "column" if is_read || is_export => default(crate::function::read::COLUMN_ALL.to_string()),
+        "order" if is_read || is_export => default(crate::function::read::ORDER_DEFAULT.to_string()),
+        "limit" if is_export => default(tuned().export_row_max.to_string()),
+        "limit" if is_read || path.contains("/object-group/") || path == "/my/message-inbox" || path == "/my/message-thread" => default(tuned().read_limit_default.to_string()),
+        "day" if path == "/my/api-usage" => default(crate::function::monitor::usage_day_default().to_string()),
+        OBJECT_MODE_KEY if path.contains("/object-create/") => Shown { default: Some(OBJECT_MODE_NOW.to_string()), options: &OBJECT_MODE, is_list: false },
+        "view" if path == "/admin/monitor" => Shown { options: &MONITOR_VIEW, ..Shown::default() },
+        "group" if path == "/admin/monitor" => Shown { default: Some(MONITOR_GROUP_NAME[0].to_string()), options: &MONITOR_GROUP_NAME, is_list: false },
+        OBJECT_ID_KEY if path.contains("/object-deactivate/") || path.contains("/object-activate/") => Shown { is_list: true, ..Shown::default() },
+        _ => Shown::default(),
+    }
+}
+
+// The route itself reads a token from the Authorization header (the refresh token): the page
+// gives it an Authorization row.
+fn is_bearer(key: &str) -> bool {
+    key == "POST /token-refresh"
+}
+
+// What a route's file is said to be: a CSV file for an import of Electron's, any bytes for a project's.
+fn file_media(route: &Route) -> &'static str {
+    if route.is_core { "text/csv" } else { ROUTE_FILE_MEDIA }
+}
+
+// The schema of a value: its JSON type, or nothing said for one that takes any value.
 fn kind(kind: Kind) -> Value {
     let name = match kind {
         Kind::Text => "string",
@@ -30,14 +71,16 @@ fn kind(kind: Kind) -> Value {
     json!({"type": name})
 }
 
-// A field's schema with what the route uses when it is not sent, so the page can show it.
-fn schema(field: &crate::router::input::Field) -> Value {
-    let mut schema = kind(field.kind);
-    if let Some(default) = field.default.map(Unsent::text) {
-        schema["default"] = if field.kind == Kind::Int { default.parse::<i64>().map_or(json!(default), |number| json!(number)) } else { json!(default) };
+// A value's schema with what is shown beside it: what the route uses when it is not sent, and
+// its choices.
+fn schema(taken: &Taken, shown: Shown) -> Value {
+    let of = if shown.is_list { Kind::List } else { Kind::of(&taken.datatype) };
+    let mut schema = kind(of);
+    if let Some(default) = shown.default {
+        schema["default"] = if of == Kind::Int { default.parse::<i64>().map_or(json!(default), |number| json!(number)) } else { json!(default) };
     }
-    if !field.options.is_empty() {
-        schema["enum"] = json!(field.options);
+    if !shown.options.is_empty() {
+        schema["enum"] = json!(shown.options);
     }
     schema
 }
@@ -65,8 +108,8 @@ pub fn tables(read: &std::collections::HashMap<&'static str, crate::function::re
                 if table.fields().is_empty() {
                     return (name.as_str(), json!({"owner_column": table.owner()}));
                 }
-                let properties: Map<String, Value> = table.fields().iter().map(|field| (field.name.to_string(), if field.kind == Kind::Json { json!({"type": "object"}) } else { kind(field.kind) })).collect();
-                let required: Vec<&str> = table.fields().iter().filter(|field| field.is_required).map(|field| field.name).collect();
+                let properties: Map<String, Value> = table.fields().iter().map(|field| (field.name.clone(), if Kind::of(&field.datatype) == Kind::Json { json!({"type": "object"}) } else { kind(Kind::of(&field.datatype)) })).collect();
+                let required: Vec<&str> = table.fields().iter().filter(|field| field.is_required).map(|field| field.name.as_str()).collect();
                 (name.as_str(), json!({"properties": properties, "required": required, "owner_column": table.owner()}))
             })
             .collect();
@@ -76,13 +119,18 @@ pub fn tables(read: &std::collections::HashMap<&'static str, crate::function::re
 }
 
 // Each entry's own keys are given as `x-` keys, which is how OpenAPI carries what it has no word for.
+// `routes`: every route, Electron's and the project's, each with the input its entry declares.
 // `pages`: the name of every page, Electron's and the project's: the page lists them, and the box
-// of the route that opens one is a list of them.
-pub fn document(routes: &[Route], api: &Api, tables: &Tables, pages: &[String]) -> Vec<u8> {
+// of the route that opens one is a list of them. `open`: for a route whose body takes other keys
+// than its entry names (`*`), the fields those keys are checked against, where they are known.
+pub fn document(routes: &[&Route], api: &Api, tables: &Tables, pages: &[String], open: &[(&str, &[Taken])]) -> Vec<u8> {
     let mut paths: Map<String, Value> = Map::new();
     for route in routes {
-        let (method, path) = route.key.split_once(' ').expect("a route key is a method, a space and a path");
+        let (method, path) = (route.method.as_str(), route.path.clone());
         let entry = &api[&route.key];
+        // what is only shown is Electron's routes' alone
+        let shown = |taken: &Taken| if route.is_core { shown(&route.key, &taken.name) } else { Shown::default() };
+        let at = |place: Place| route.input.taken.iter().filter(move |taken| taken.place == place);
         let mut operation = json!({
             "x-id": entry.id,
             "x-active": entry.is_active,
@@ -94,8 +142,8 @@ pub fn document(routes: &[Route], api: &Api, tables: &Tables, pages: &[String]) 
             "x-cache": entry.cache,
             "x-rate-limit": entry.rate_limit.map(|rate_limit| json!({"limit": rate_limit.limit, "window_sec": rate_limit.window_sec})),
             // a route that reads a token: the page gives it an Authorization row
-            "security": if entry.is_token || route.input.is_bearer { json!([{"bearer": []}]) } else { json!([]) },
-            "parameters": route.input.path.iter().map(|field| (field, "path")).chain(route.input.query.iter().map(|field| (field, "query"))).map(|(field, place)| json!({"name": field.name, "in": place, "required": field.is_required, "schema": schema(field)})).collect::<Vec<_>>(),
+            "security": if entry.is_token || (route.is_core && is_bearer(&route.key)) { json!([{"bearer": []}]) } else { json!([]) },
+            "parameters": at(Place::Path).map(|taken| (taken, "path")).chain(at(Place::Query).map(|taken| (taken, "query"))).map(|(taken, place)| json!({"name": taken.name, "in": place, "required": taken.is_required, "schema": schema(taken, shown(taken))})).collect::<Vec<_>>(),
             "responses": {"200": {"description": "ok"}},
         });
         // an object route: the tables it takes, and its `table` box a list of them, the first shown
@@ -111,14 +159,22 @@ pub fn document(routes: &[Route], api: &Api, tables: &Tables, pages: &[String]) 
         if route.key == PAGE_ROUTE {
             operation["parameters"][0]["schema"]["enum"] = json!(pages);
         }
-        // a route whose body is a file: the page offers to pick one, and sends it as it is
-        if let Some(media) = route.input.file {
-            operation["requestBody"] = json!({"required": true, "content": {media: {"schema": {"type": "string", "format": "binary"}}}});
-        }
-        if let Some(body) = &route.input.body {
-            let properties: Map<String, Value> = body.field.iter().map(|field| (field.name.to_string(), kind(field.kind))).collect();
-            let required: Vec<&str> = body.field.iter().filter(|field| field.is_required).map(|field| field.name).collect();
-            operation["requestBody"] = json!({"required": true, "content": {"application/json": {"schema": {"type": "object", "properties": properties, "required": required, "additionalProperties": body.is_open}}}});
+        match route.input.body {
+            Body::None => {}
+            // a route whose body is a file: the page offers to pick one, and sends it as it is
+            Body::File => operation["requestBody"] = json!({"required": true, "content": {file_media(route): {"schema": {"type": "string", "format": "binary"}}}}),
+            // a JSON body: the values the entry names, then the fields its other keys are checked
+            // against; open to any key where those are not known here (a table's columns come
+            // with `x-tables`). A route that takes nothing in its body shows none
+            Body::Json => {
+                let known = open.iter().find(|(key, _)| *key == route.key).map(|(_, field)| *field);
+                let fields: Vec<&Taken> = at(Place::Body).chain(known.into_iter().flatten()).collect();
+                if !fields.is_empty() || route.input.is_open {
+                    let properties: Map<String, Value> = fields.iter().map(|taken| (taken.name.clone(), schema(taken, shown(taken)))).collect();
+                    let required: Vec<&str> = fields.iter().filter(|taken| taken.is_required).map(|taken| taken.name.as_str()).collect();
+                    operation["requestBody"] = json!({"required": true, "content": {"application/json": {"schema": {"type": "object", "properties": properties, "required": required, "additionalProperties": route.input.is_open && known.is_none()}}}});
+                }
+            }
         }
         paths.entry(path).or_insert_with(|| json!({}))[method.to_lowercase()] = operation;
     }
@@ -129,36 +185,75 @@ pub fn document(routes: &[Route], api: &Api, tables: &Tables, pages: &[String]) 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::router::input::{Body, Field, NONE};
+    use crate::function::route::written;
+
+    const ENTRY: &str = r#""is_active": true, "is_token": false, "role": null, "is_permission": false, "user_check_mode": null, "rate_limit": null, "is_log": false, "cache": null, "sql": null, "is_one_row": null"#;
 
     #[test]
     fn a_route_is_listed_with_its_entry_and_its_inputs() {
-        const TAKES: Input = Input {
-            file: None,
-            path: &[Field { name: "name", kind: Kind::Text, is_required: true, default: None, options: &[] }],
-            query: &[],
-            body: Some(Body { field: &[Field { name: "action", kind: Kind::Text, is_required: true, default: None, options: &[] }, Field { name: "note", kind: Kind::Text, is_required: false, default: None, options: &[] }], is_open: true }),
-            is_bearer: false,
-        };
-        let routes = [Route { key: "GET /a".to_string(), input: NONE }, Route { key: "POST /a/{name}".to_string(), input: TAKES }];
-        let api: Api = serde_json::from_str(r#"{"GET /a": {"id": 1, "is_active": true, "is_token": false, "role": null, "is_permission": false, "user_check_mode": null, "rate_limit": null, "is_log": false, "cache": null, "sql": null, "code": null, "input": null, "is_one_row": null}, "POST /a/{name}": {"id": 2, "is_active": false, "is_token": true, "role": [1, 2], "is_permission": true, "user_check_mode": "postgres", "rate_limit": {"limit": 5, "window_sec": 60}, "is_log": false, "cache": null, "sql": null, "code": null, "input": null, "is_one_row": null}}"#).unwrap();
-        let document: Value = serde_json::from_slice(&document(&routes, &api, &Tables::new(), &[])).unwrap();
+        let text = format!(
+            r#"{{"GET /a": {{"id": 1000, {ENTRY}, "code": "a", "input": {{}}}}, "POST /a/{{name}}": {{"id": 1001, {}, "code": "b", "input": {{"action": {{"datatype": "text", "is_required": true, "in": "body"}}, "name": {{"datatype": "text", "is_required": true, "in": "path"}}, "note": {{"datatype": "text", "is_required": false, "in": "body"}}, "mode": {{"datatype": "text", "is_required": false, "in": "query"}}, "*": {{"datatype": "jsonb", "is_required": false, "in": "body"}}}}}}, "POST /b": {{"id": 1002, {ENTRY}, "code": "c", "input": {{}}}}, "POST /c": {{"id": 1003, {ENTRY}, "code": "d", "input": {{"file": {{"datatype": "file", "is_required": true, "in": "body"}}}}}}}}"#,
+            ENTRY.replace(r#""is_active": true, "is_token": false, "role": null, "is_permission": false, "user_check_mode": null, "rate_limit": null"#, r#""is_active": false, "is_token": true, "role": [1, 2], "is_permission": true, "user_check_mode": "postgres", "rate_limit": {"limit": 5, "window_sec": 60}"#)
+        );
+        let api: Api = serde_json::from_str(&text).unwrap();
+        let routes: Vec<Route> = api.iter().map(|(key, entry)| written(key, entry.clone(), false).expect("the entry is a route").route).collect();
+        let listed = |open: &[(&str, &[Taken])]| serde_json::from_slice::<Value>(&document(&routes.iter().collect::<Vec<_>>(), &api, &Tables::new(), &[], open)).unwrap();
+        let document = listed(&[]);
         assert_eq!(document["info"]["title"], API_TITLE);
-        assert_eq!(document["paths"]["/a"]["get"]["x-id"], 1);
+        assert_eq!(document["paths"]["/a"]["get"]["x-id"], 1000);
         assert_eq!(document["paths"]["/a"]["get"]["x-rate-limit"], Value::Null);
-        assert!(document["paths"]["/a"]["get"].get("requestBody").is_none());
+        // a route that takes nothing in a body shows none, a GET and a POST alike
+        assert!(document["paths"]["/a"]["get"].get("requestBody").is_none() && document["paths"]["/b"]["post"].get("requestBody").is_none());
         let operation = &document["paths"]["/a/{name}"]["post"];
         assert_eq!(operation["x-active"], false);
-        assert_eq!((&operation["x-auth-required"], &operation["x-roles-allowed"], &operation["x-permission"], &operation["x-user-check-mode"]), (&json!(true), &json!({"roles": [1, 2]}), &json!(2), &json!("postgres")));
+        assert_eq!((&operation["x-auth-required"], &operation["x-roles-allowed"], &operation["x-permission"], &operation["x-user-check-mode"]), (&json!(true), &json!({"roles": [1, 2]}), &json!(1001), &json!("postgres")));
         assert_eq!(operation["security"], json!([{"bearer": []}]));
         assert_eq!(document["paths"]["/a"]["get"]["security"], json!([]));
         assert_eq!(operation["x-rate-limit"], json!({"limit": 5, "window_sec": 60}));
-        assert_eq!(operation["parameters"], json!([{"name": "name", "in": "path", "required": true, "schema": {"type": "string"}}]));
-        assert_eq!(schema(&Field { name: "limit", kind: Kind::Int, is_required: false, default: Some(Unsent::Fixed("100")), options: &[] }), json!({"type": "integer", "default": 100}));
-        assert_eq!(schema(&Field { name: "order", kind: Kind::Text, is_required: false, default: Some(Unsent::Fixed("id desc")), options: &[] }), json!({"type": "string", "default": "id desc"}));
+        // each value where its entry says it is sent: the path, then the query string, and the body
+        assert_eq!(operation["parameters"], json!([{"name": "name", "in": "path", "required": true, "schema": {"type": "string"}}, {"name": "mode", "in": "query", "required": false, "schema": {"type": "string"}}]));
         let schema = &operation["requestBody"]["content"]["application/json"]["schema"];
-        assert_eq!(schema["required"], json!(["action"]));
-        assert_eq!(schema["properties"]["note"]["type"], "string");
-        assert_eq!(schema["additionalProperties"], true);
+        assert_eq!((&schema["required"], &schema["properties"]["note"]["type"], &schema["additionalProperties"]), (&json!(["action"]), &json!("string"), &json!(true)));
+        assert_eq!(document["paths"]["/c"]["post"]["requestBody"], json!({"required": true, "content": {ROUTE_FILE_MEDIA: {"schema": {"type": "string", "format": "binary"}}}}));
+        // the fields an open body is checked against, where they are known, are listed and close it
+        let field = [crate::router::input::taken("city", "text", false, Place::Body), crate::router::input::taken("tags", "text[]", false, Place::Body)];
+        let schema = listed(&[("POST /a/{name}", &field)])["paths"]["/a/{name}"]["post"]["requestBody"]["content"]["application/json"]["schema"].clone();
+        assert_eq!(schema, json!({"type": "object", "properties": {"action": {"type": "string"}, "note": {"type": "string"}, "city": {"type": "string"}, "tags": {"type": "array"}}, "required": ["action"], "additionalProperties": false}));
+    }
+
+    // What is only shown is written as it would be sent, a number as a number.
+    #[test]
+    fn what_is_shown_beside_a_value() {
+        let limit = crate::router::input::taken("limit", "integer", false, Place::Query);
+        assert_eq!(schema(&limit, Shown { default: Some("100".to_string()), ..Shown::default() }), json!({"type": "integer", "default": 100}));
+        assert_eq!(schema(&crate::router::input::taken("order", "text", false, Place::Query), Shown { default: Some("id desc".to_string()), ..Shown::default() }), json!({"type": "string", "default": "id desc"}));
+        assert_eq!(schema(&crate::router::input::taken("id", "jsonb", true, Place::Body), shown("PUT /my/object-deactivate/{table}", "id")), json!({"type": "array"}));
+        assert_eq!(schema(&crate::router::input::taken("mode", "text", false, Place::Query), shown("POST /my/object-create/{table}", "mode")), json!({"type": "string", "default": "now", "enum": ["now", "buffer"]}));
+        assert_eq!(shown("GET /my/object-group/{table}", "group"), Shown::default());
+        assert_eq!(shown("GET /admin/monitor", "group").options, ["day", "week", "month"]);
+    }
+
+    // The defaults the API list shows for a read are the ones the read engine uses, and every
+    // read and export of Electron's shows the same three: the columns, the order, the limit.
+    #[test]
+    fn the_read_defaults_shown_are_the_ones_used() {
+        let default = |key: &str, name: &str| shown(key, name).default;
+        assert_eq!(default("GET /admin/user-read", "limit"), Some(tuned().read_limit_default.to_string()));
+        assert_eq!((default("GET /admin/user-read", "column").as_deref(), default("GET /admin/user-read", "order").as_deref()), (Some("*"), Some("id desc")));
+        let routes = crate::load::repo_routes();
+        let reads: Vec<&Route> = routes.iter().map(|written| &written.route).filter(|route| route.key.ends_with("/user-read") || route.key.contains("/object-read/") || route.key.contains("/object-export/")).collect();
+        assert_eq!(reads.len(), 11);
+        for route in reads {
+            for name in ["column", "order", "limit"] {
+                assert!(route.input.taken.iter().any(|taken| taken.name == name && taken.place == Place::Query) && default(&route.key, name).is_some(), "'{}': '{name}' shows no default", route.key);
+            }
+        }
+        assert_eq!(default("GET /admin/object-export/{table}", "limit"), Some(tuned().export_row_max.to_string()));
+        // and nothing is shown for a value no route declares
+        for route in routes.iter().map(|written| &written.route) {
+            for name in ["column", "order", "limit", "day", "mode", "view", "group", "id"] {
+                assert!(shown(&route.key, name) == Shown::default() || route.input.taken.iter().any(|taken| taken.name == name), "'{}' shows '{name}', which it does not take", route.key);
+            }
+        }
     }
 }

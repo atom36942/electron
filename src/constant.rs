@@ -228,6 +228,8 @@ pub const ROUTE_SQL_BYTES_MAX: usize = 64 * 1024;
 // an input whose value is the request's body as sent (its size: ROUTE_FILE_MB_MAX, tunable), and
 // what the API list says such a body is: any bytes
 pub const ROUTE_FILE: &str = "file";
+// the input that says a JSON body may hold other keys than the ones named
+pub const ROUTE_INPUT_OPEN: &str = "*";
 pub const ROUTE_FILE_MEDIA: &str = "application/octet-stream";
 // a project's jobs (`function/job.rs`): the least seconds between two runs of one, and the first
 // number of the lock a server holds in Postgres while it runs one (the second is made from the
@@ -432,6 +434,10 @@ pub const PGWEB_SCHEMA: &str = "public";
 // A request that came through a proxy or tunnel carries one of these: internet traffic made to look local.
 pub const PGWEB_PROXY_HEADER: [&str; 7] = ["x-forwarded-for", "x-forwarded-host", "x-forwarded-proto", "forwarded", "x-real-ip", "cf-connecting-ip", "true-client-ip"];
 pub const PGWEB_HOST: [&str; 3] = ["localhost", "127.0.0.1", "[::1]"];
+// What PgWeb says wherever it is not reached on the machine that runs the server: its first
+// sentence, which its page knows it by, and the rest with `{port}` the server's own.
+pub const PGWEB_LOCAL_ONLY: &str = "PgWeb is a developer tool: it works only on your own machine.";
+pub const PGWEB_LOCAL_ONLY_OPEN: &str = "Open it at http://localhost:{port}/page/pgweb on the machine that runs the server.";
 pub const PGWEB_QUERY_TIMEOUT_SEC: u64 = 30;
 pub const PGWEB_STREAM_TIMEOUT_SEC: u64 = 300;
 pub const PGWEB_HEALTH_TIMEOUT_SEC: u64 = 20;

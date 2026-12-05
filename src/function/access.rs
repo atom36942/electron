@@ -15,6 +15,7 @@ use serde::Deserialize;
 
 use crate::constant::{DEACTIVATED_AT_COLUMN, DEACTIVATED_AT_DATATYPE, DEACTIVATED_BY_COLUMN, DEACTIVATED_BY_DATATYPE, OBJECT_BUFFER_ROWS_LIMIT, LOG_TABLE, SCHEMA_FILE, SYSTEM_COLUMN, USERS_ACTIVE_ONLY, USERS_OWN_ROUTE_COLUMN, USERS_READ_BLOCKED_COLUMN, USERS_SYSTEM_COLUMN};
 use crate::postgres::schema::{Schema, TABLE_USERS};
+use crate::router::input::{Place, Taken};
 
 pub const MY_PROFILE: &str = "GET /my/profile";
 pub const MY_PROFILE_UPDATE: &str = "PUT /my/profile-update";
@@ -398,6 +399,12 @@ pub fn users_update_column(access: &Access, schema: &Schema, route: &str) -> Vec
         .collect()
 }
 
+// The same columns as fields of the route's body, each of its column's kind and none required:
+// what the body's other keys (`*`) are checked against, and what the API list shows.
+pub fn users_update_taken(access: &Access, schema: &Schema, route: &str) -> Vec<Taken> {
+    users_update_column(access, schema, route).into_iter().map(|(name, datatype)| Taken { name, datatype, is_required: false, place: Place::Body }).collect()
+}
+
 // The tables a read route may reach, each with the columns it may read; `users_only` is the
 // condition every row of `users` read through it meets (not on a user route that shows
 // `deactivated_at`).
@@ -429,6 +436,10 @@ pub struct Users {
     pub admin_row: String,
     // the columns the owner changes on their own row
     pub my_update_column: Vec<String>,
+    // what the two update routes take beside what their entries declare: the columns allowed
+    // for each (`allowed_column`), known only once the files are read
+    pub my_update: Vec<Taken>,
+    pub admin_update: Vec<Taken>,
 }
 
 impl Users {
@@ -437,6 +448,8 @@ impl Users {
             my_row: users_row(access, MY_PROFILE),
             admin_row: users_row(access, ADMIN_USER_READ),
             my_update_column: users_update_column(access, schema, MY_PROFILE_UPDATE).into_iter().map(|(name, _)| name).collect(),
+            my_update: users_update_taken(access, schema, MY_PROFILE_UPDATE),
+            admin_update: users_update_taken(access, schema, ADMIN_USER_UPDATE),
         }
     }
 }

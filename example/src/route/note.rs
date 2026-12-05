@@ -8,6 +8,8 @@ use electron::{Answer, Call, Failure, StatusCode};
 
 // The most notes one file may hold: the file is read whole, and its rows are one transaction.
 const IMPORT_LINES_MAX: usize = 1000;
+// The most keys a caller may keep with a note in one call.
+const DETAIL_KEYS_MAX: usize = 20;
 
 // The caller, who is always there: the entries of these routes have `is_token: true`.
 fn caller(call: &Call) -> Result<i64, Failure> {
@@ -40,6 +42,27 @@ pub async fn import(call: Call) -> Result<Answer, Failure> {
     }
     transaction.commit().await.map_err(Failure::postgres)?;
     Ok(Answer::json(json!({"created": titles.len()})))
+}
+
+// PUT /note/{id}/detail: what the caller wants kept with a note of theirs, under any keys. The
+// route's input has `*`, so the body may hold other keys than the ones named: they are read with
+// `rest()`, each as it was sent, and checked here. `is_merged=true` in the query string adds
+// them to what is kept; otherwise they take its place.
+pub async fn detail(call: Call) -> Result<Answer, Failure> {
+    let (owner, id, is_merged) = (caller(&call)?, call.int("id").unwrap_or_default(), call.flag("is_merged").unwrap_or(false));
+    if call.rest().is_empty() || call.rest().len() > DETAIL_KEYS_MAX {
+        return Err(Failure::new(StatusCode::BAD_REQUEST, format!("send 1 to {DETAIL_KEYS_MAX} keys to keep with the note")));
+    }
+    let given = electron::serde_json::Value::Object(call.rest().clone()).to_string();
+    let row = call
+        .postgres()
+        .await?
+        .query_opt("UPDATE example_note SET detail = CASE WHEN $4 THEN coalesce(detail, '{}'::jsonb) || $3::text::jsonb ELSE $3::text::jsonb END WHERE id = $1 AND created_by_id = $2 RETURNING detail::text", &[&id, &owner, &given, &is_merged])
+        .await
+        .map_err(Failure::postgres)?;
+    let Some(row) = row else { return Err(Failure::new(StatusCode::NOT_FOUND, "not found")) };
+    let detail: electron::serde_json::Value = electron::serde_json::from_str(row.get::<_, &str>(0)).unwrap_or_default();
+    Ok(Answer::json(json!({"id": id, "detail": detail})))
 }
 
 // GET /note/download: the caller's own notes as a text file, one a line.

@@ -22,7 +22,7 @@ use tokio::sync::RwLock;
 use tokio_postgres::types::ToSql;
 use tokio_postgres::{CancelToken, Row, Statement};
 
-use crate::constant::{PGWEB_HOST, PGWEB_POOL_SIZE_MAX, PGWEB_PROXY_HEADER, PGWEB_SCHEMA};
+use crate::constant::{PGWEB_HOST, PGWEB_LOCAL_ONLY, PGWEB_LOCAL_ONLY_OPEN, PGWEB_POOL_SIZE_MAX, PGWEB_PROXY_HEADER, PGWEB_SCHEMA};
 use crate::postgres;
 use crate::router::response::{ok_raw, Answer, Failure};
 use crate::function::encode::{self, Style, Writer};
@@ -36,6 +36,8 @@ static SQL: LazyLock<Value> = LazyLock::new(|| serde_json::from_str(include_str!
 // The one database PgWeb is connected to; connecting again replaces it.
 pub struct Pgweb {
     connection: RwLock<Option<Arc<Connection>>>,
+    // the port the server listens on: where its page is opened on this machine
+    port: u16,
 }
 
 struct Connection {
@@ -61,19 +63,25 @@ struct Table {
 }
 
 impl Pgweb {
-    pub fn new() -> Pgweb {
-        Pgweb { connection: RwLock::new(None) }
+    pub fn new(port: u16) -> Pgweb {
+        Pgweb { connection: RwLock::new(None), port }
+    }
+
+    // The one answer wherever PgWeb is not reached on the machine that runs the server (the
+    // server stands behind a proxy, the request came through one, from another address or under
+    // another host name): what it is, and where it is opened. Its page shows this line alone.
+    pub fn local_only(&self) -> Failure {
+        Failure::new(StatusCode::FORBIDDEN, format!("{PGWEB_LOCAL_ONLY} {}", PGWEB_LOCAL_ONLY_OPEN.replace("{port}", &self.port.to_string())))
     }
 }
 
-// One action. A failure answers 400 with the raw message, which a SQL console needs.
-pub async fn action(pgweb: &Pgweb, address: SocketAddr, headers: &HeaderMap, body: &str) -> Answer {
-    request_check(address, headers)?;
+// One action: `name`, with the other keys of the body as they were sent. A failure answers 400
+// with the raw message, which a SQL console needs.
+pub async fn action(pgweb: &Pgweb, address: SocketAddr, headers: &HeaderMap, name: &str, body: &Value) -> Answer {
+    request_check(pgweb, address, headers)?;
     let bad_request = |message: String| Failure::new(StatusCode::BAD_REQUEST, message);
-    let body: Value = serde_json::from_str(body).map_err(|error| bad_request(format!("the body is not valid JSON: {error}")))?;
-    let name = body.get("action").and_then(Value::as_str).ok_or_else(|| bad_request("action is required".to_string()))?;
     if name == "connect" {
-        return Ok(ok_raw(connect(pgweb, text(&body, "dsn")).await.map_err(bad_request)?));
+        return Ok(ok_raw(connect(pgweb, text(body, "dsn")).await.map_err(bad_request)?));
     }
     if name == "disconnect" {
         *pgweb.connection.write().await = None;
@@ -85,19 +93,19 @@ pub async fn action(pgweb: &Pgweb, address: SocketAddr, headers: &HeaderMap, bod
     let message = match name {
         "schema" => schema(connection).await,
         "info" => info(connection).await,
-        "catalog" => catalog(connection, text(&body, "kind")).await,
-        "detail" => detail(connection, text(&body, "table"), text(&body, "part")).await,
+        "catalog" => catalog(connection, text(body, "kind")).await,
+        "detail" => detail(connection, text(body, "table"), text(body, "part")).await,
         "health" => health::health(connection).await,
         "server" => health::server(connection).await,
-        "rows" => grid::rows(connection, &body).await,
-        "row" => grid::row(connection, &body).await,
-        "update_cell" => grid::cell_update(connection, &body).await,
-        "insert_row" => grid::row_insert(connection, &body).await,
-        "delete_row" => grid::row_delete(connection, &body).await,
-        "query" => console::query(connection, &body).await,
-        "cancel" => console::cancel(connection, &body).await,
+        "rows" => grid::rows(connection, body).await,
+        "row" => grid::row(connection, body).await,
+        "update_cell" => grid::cell_update(connection, body).await,
+        "insert_row" => grid::row_insert(connection, body).await,
+        "delete_row" => grid::row_delete(connection, body).await,
+        "query" => console::query(connection, body).await,
+        "cancel" => console::cancel(connection, body).await,
         // a download is not a JSON answer: it is sent as it is
-        "stream" => return console::stream(connection, &body).await.map_err(bad_request),
+        "stream" => return console::stream(connection, body).await.map_err(bad_request),
         name => Err(format!("invalid action: {name}")),
     };
     Ok(ok_raw(message.map_err(bad_request)?))
@@ -106,13 +114,13 @@ pub async fn action(pgweb: &Pgweb, address: SocketAddr, headers: &HeaderMap, bod
 // PgWeb runs on any database it can reach, so each check closes a different hole: a proxy or
 // tunnel makes internet traffic look local, and a website open in the developer's browser can
 // send requests to localhost.
-fn request_check(address: SocketAddr, headers: &HeaderMap) -> Result<(), Failure> {
+fn request_check(pgweb: &Pgweb, address: SocketAddr, headers: &HeaderMap) -> Result<(), Failure> {
     let header_text = |name: header::HeaderName| headers.get(name).and_then(|value| value.to_str().ok()).unwrap_or_default().to_lowercase();
     if PGWEB_PROXY_HEADER.iter().any(|name| headers.contains_key(*name)) {
-        return Err(Failure::new(StatusCode::FORBIDDEN, "pgweb is not available through a proxy or tunnel"));
+        return Err(pgweb.local_only());
     }
     if !address.ip().to_canonical().is_loopback() {
-        return Err(Failure::new(StatusCode::FORBIDDEN, "pgweb is restricted to localhost"));
+        return Err(pgweb.local_only());
     }
     // A site whose name was pointed at 127.0.0.1 (DNS rebinding) sends its own name as the host.
     let host = header_text(header::HOST);
@@ -121,7 +129,7 @@ fn request_check(address: SocketAddr, headers: &HeaderMap) -> Result<(), Failure
         _ => host.as_str(),
     };
     if !PGWEB_HOST.contains(&host_without_port) {
-        return Err(Failure::new(StatusCode::FORBIDDEN, "pgweb is restricted to localhost: open it as http://localhost:<port>/page/pgweb"));
+        return Err(pgweb.local_only());
     }
     let origin = header_text(header::ORIGIN);
     if !origin.is_empty() && origin.split_once("://").map(|(_, rest)| rest) != Some(host.as_str()) {
@@ -461,7 +469,7 @@ mod tests {
     }
 
     fn refused(address: &str, pairs: &[(&'static str, &'static str)]) -> (u16, String) {
-        let failure = request_check(address.parse().unwrap(), &headers(pairs)).expect_err("the request is refused");
+        let failure = request_check(&Pgweb::new(3000), address.parse().unwrap(), &headers(pairs)).expect_err("the request is refused");
         (failure.0.as_u16(), failure.1)
     }
 
@@ -469,15 +477,20 @@ mod tests {
 
     #[test]
     fn local_request_from_the_page_is_accepted() {
-        assert!(request_check("127.0.0.1:5000".parse().unwrap(), &headers(&GOOD)).is_ok());
-        assert!(request_check("[::1]:5000".parse().unwrap(), &headers(&[("host", "[::1]:8000"), ("content-type", "application/json; charset=utf-8"), ("origin", "http://[::1]:8000")])).is_ok());
+        assert!(request_check(&Pgweb::new(3000), "127.0.0.1:5000".parse().unwrap(), &headers(&GOOD)).is_ok());
+        assert!(request_check(&Pgweb::new(3000), "[::1]:5000".parse().unwrap(), &headers(&[("host", "[::1]:8000"), ("content-type", "application/json; charset=utf-8"), ("origin", "http://[::1]:8000")])).is_ok());
     }
 
     #[test]
     fn every_other_request_is_refused() {
-        assert_eq!(refused("127.0.0.1:5000", &[GOOD[0], GOOD[1], ("x-forwarded-for", "1.2.3.4")]).0, 403);
-        assert_eq!(refused("10.0.0.5:5000", &GOOD), (403, "pgweb is restricted to localhost".to_string()));
-        assert_eq!(refused("127.0.0.1:5000", &[("host", "evil.example:8000"), GOOD[1]]).0, 403);
+        // not on the machine that runs the server, however that shows: one answer, with the server's port
+        let local_only = (403, "PgWeb is a developer tool: it works only on your own machine. Open it at http://localhost:3000/page/pgweb on the machine that runs the server.".to_string());
+        assert_eq!(refused("127.0.0.1:5000", &[GOOD[0], GOOD[1], ("x-forwarded-for", "1.2.3.4")]), local_only);
+        assert_eq!(refused("10.0.0.5:5000", &GOOD), local_only);
+        assert_eq!(refused("127.0.0.1:5000", &[("host", "evil.example:8000"), GOOD[1]]), local_only);
+        assert_eq!(Pgweb::new(3000).local_only().1, local_only.1);
+        // the page knows the answer by its first sentence, and then shows it alone
+        assert!(PAGE.contains(&format!("'{PGWEB_LOCAL_ONLY}'")));
         assert_eq!(refused("127.0.0.1:5000", &[GOOD[0], GOOD[1], ("origin", "http://evil.example")]), (403, "pgweb only accepts requests from its own page".to_string()));
         assert_eq!(refused("127.0.0.1:5000", &[GOOD[0], ("content-type", "text/plain")]).0, 415);
     }
