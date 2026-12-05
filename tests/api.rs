@@ -2215,6 +2215,9 @@ fn the_schema_plan_shows_what_a_start_would_change() {
     // `electron core` prints what every project inherits: Electron's tables, routes and access
     let (code, out, _) = run("core");
     assert!(code == Some(0) && out.contains("# schema.json") && out.contains(r#""users": {"#) && out.contains("# api.json") && out.contains(r#""GET /health":"#) && out.contains("# access.json") && out.contains(r#""GET /my/profile":"#), "{out}");
+    // `electron guide` prints how a project is built on this version, for the agent that builds it
+    let (code, out, _) = run("guide");
+    assert!(code == Some(0) && out.starts_with("# Building a project on Electron") && out.contains("## Routes (`api.json`)") && out.trim_end().ends_with(&format!("Electron {}", env!("CARGO_PKG_VERSION"))), "{out}");
 }
 
 // A read's JSON is written by Electron from the bytes Postgres sends, not by Postgres. For every

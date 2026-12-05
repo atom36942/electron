@@ -1,8 +1,10 @@
 // Electron's built-in values. Not settings: changing one means a new build.
 
-// the one word Electron may be started with: it shows what a start would change in the database, and ends
+// the words Electron may be started with; each prints and ends: what a start would change in the
+// database, what every project inherits, and how a project is built
 pub const COMMAND_SCHEMA_PLAN: &str = "schema-plan";
 pub const COMMAND_CORE: &str = "core";
+pub const COMMAND_GUIDE: &str = "guide";
 pub const PORT: u16 = 3000;
 // The host sets the port through this environment variable (Azure and others do).
 pub const PORT_ENV: &str = "PORT";

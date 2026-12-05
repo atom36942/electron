@@ -19,7 +19,7 @@ A minimal Postgres-first server in Rust: Postgres and one server, nothing else. 
   - `src/function/`: the work behind the routes, one file a subject (`read.rs`, `object.rs`, `users.rs`, ...; PgWeb, a tool of its own, has a folder there).
   - `src/postgres/`: the database (`mod.rs` its connections, `schema.rs`, `migrate.rs`).
   - `src/page/`: the three pages a browser is sent (`api.html`, `monitor.html`, `pgweb.html`). No Rust is here.
-  - `src/core/`: what every project inherits (`schema.json`, `api.json`, `access.json`), and `mod.rs`, which lays a project's files on them.
+  - `src/core/`: what every project inherits (`schema.json`, `api.json`, `access.json`), `mod.rs`, which lays a project's files on them, and `guide.md`, how a project is built.
 - A setting has one name everywhere: `.env`, `config.rs`, the code and every message (`config_postgres_url`).
 
 ## A project (`src/core/`, `function/page.rs`, `function/route.rs`)
@@ -36,6 +36,7 @@ A project is a folder: `.env`, `schema.json`, `api.json`, `access.json`, and whe
   - It goes through the same check as every route (token, role, permission, rate limit, log, cache) and is listed on the API page with what it takes. A GET shares a connection as a read of a table does (`Shared::read`), any other goes with the writes (`Lane::Write`).
   - The statement is the project's, as `sql` in `schema.json` is: Electron does not look at what it reaches, and `access.json` does not apply. What a caller may see is decided in it (`WHERE created_by_id = :caller`), and it should bound its own rows (`LIMIT`).
   - Every statement is prepared at start: a file that is not there, a name not in `input`, a statement Postgres does not take or a column Electron cannot write as JSON stops startup, named. What Postgres refuses when it runs (a value that is not its datatype, a rule of a table, the statement's own `RAISE`) is answered 400 with Postgres's words.
+- The guide (`src/core/guide.md`, `electron guide`, `COMMAND_GUIDE`): how a project is built, for the agent that builds it. A project holds no copy of this file, so what its agent must know is packed in the program and is the installed version's; the project's own `AGENTS.md` says to run it. It is changed in the step that changes what a project may write, and a test runs its examples through the real checks.
 - Upgrading: a project changes nothing. It runs the new program; `electron schema-plan` shows what the start would change in the database first.
 
 ## Settings
@@ -54,7 +55,7 @@ This project has 8 settings, all mandatory, all in `.env`:
 | `config_root_page` | What `/` answers: `none` (the server says `ok`), or a page packed in the program (`api`, `pgweb`, `monitor`: the names of `PAGE_NAME`), served there as at `/page/<name>` |
 
 - `.env`: one `key=value` per line, no quotes. A missing, empty, repeated or unknown key stops startup. There is no `.env.example`; this table and `src/config.rs` are the list.
-- A value that fits on one line is written in `.env`. A value with structure is a JSON file beside it, with a fixed name: `schema.json` (the tables), `api.json` (one entry per route) and `access.json` (the columns a route leaves out), read from the folder Electron is started from (`SCHEMA_FILE`, `API_FILE`). How a project extends them is decided once Electron is complete.
+- A value that fits on one line is written in `.env`. A value with structure is a JSON file beside it, with a fixed name: `schema.json` (the tables), `api.json` (one entry per route) and `access.json` (the columns a route leaves out), read from the folder Electron is started from (`SCHEMA_FILE`, `API_FILE`). A project's three files are laid on Electron's own (see A project).
 - A key is added only when a deployer must consciously choose it, and in `src/config.rs`, `src/load.rs` and this table together. Everything else is a standard in `src/constant.rs`, which nothing outside overrides except `PORT` (the host sets it). What belongs in `constant.rs`: every value a later version may reasonably change (limits, lifetimes, sizes, lists such as `USERS_PROFILE_COLUMN`), named with its unit. What does not: a message (written where it is raised), and Electron's own fixed names (its `electron_*` guards, the token format).
 - Source: `.env` in the folder Electron is started from; only when that file does not exist, the process environment (how a host passes settings). Never both.
 - `config_postgres_url` decides encryption with its `sslmode` (`postgres::tls`, for Electron's database and PgWeb's): `require` (it must be encrypted, and the server's certificate and name are checked against the public authorities), `disable` (never), or nothing written (when the server offers it).
@@ -181,7 +182,7 @@ One pool of `POSTGRES_POOL_SIZE_MAX` (32) connections, used two ways:
 - A database far away: every route is one trip once warm (the first use of a statement on a connection is two: it is prepared, then kept), the monitor's reads one, an export two, an import eight; an `/admin` route adds one for its user check (`user_check_mode` `postgres`).
 
 ## Startup (`src/main.rs`, only startup, in this order)
-1. Read and check the settings, then the project's `schema.json`, `api.json` and `access.json`, each laid on Electron's own (`src/load.rs`, `src/core/mod.rs`, `src/postgres/schema.rs`, `src/function/access.rs`), that `api.json` matches the routes and `access.json` the schema, and the project's pages (`function/page.rs`) with `config_root_page` one of them. Started as `electron core` (`COMMAND_CORE`), it only prints Electron's three files and ends.
+1. Read and check the settings, then the project's `schema.json`, `api.json` and `access.json`, each laid on Electron's own (`src/load.rs`, `src/core/mod.rs`, `src/postgres/schema.rs`, `src/function/access.rs`), that `api.json` matches the routes and `access.json` the schema, and the project's pages (`function/page.rs`) with `config_root_page` one of them. Started as `electron core` (`COMMAND_CORE`), it only prints Electron's three files and ends. Started as `electron guide` (`COMMAND_GUIDE`), it only prints the guide and ends.
 2. Open the Postgres pool and run one query (`src/postgres/mod.rs`); stop if it does not answer.
 3. Apply the schema (`src/postgres/migrate.rs`); read-only: only check it against the database. Started as `electron schema-plan` (`COMMAND_SCHEMA_PLAN`), it stops here instead: it prints what a start would change and the SQL it would run (`migrate::preview`), applies nothing, and ends; what a start would refuse is printed as the error. Any other word is refused.
 4. Set the root user (`src/function/users.rs`), when `is_root_user_set` and not read-only.

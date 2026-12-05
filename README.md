@@ -26,6 +26,7 @@ cargo install --git https://github.com/atom36942/electron --tag v2.0.0
 | `access.json` | `{}` to start. Which of your tables each route reaches, and which columns it leaves out |
 | `page/` | Your pages (optional) |
 | `sql/` | The statements of your own routes (optional) |
+| `AGENTS.md` | One line for your AI agent (see below) |
 
 3. Write `.env`, one `key=value` per line, no quotes:
 
@@ -51,6 +52,22 @@ electron
 ```
 
 It listens on port 3000 (set `PORT` for another). Every setting is mandatory, and anything wrong in any file stops the start with a message that names the problem.
+
+## Build it with an AI agent
+
+The rules for building a project are inside the program, so they always match the version you installed:
+
+```bash
+electron guide
+```
+
+Put one line in your project's `AGENTS.md` and your agent reads them before it writes anything:
+
+```
+Run `electron guide` and follow it.
+```
+
+`electron core` prints the tables, routes and access rules every project inherits.
 
 To work on Electron itself, clone this repo and use `cargo run --release` in it: the repo's root is a project.
 
@@ -204,7 +221,7 @@ The tests start the real server against the database of `.env`, so point that at
 
 ## More
 
-`AGENTS.md` is the full reference: every rule, every key, and what is not built yet.
+`electron guide` is the reference for building a project. `AGENTS.md` in this repo is the reference for Electron itself: every rule, every key, and what is not built yet.
 
 ## Licence
 MIT, see [LICENSE](LICENSE).

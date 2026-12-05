@@ -10,6 +10,8 @@ use serde_json::{Map, Value};
 pub const SCHEMA: &str = include_str!("schema.json");
 pub const API: &str = include_str!("api.json");
 pub const ACCESS: &str = include_str!("access.json");
+// how a project is built on this version, for the agent that builds it: `electron guide` prints it
+pub const GUIDE: &str = include_str!("guide.md");
 
 // the keys of a project's schema.json, and what it may add to a table of Electron's
 const SCHEMA_KEY: [&str; 5] = ["extension", "table", "extend", "label", "sql"];
@@ -281,5 +283,20 @@ mod tests {
         assert!(whole["GET /my/object-read/{table}"].get("task").is_some());
         // one not written keeps Electron's
         assert_eq!(whole["GET /my/profile"], own(ACCESS)["GET /my/profile"]);
+    }
+
+    // the guide's own examples are a project Electron takes: a key it gets wrong would be copied
+    // into every project built from it
+    #[test]
+    fn the_guide_examples_are_a_project_electron_takes() {
+        let blocks: Vec<&str> = GUIDE.split("```json\n").skip(1).map(|block| block.split("```").next().unwrap()).collect();
+        let [tables, reach, changed, own] = blocks[..] else { panic!("the guide has {} json examples, not 4", blocks.len()) };
+        let schema = crate::postgres::schema::read(&schema(tables).unwrap()).unwrap();
+        assert_eq!(label(tables, &schema).unwrap()["task"]["status"]["2"], "Done");
+        crate::function::access::parse(&access(reach).unwrap(), &schema).unwrap();
+        let whole: Value = serde_json::from_str(&api(changed).unwrap()).unwrap();
+        assert_eq!(whole["POST /signup"]["rate_limit"]["limit"], 5);
+        let whole: Value = serde_json::from_str(&api(own).unwrap()).unwrap();
+        assert_eq!(whole["GET /task/summary"]["id"], 1000);
     }
 }
