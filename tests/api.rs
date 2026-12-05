@@ -136,19 +136,19 @@ fn table(columns: Vec<Value>) -> Value {
     json!({"column": columns, "primary_key": [], "unique": [], "index": [], "check": [], "is_update_disabled": false, "is_delete_disabled": false})
 }
 
-fn schema(is_guarded: bool, tables: Value) -> Value {
-    json!({"control": {"extension": [], "is_updated_at_set": is_guarded, "is_truncate_disabled": is_guarded, "is_root_user_set": false}, "table": tables, "sql": {}})
+fn schema(tables: Value) -> Value {
+    json!({"extension": [], "table": tables, "extend": {}, "sql": {}})
 }
 
 // One table with one text column and no rule or guard.
 fn schema_plain(table_name: &str) -> String {
-    schema(false, json!({table_name: table(vec![column("name", "text", true, None)])})).to_string()
+    schema(json!({table_name: table(vec![column("name", "text", true, None)])})).to_string()
 }
 
 // The repo's api.json with the log switched off on every route: a deployment whose schema has no
 // log_api table can then start.
 fn api_unlogged() -> String {
-    let mut api: Value = serde_json::from_str(include_str!("../api.json")).unwrap();
+    let mut api: Value = serde_json::from_str(include_str!("../src/core/api.json")).unwrap();
     for (key, entry) in api.as_object_mut().unwrap() {
         entry["is_log"] = json!(false);
         // and the message routes off, which need the table `message`; the test of them switches them on
@@ -160,7 +160,18 @@ fn api_unlogged() -> String {
     api.to_string()
 }
 
-const ACCESS_EMPTY: &str = r#"{"GET /public/object-export/{table}": {}, "GET /private/object-export/{table}": {}, "POST /admin/object-import-create/{table}": {}, "PUT /admin/object-import-update/{table}": {}, "POST /admin/object-import-delete/{table}": {}, "GET /public/object-group/{table}": {}, "GET /private/object-group/{table}": {}, "GET /my/object-group/{table}": {}, "GET /admin/object-group/{table}": {}, "GET /my/object-export/{table}": {}, "GET /admin/object-export/{table}": {}, "DELETE /my/object-delete/{table}": {}, "DELETE /admin/object-delete/{table}": {}, "PUT /my/object-update/{table}": {}, "PUT /admin/object-update/{table}": {}, "POST /public/object-create/{table}": {}, "POST /my/object-create/{table}": {}, "POST /admin/object-create/{table}": {}, "GET /public/object-read/{table}": {}, "GET /private/object-read/{table}": {}, "GET /my/object-read/{table}": {}, "GET /admin/object-read/{table}": {}, "GET /public/user-read": {}, "GET /private/user-read": {}, "GET /my/profile": {}, "PUT /my/profile-update": {}, "GET /admin/user-read": {}, "PUT /admin/user-update": {}}"#;
+// Nothing of its own: every route keeps Electron's entry.
+const ACCESS_EMPTY: &str = "{}";
+
+// Electron's access with the repo's own entries laid on it: the whole a test changes a part of.
+fn access_whole() -> Value {
+    let mut whole: Value = serde_json::from_str(include_str!("../src/core/access.json")).unwrap();
+    let own: Value = serde_json::from_str(include_str!("../access.json")).unwrap();
+    for (route, entry) in own.as_object().unwrap() {
+        whole[route] = entry.clone();
+    }
+    whole
+}
 
 // A deployment in its own empty folder: no .env there, so the settings come from the environment.
 struct Deployment {
@@ -186,8 +197,8 @@ impl Deployment {
     // the four entries empty when it has not.
     fn schema(&self, text: &str) {
         std::fs::write(self.folder.join("schema.json"), text).unwrap();
-        let is_users = serde_json::from_str::<Value>(text).is_ok_and(|schema| schema["table"].get("users").is_some());
-        self.access(if is_users { include_str!("../access.json") } else { ACCESS_EMPTY });
+        let is_repo = serde_json::from_str::<Value>(text).is_ok_and(|schema| schema["table"].get("test").is_some());
+        self.access(if is_repo { include_str!("../access.json") } else { ACCESS_EMPTY });
     }
 
     fn access(&self, text: &str) {
@@ -283,7 +294,7 @@ fn schema_file_problems_stop_startup() {
     assert_eq!(code, Some(1));
     assert!(message.contains("'schema.json': table 'electron_test_none' column 'name': missing field `old_name`"), "got: {message}");
 
-    deployment.schema(&schema(false, json!({"electron_test_none": table(vec![column("name", "varchar", true, None), column("deleted_at", "timestamptz", false, None)])})).to_string());
+    deployment.schema(&schema(json!({"electron_test_none": table(vec![column("name", "varchar", true, None), column("deleted_at", "timestamptz", false, None)])})).to_string());
     let (code, message) = deployment.stops(&postgres_url());
     assert_eq!(code, Some(1));
     assert!(message.contains("datatype 'varchar' must be one of"), "got: {message}");
@@ -309,7 +320,7 @@ fn schema_is_applied_and_only_adds() {
     first["unique"] = json!([["name"]]);
     first["index"] = json!([{"method": "btree", "on": "lower(name)"}]);
     first["check"] = json!([{"name": "electron_test_apply_score", "sql": "score between 1 and 5"}]);
-    deployment.schema(&schema(true, json!({"electron_test_apply": first})).to_string());
+    deployment.schema(&schema(json!({"electron_test_apply": first})).to_string());
     deployment.starts(PORT);
     let created = "id bigint NO, updated_at timestamp with time zone YES, name text NO, score smallint YES";
     assert_eq!(sql(COLUMNS), [created]);
@@ -338,7 +349,7 @@ fn schema_is_applied_and_only_adds() {
     second["primary_key"] = json!(["id"]);
     second["check"] = json!([{"name": "electron_test_apply_score", "sql": "score between 1 and 10"}]);
     second["is_delete_disabled"] = json!(true);
-    let mut changed = schema(false, json!({"electron_test_apply": second}));
+    let mut changed = schema(json!({"electron_test_apply": second}));
     changed["sql"] = json!({"view": "CREATE OR REPLACE VIEW electron_test_apply_view AS SELECT id, title FROM electron_test_apply"});
     deployment.schema(&changed.to_string());
     deployment.starts(PORT);
@@ -361,7 +372,7 @@ fn schema_is_applied_and_only_adds() {
     columns.extend([column("title", "bigint", false, None), column("extra", "text", false, None)]);
     let mut wrong = table(columns);
     wrong["primary_key"] = json!(["id"]);
-    deployment.schema(&schema(false, json!({"electron_test_apply": wrong})).to_string());
+    deployment.schema(&schema(json!({"electron_test_apply": wrong})).to_string());
     let (code, message) = deployment.stops(&postgres_url());
     assert_eq!(code, Some(1));
     assert!(message.contains("table 'electron_test_apply' column 'title' is (text, is_not_null: true, identity: null) in the database but (bigint, is_not_null: false, identity: null) in the schema"), "got: {message}");
@@ -377,20 +388,20 @@ fn schema_is_applied_and_only_adds() {
     good["is_delete_disabled"] = json!(true);
     let mut typo = good.clone();
     typo["index"] = json!([{"method": "btree", "on": "joined_at"}, {"method": "btree", "on": "nothing_here"}]);
-    deployment.schema(&schema(false, json!({"electron_test_apply": typo})).to_string());
+    deployment.schema(&schema(json!({"electron_test_apply": typo})).to_string());
     let (code, message) = deployment.stops(&postgres_url());
     assert_eq!(code, Some(1));
     assert!(message.contains("table 'electron_test_apply' index on 'nothing_here' (btree) is not accepted:"), "got: {message}");
     assert_eq!(sql("SELECT count(*) FROM pg_indexes WHERE tablename = 'electron_test_apply'"), ["2"]);
     let mut filled = good.clone();
     filled["column"].as_array_mut().unwrap().push(column("must", "text", true, None));
-    deployment.schema(&schema(false, json!({"electron_test_apply": filled})).to_string());
+    deployment.schema(&schema(json!({"electron_test_apply": filled})).to_string());
     let (code, message) = deployment.stops(&postgres_url());
     assert_eq!(code, Some(1));
     assert!(message.contains("table 'electron_test_apply' column 'must' is new with is_not_null true, but the table has rows"), "got: {message}");
 
     // SQL of the schema that fails stops startup and is named; nothing of that start is applied.
-    let mut failing = schema(false, json!({"electron_test_replica": table(vec![column("name", "text", true, None)])}));
+    let mut failing = schema(json!({"electron_test_replica": table(vec![column("name", "text", true, None)])}));
     failing["sql"] = json!({"broken": "SELECT nothing FROM electron_test_missing"});
     deployment.schema(&failing.to_string());
     let (code, message) = deployment.stops(&postgres_url());
@@ -400,9 +411,9 @@ fn schema_is_applied_and_only_adds() {
 
     // Read-only: nothing is applied, and the schema is checked against the database instead.
     deployment.is_read_only = true;
-    deployment.schema(&schema(false, json!({"electron_test_apply": good.clone()})).to_string());
+    deployment.schema(&schema(json!({"electron_test_apply": good.clone()})).to_string());
     deployment.starts(PORT);
-    deployment.schema(&schema(false, json!({"electron_test_apply": filled, "electron_test_replica": table(vec![column("name", "text", true, None)])})).to_string());
+    deployment.schema(&schema(json!({"electron_test_apply": filled, "electron_test_replica": table(vec![column("name", "text", true, None)])})).to_string());
     let (code, message) = deployment.stops(&postgres_url());
     assert_eq!(code, Some(1));
     assert!(message.contains("table 'electron_test_apply' column 'must' is in the schema but not in the database"), "got: {message}");
@@ -431,7 +442,7 @@ fn pgweb_page_and_first_actions() {
     let (code, text) = request(PORT, "GET", "/openapi.json");
     assert_eq!(code, 200);
     let document: Value = serde_json::from_str(&text).expect("the API list is JSON");
-    let api: Value = serde_json::from_str(include_str!("../api.json")).unwrap();
+    let api: Value = serde_json::from_str(include_str!("../src/core/api.json")).unwrap();
     for (key, entry) in api.as_object().unwrap() {
         let (method, path) = key.split_once(' ').unwrap();
         assert_eq!(document["paths"][path][method.to_lowercase()]["x-id"], entry["id"], "{key}");
@@ -510,21 +521,21 @@ fn api_file_problems_stop_startup() {
     let deployment = Deployment::new("api_file");
     deployment.schema(&schema_plain("electron_test_api_file"));
 
-    // A route without an entry, and an entry without a route.
+    // A route of Electron's that is not written keeps its entry; an entry without a route stops startup.
     let mut api: serde_json::Map<String, Value> = serde_json::from_str(&api_unlogged()).unwrap();
     api.remove("GET /health");
     api.insert("GET /nothing".to_string(), json!({"id": 90, "is_active": true, "is_token": false, "role": null, "is_permission": false, "user_check_mode": null, "rate_limit": null, "is_log": false, "cache": null}));
     deployment.api(&Value::Object(api).to_string());
     let (code, message) = deployment.stops(&postgres_url());
     assert_eq!(code, Some(1));
-    assert!(message.contains("'api.json': route 'GET /health' has no entry"), "got: {message}");
-    assert!(message.contains("'api.json': entry 'GET /nothing' has no route"), "got: {message}");
+    assert!(message.contains("'api.json': entry 'GET /nothing' has no route") && !message.contains("'GET /health'"), "got: {message}");
 
-    // A missing key and an unknown key, each named with its route.
-    deployment.api(&api_with("GET /health", r#"{"id": 2, "is_active": true}"#));
+    // A route of Electron's is written with only the keys it changes; its id cannot be one of them.
+    // An unknown key is named with its route.
+    deployment.api(&api_with("GET /health", r#"{"id": 3, "is_active": true}"#));
     let (code, message) = deployment.stops(&postgres_url());
     assert_eq!(code, Some(1));
-    assert!(message.contains("'api.json': 'GET /health': missing field `is_token`"), "got: {message}");
+    assert!(message.contains("'api.json': 'GET /health': id 2 is Electron's own and cannot be changed"), "got: {message}");
     deployment.api(&api_with("GET /health", r#"{"id": 2, "is_active": true, "is_token": false, "role": null, "is_permission": false, "user_check_mode": null, "rate_limit": null, "is_log": false, "cache": null, "timeout": 5}"#));
     assert!(deployment.stops(&postgres_url()).1.contains("'api.json': 'GET /health': unknown field `timeout`"));
     // a cache that would answer wrongly is refused: on a route that writes, without a user, or shared on /my
@@ -537,10 +548,6 @@ fn api_file_problems_stop_startup() {
     for problem in ["'POST /login': cache is only for a GET route", "'GET /health': cache ttl_sec must be 1 to 86400", "'GET /health': cache is_per_user is true, so is_token must be true (without a token there is no user)", "'GET /my/profile': a /my route answers the caller's own data, so cache is_per_user must be true"] {
         assert!(message.contains(&format!("'api.json': {problem}")), "got: {message}");
     }
-
-    // An id used twice.
-    deployment.api(&api_with("GET /health", r#"{"id": 1, "is_active": true, "is_token": false, "role": null, "is_permission": false, "user_check_mode": null, "rate_limit": null, "is_log": false, "cache": null}"#));
-    assert!(deployment.stops(&postgres_url()).1.contains("'GET /health': id 1 is already used by 'GET /'"));
 
     // No file.
     std::fs::remove_file(deployment.folder.join("api.json")).unwrap();
@@ -839,7 +846,7 @@ fn postgres_mode_reads_the_user_on_every_request() {
     const PORT: u16 = 8060;
     let deployment = Deployment::new("postgres_mode");
     deployment.schema(include_str!("../schema.json"));
-    let mut api: Value = serde_json::from_str(include_str!("../api.json")).unwrap();
+    let mut api: Value = serde_json::from_str(include_str!("../src/core/api.json")).unwrap();
     let id = api["GET /my/profile"]["id"].clone();
     api["GET /my/profile"]["user_check_mode"] = json!("postgres");
     api["GET /my/profile"]["role"] = json!([2]);
@@ -985,11 +992,11 @@ fn an_admin_changes_another_users_profile_and_password() {
 
     // a permission is given route by route: with the id of user-read the user reads users, and
     // still cannot change one; the root user holds every one of them from startup
-    let ids = |path: &str| serde_json::from_str::<Value>(include_str!("../api.json")).unwrap()[path]["id"].clone();
+    let ids = |path: &str| serde_json::from_str::<Value>(include_str!("../src/core/api.json")).unwrap()[path]["id"].clone();
     assert_eq!(call(PORT, "PUT", "/admin/user-access-update", Some(&admin), json!({"id": id, "permissions": [ids("GET /admin/user-read")]})).0, 200);
     assert_eq!(call(PORT, "GET", "/admin/user-read?limit=1", Some(&user), Value::Null).0, 200);
     assert_eq!(refused(PORT, "PUT", "/admin/user-update", Some(&user), json!({"id": id, "name": "x"})), (403, "permission missing".to_string()));
-    let asked: Vec<String> = serde_json::from_str::<Value>(include_str!("../api.json")).unwrap().as_object().unwrap().values().filter(|entry| entry["is_permission"] == true).map(|entry| entry["id"].to_string()).collect();
+    let asked: Vec<String> = serde_json::from_str::<Value>(include_str!("../src/core/api.json")).unwrap().as_object().unwrap().values().filter(|entry| entry["is_permission"] == true).map(|entry| entry["id"].to_string()).collect();
     assert_eq!(sql(&format!("SELECT (permissions @> '{{{}}}')::text FROM users WHERE id = 1", asked.join(","))), ["true"]);
     // deactivating is its own action, with who did it and why; user-update no longer touches it
     assert_eq!(refused(PORT, "PUT", "/admin/user-update", Some(&admin), json!({"id": id, "deactivated_at": "2026-01-02T03:04:05Z"})), (400, "'deactivated_at' is not accepted".to_string()));
@@ -1107,18 +1114,16 @@ fn the_access_file_decides_what_the_users_routes_read_and_take() {
     const PORT: u16 = 8063;
     let deployment = Deployment::new("access");
     deployment.schema(include_str!("../schema.json"));
-    let mut access: Value = serde_json::from_str(include_str!("../access.json")).unwrap();
+    let mut access: Value = access_whole();
 
     // a problem in the file stops startup, named: a column that has its own route left open, a
-    // column the table does not have, an entry missing, the file missing
+    // column the table does not have, the file missing (an entry left out keeps Electron's)
     let mut wrong = access.clone();
     wrong["PUT /my/profile-update"]["users"]["blocked_column"] = json!(["password", "permissions", "deactivated_at", "deactivated_by_id", "deactivated_reason", "nothing"]);
-    wrong.as_object_mut().unwrap().remove("GET /admin/user-read");
     deployment.access(&wrong.to_string());
     let message = deployment.stops(&postgres_url()).1;
     assert!(message.contains("'access.json': 'PUT /my/profile-update': table 'users' must block 'role' (it has its own route)"), "got: {message}");
     assert!(message.contains("'access.json': 'PUT /my/profile-update': table 'users' has no column 'nothing'"), "got: {message}");
-    assert!(message.contains("'access.json': route 'GET /admin/user-read' has no entry"), "got: {message}");
     std::fs::remove_file(deployment.folder.join("access.json")).unwrap();
     assert!(deployment.stops(&postgres_url()).1.contains("'access.json' cannot be read"));
 
@@ -1162,7 +1167,7 @@ fn users_are_shown_to_others_only_when_switched_on() {
     deployment.schema(include_str!("../schema.json"));
     let mut api: Value = serde_json::from_str(&api_unlogged()).unwrap();
     assert_eq!((&api["GET /public/user-read"]["is_active"], &api["GET /private/user-read"]["is_active"]), (&json!(false), &json!(true)));
-    let shipped: Value = serde_json::from_str(include_str!("../access.json")).unwrap();
+    let shipped: Value = access_whole();
     assert_eq!((&shipped["GET /public/user-read"], &shipped["GET /private/user-read"]), (&json!({}), &json!({"users": {"allowed_column": ["id", "username", "name"]}})));
     // a project that shows users to everyone switches the route on and writes the columns
     api["GET /public/user-read"]["is_active"] = json!(true);
@@ -1204,7 +1209,7 @@ fn a_table_is_read_where_the_access_file_writes_it() {
     const PORT: u16 = 8065;
     let deployment = Deployment::new("object_read");
     deployment.schema(include_str!("../schema.json"));
-    let mut access: Value = serde_json::from_str(include_str!("../access.json")).unwrap();
+    let mut access: Value = access_whole();
     access["GET /public/object-read/{table}"] = json!({"test": {"blocked_column": ["email"]}});
     access["GET /private/object-read/{table}"] = json!({"test": {"blocked_column": []}, "users": access["GET /private/user-read"]["users"].clone()});
     access["GET /my/object-read/{table}"] = json!({"message": {"blocked_column": ["read_at"], "owner_column": ["created_by_id", "received_by_id"]}});
@@ -1274,7 +1279,7 @@ fn a_row_is_created_where_the_access_file_writes_the_table() {
     const PORT: u16 = 8066;
     let deployment = Deployment::new("object_create");
     deployment.schema(include_str!("../schema.json"));
-    let mut access: Value = serde_json::from_str(include_str!("../access.json")).unwrap();
+    let mut access: Value = access_whole();
     // public: may create, cannot set the status, and reads back no email; admin: creates, and the tier does not read the table
     access["POST /public/object-create/{table}"] = json!({"test": {"blocked_column": ["status"]}});
     access["GET /public/object-read/{table}"] = json!({"test": {"blocked_column": ["email"]}});
@@ -1340,7 +1345,7 @@ fn a_row_is_updated_only_by_who_the_access_file_lets() {
     const PORT: u16 = 8067;
     let deployment = Deployment::new("object_update");
     deployment.schema(include_str!("../schema.json"));
-    let mut access: Value = serde_json::from_str(include_str!("../access.json")).unwrap();
+    let mut access: Value = access_whole();
     // a message is read by who sent it or received it, and changed only by who sent it
     access["GET /my/object-read/{table}"] = json!({"test": {"blocked_column": [], "owner_column": ["created_by_id"]}, "message": {"blocked_column": [], "owner_column": ["created_by_id", "received_by_id"]}});
     access["PUT /my/object-update/{table}"] = json!({"test": {"blocked_column": ["status"], "owner_column": ["created_by_id"]}, "message": {"blocked_column": ["received_by_id"], "owner_column": ["created_by_id"]}});
@@ -1684,12 +1689,6 @@ fn a_table_is_sent_as_a_csv_file() {
 fn users_message_each_other() {
     const PORT: u16 = 8072;
     let deployment = Deployment::new("message");
-    // a message route that is on needs the table: a schema without it stops startup
-    deployment.schema(&schema_plain("electron_test_none"));
-    deployment.api(&api_unlogged().replace(r#""POST /my/message-send":{"id":35,"is_active":false"#, r#""POST /my/message-send":{"id":35,"is_active":true"#));
-    let message = deployment.stops(&postgres_url()).1;
-    assert!(message.contains("'api.json': a message route is active, so 'schema.json' needs table 'message' with column 'received_by_id' of datatype bigint"), "got: {message}");
-
     deployment.schema(include_str!("../schema.json"));
     let mut api: Value = serde_json::from_str(&api_unlogged()).unwrap();
     for (key, entry) in api.as_object_mut().unwrap() {
@@ -1787,7 +1786,7 @@ fn rows_are_counted_by_the_values_of_their_columns() {
     const PORT: u16 = 8073;
     let deployment = Deployment::new("object_group");
     deployment.schema(include_str!("../schema.json"));
-    let mut access: Value = serde_json::from_str(include_str!("../access.json")).unwrap();
+    let mut access: Value = access_whole();
     access["GET /public/object-group/{table}"] = json!({"test": {"blocked_column": ["email", "rating"]}});
     deployment.access(&access.to_string());
     let mut api: Value = serde_json::from_str(&api_unlogged()).unwrap();
@@ -1850,7 +1849,7 @@ fn a_csv_file_is_imported_all_or_none() {
     const PORT: u16 = 8074;
     let deployment = Deployment::new("object_import");
     deployment.schema(include_str!("../schema.json"));
-    let mut access: Value = serde_json::from_str(include_str!("../access.json")).unwrap();
+    let mut access: Value = access_whole();
     access["POST /admin/object-import-create/{table}"] = json!({"test": {"blocked_column": ["status"]}});
     deployment.access(&access.to_string());
     let mut api: Value = serde_json::from_str(&api_unlogged()).unwrap();
@@ -1994,7 +1993,7 @@ fn the_log_is_read_by_its_user_and_by_the_monitor() {
     let deployment = Deployment::new("monitor");
     deployment.schema(include_str!("../schema.json"));
     deployment.access(include_str!("../access.json"));
-    deployment.api(include_str!("../api.json"));
+    deployment.api(include_str!("../src/core/api.json"));
     let _server = deployment.serve(PORT);
     let mark = format!("electron_test_monitor_{}", std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos());
     let signup = |name: &str| {
@@ -2155,7 +2154,7 @@ fn every_answer_is_protected_named_and_a_large_one_compressed() {
     let deployment = Deployment::new("outer");
     deployment.schema(include_str!("../schema.json"));
     deployment.access(include_str!("../access.json"));
-    deployment.api(include_str!("../api.json"));
+    deployment.api(include_str!("../src/core/api.json"));
     let _server = deployment.serve(PORT);
     let gzip = [("Accept-Encoding", "gzip")];
     for path in ["/health", "/nothing", "/page/api", "/openapi.json"] {
@@ -2202,10 +2201,13 @@ fn the_schema_plan_shows_what_a_start_would_change() {
         (output.status.code(), String::from_utf8_lossy(&output.stdout).to_string(), String::from_utf8_lossy(&output.stderr).to_string())
     };
     let (code, out, _) = run("schema-plan");
-    assert!(code == Some(0) && out.contains("schema plan: a start would change 1 (nothing is applied now):") && out.contains(&format!("CREATE TABLE \"{name}\"")), "{out}");
+    assert!(code == Some(0) && out.contains("schema plan: a start would change 2 (nothing is applied now):") && out.contains(&format!("CREATE TABLE \"{name}\"")), "{out}");
     assert_eq!(sql(&format!("SELECT count(*) FROM information_schema.tables WHERE table_name = '{name}'")), ["0"]);
     let (code, _, error) = run("plan");
     assert!(code == Some(1) && error.contains("'plan' is not a command"), "{error}");
+    // `electron core` prints what every project inherits: Electron's tables, routes and access
+    let (code, out, _) = run("core");
+    assert!(code == Some(0) && out.contains("# schema.json") && out.contains(r#""users": {"#) && out.contains("# api.json") && out.contains(r#""GET /health":"#) && out.contains("# access.json") && out.contains(r#""GET /my/profile":"#), "{out}");
 }
 
 // A read's JSON is written by Electron from the bytes Postgres sends, not by Postgres. For every
@@ -2219,7 +2221,7 @@ fn a_row_is_written_as_postgres_would_write_it() {
     let deployment = Deployment::new("types");
     let mut all = vec![column("id", "bigint", true, None)];
     all.extend(columns.iter().map(|(name, datatype)| column(name, datatype, false, None)));
-    deployment.schema(&schema(false, json!({TABLE: table(all)})).to_string());
+    deployment.schema(&schema(json!({TABLE: table(all)})).to_string());
     let mut access: Value = serde_json::from_str(ACCESS_EMPTY).unwrap();
     access["GET /public/object-read/{table}"] = json!({TABLE: {"blocked_column": []}});
     deployment.access(&access.to_string());
@@ -2301,7 +2303,7 @@ fn rows_are_written_later_where_the_access_file_buffers_the_table() {
     const PORT: u16 = 8081;
     let deployment = Deployment::new("buffer");
     deployment.schema(include_str!("../schema.json"));
-    let mut access: Value = serde_json::from_str(include_str!("../access.json")).unwrap();
+    let mut access: Value = access_whole();
     // as shipped the table `test` may be written later through every create route
     for route in ["POST /public/object-create/{table}", "POST /my/object-create/{table}", "POST /admin/object-create/{table}"] {
         assert_eq!(access[route]["test"]["buffer_rows"], json!(100), "{route}");

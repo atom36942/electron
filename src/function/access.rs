@@ -177,11 +177,6 @@ fn is_users_shown(key: &str, table: &str) -> bool {
 
 pub type Access = BTreeMap<String, BTreeMap<String, Rule>>;
 
-pub fn read(path: &str, schema: &Schema) -> Result<Access, Vec<String>> {
-    let text = std::fs::read_to_string(path).map_err(|error| vec![format!("'{path}' cannot be read: {error}")])?;
-    parse(&text, schema).map_err(|errors| errors.into_iter().map(|error| format!("'{path}': {error}")).collect())
-}
-
 pub fn parse(text: &str, schema: &Schema) -> Result<Access, Vec<String>> {
     let entries: BTreeMap<String, serde_json::Value> = serde_json::from_str(text).map_err(|error| vec![format!("not a valid access file: {error}")])?;
     let mut access = Access::new();
@@ -387,7 +382,7 @@ mod tests {
     use super::*;
 
     fn schema() -> Schema {
-        crate::postgres::schema::read(include_str!("../../schema.json")).expect("the repo's schema.json is accepted")
+        crate::postgres::schema::read(&crate::core::repo_schema()).expect("the repo's schema.json is accepted")
     }
 
     fn refused(text: &str) -> Vec<String> {
@@ -398,7 +393,7 @@ mod tests {
     // columns the file names; `users` there is only what a relation may bring, and has no owner.
     #[test]
     fn a_table_written_under_an_object_route_is_reached() {
-        let text = include_str!("../../access.json").replace(r#""GET /my/object-read/{table}":              {"test": {"blocked_column": [], "owner_column": ["created_by_id"]}}"#, r#""GET /my/object-read/{table}": {"message": {"blocked_column": ["description"], "owner_column": ["received_by_id", "created_by_id"]}, "users": {"blocked_column": ["password", "email"]}}"#);
+        let text = crate::core::repo_access().replace(r#""GET /my/object-read/{table}":{"test":{"blocked_column":[],"owner_column":["created_by_id"]}}"#, r#""GET /my/object-read/{table}": {"message": {"blocked_column": ["description"], "owner_column": ["received_by_id", "created_by_id"]}, "users": {"blocked_column": ["password", "email"]}}"#);
         let (schema, access) = (schema(), parse(&text, &schema()).expect("the changed file is accepted"));
         let tables = read_tables(&access, &schema, MY_OBJECT_READ, Some(USERS_ACTIVE_ONLY));
         // whose row it is: what the file names for the table under that route, in its order
@@ -417,26 +412,26 @@ mod tests {
     // deactivated user. Where they are shown, the file says which columns, and only that way.
     #[test]
     fn users_are_shown_to_others_by_the_columns_allowed() {
-        let (schema, access) = (schema(), parse(include_str!("../../access.json"), &schema()).expect("the repo's access.json is accepted"));
+        let (schema, access) = (schema(), parse(&crate::core::repo_access(), &schema()).expect("the repo's access.json is accepted"));
         let only = |route: &str| READ_ROUTE.iter().find(|(key, _)| *key == route).unwrap().1;
         assert!(read_tables(&access, &schema, PUBLIC_USER_READ, only(PUBLIC_USER_READ)).is_empty());
         let tables = read_tables(&access, &schema, PRIVATE_USER_READ, only(PRIVATE_USER_READ));
         assert_eq!(tables[TABLE_USERS].column.iter().map(|(name, _)| name.as_str()).collect::<Vec<_>>(), ["id", "username", "name"]);
         assert_eq!(tables[TABLE_USERS].only, Some(USERS_ACTIVE_ONLY));
 
-        let with = |rule: &str| include_str!("../../access.json").replace(r#"{"users": {"allowed_column": ["id", "username", "name"]}}"#, rule);
+        let with = |rule: &str| crate::core::repo_access().replace(r#"{"users":{"allowed_column":["id","username","name"]}}"#, rule);
         assert_eq!(refused(&with(r#"{"users": {"blocked_column": ["password"]}}"#)), ["'GET /private/user-read': table 'users' is shown to others here: it names allowed_column, the only columns answered, and no blocked_column"]);
         assert_eq!(refused(&with(r#"{"users": {"allowed_column": ["id", "password", "nothing", "id"]}}"#)), ["'GET /private/user-read': table 'users' has no column 'nothing'", "'GET /private/user-read': table 'users' allows 'id' twice"]);
         assert_eq!(refused(&with(r#"{"users": {"allowed_column": ["id", "password"]}}"#)), ["'GET /private/user-read': table 'users' must block 'password' (it has its own route)"]);
         // anywhere else a table names what is blocked
-        assert_eq!(refused(&include_str!("../../access.json").replace(r#""GET /admin/user-read":                     {"users": {"blocked_column": ["password"]}}"#, r#""GET /admin/user-read": {"users": {"allowed_column": ["id"]}}"#)), ["'GET /admin/user-read': table 'users' names blocked_column, and no allowed_column (which is for 'users' under a /public or /private route)"]);
+        assert_eq!(refused(&crate::core::repo_access().replace(r#""GET /admin/user-read":{"users":{"blocked_column":["password"]}}"#, r#""GET /admin/user-read": {"users": {"allowed_column": ["id"]}}"#)), ["'GET /admin/user-read': table 'users' names blocked_column, and no allowed_column (which is for 'users' under a /public or /private route)"]);
     }
 
     // The repo's access.json: the owner changes their login name, name, email and mobile, an admin
     // also the parent, and nobody reads the password.
     #[test]
     fn the_repo_file_gives_the_users_routes_their_columns() {
-        let (schema, access) = (schema(), parse(include_str!("../../access.json"), &schema()).expect("the repo's access.json is accepted"));
+        let (schema, access) = (schema(), parse(&crate::core::repo_access(), &schema()).expect("the repo's access.json is accepted"));
         let names = |route: &str| users_update_column(&access, &schema, route).into_iter().map(|(name, _)| name).collect::<Vec<_>>();
         assert_eq!(names(MY_PROFILE_UPDATE), ["username", "name", "email", "mobile"]);
         assert_eq!(names(ADMIN_USER_UPDATE), ["username", "name", "email", "mobile", "parent_id"]);
@@ -448,7 +443,7 @@ mod tests {
     // A project blocks more: a column of its own is then not read, and not taken by the update.
     #[test]
     fn a_project_blocks_more_columns_and_tables_are_closed_unless_written() {
-        let text = include_str!("../../access.json").replace(r#""GET /admin/user-read":                     {"users": {"blocked_column": ["password"]}}"#, r#""GET /admin/user-read": {"users": {"blocked_column": ["password", "mobile"]}, "message": {"blocked_column": []}}"#).replace(r#"["parent_id", "password", "role", "#, r#"["parent_id", "username", "email", "password", "role", "#);
+        let text = crate::core::repo_access().replace(r#""GET /admin/user-read":{"users":{"blocked_column":["password"]}}"#, r#""GET /admin/user-read": {"users": {"blocked_column": ["password", "mobile"]}, "message": {"blocked_column": []}}"#).replace(r#"["parent_id","password","role","#, r#"["parent_id", "username", "email", "password", "role", "#);
         let (schema, access) = (schema(), parse(&text, &schema()).expect("the changed file is accepted"));
         assert_eq!(users_update_column(&access, &schema, MY_PROFILE_UPDATE).into_iter().map(|(name, _)| name).collect::<Vec<_>>(), ["name", "mobile"]);
         let tables = read_tables(&access, &schema, ADMIN_USER_READ, None);
@@ -478,7 +473,7 @@ mod tests {
                 "'GET /admin/object-export/{table}': table 'users' is not read through this route (it has its own routes)",
             ]
         );
-        assert_eq!(refused(&include_str!("../../access.json").replace(r#""GET /my/profile":                          {"users": {"blocked_column": ["password"]}}"#, r#""GET /my/profile": {}, "GET /health": {}"#)), ["entry 'GET /health' has no route that takes one (GET /public/user-read, GET /public/object-read/{table}, GET /public/object-group/{table}, GET /public/object-export/{table}, POST /public/object-create/{table}, GET /private/user-read, GET /private/object-read/{table}, GET /private/object-group/{table}, GET /private/object-export/{table}, GET /my/profile, PUT /my/profile-update, GET /my/object-read/{table}, GET /my/object-group/{table}, GET /my/object-export/{table}, POST /my/object-create/{table}, PUT /my/object-update/{table}, DELETE /my/object-delete/{table}, GET /admin/user-read, PUT /admin/user-update, GET /admin/object-read/{table}, GET /admin/object-group/{table}, GET /admin/object-export/{table}, POST /admin/object-create/{table}, PUT /admin/object-update/{table}, DELETE /admin/object-delete/{table}, POST /admin/object-import-create/{table}, PUT /admin/object-import-update/{table}, POST /admin/object-import-delete/{table})", "'GET /my/profile': table 'users' has no entry"]);
+        assert_eq!(refused(&crate::core::repo_access().replace(r#""GET /my/profile":{"users":{"blocked_column":["password"]}}"#, r#""GET /my/profile": {}, "GET /health": {}"#)), ["entry 'GET /health' has no route that takes one (GET /public/user-read, GET /public/object-read/{table}, GET /public/object-group/{table}, GET /public/object-export/{table}, POST /public/object-create/{table}, GET /private/user-read, GET /private/object-read/{table}, GET /private/object-group/{table}, GET /private/object-export/{table}, GET /my/profile, PUT /my/profile-update, GET /my/object-read/{table}, GET /my/object-group/{table}, GET /my/object-export/{table}, POST /my/object-create/{table}, PUT /my/object-update/{table}, DELETE /my/object-delete/{table}, GET /admin/user-read, PUT /admin/user-update, GET /admin/object-read/{table}, GET /admin/object-group/{table}, GET /admin/object-export/{table}, POST /admin/object-create/{table}, PUT /admin/object-update/{table}, DELETE /admin/object-delete/{table}, POST /admin/object-import-create/{table}, PUT /admin/object-import-update/{table}, POST /admin/object-import-delete/{table})", "'GET /my/profile': table 'users' has no entry"]);
     }
 
     // A deployment whose schema has no `users` table: the four entries are there and empty.
@@ -486,7 +481,7 @@ mod tests {
     fn without_a_users_table_the_entries_are_empty() {
         let schema = crate::postgres::schema::read(r#"{"control": {"extension": [], "is_updated_at_set": false, "is_truncate_disabled": false, "is_root_user_set": false}, "table": {}, "sql": {}}"#).expect("an empty schema is accepted");
         assert!(parse(EMPTY, &schema).is_ok());
-        assert!(parse(include_str!("../../access.json"), &schema).err().unwrap().contains(&"'GET /private/user-read': table 'users' is not in 'schema.json'".to_string()));
+        assert!(parse(&crate::core::repo_access(), &schema).err().unwrap().contains(&"'GET /private/user-read': table 'users' is not in 'schema.json'".to_string()));
     }
 
     // Whose row it is: named for every table under a /my object route, a bigint column of it,

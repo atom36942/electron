@@ -1,5 +1,6 @@
 mod config;
 mod constant;
+mod core;
 mod function;
 mod load;
 mod postgres;
@@ -43,11 +44,18 @@ pub type App = Arc<AppState>;
 
 #[tokio::main]
 async fn main() {
-    // `electron` serves; `electron schema-plan` shows what a start would change in the database and ends
+    // `electron` serves; `electron schema-plan` shows what a start would change in the database and
+    // ends; `electron core` prints the three files every project inherits and ends
     let is_schema_plan = match std::env::args().nth(1).as_deref() {
         None => false,
         Some(constant::COMMAND_SCHEMA_PLAN) => true,
-        Some(other) => stop(&[format!("'{other}' is not a command: start with no word to serve, or with '{}' to see what a start would change in the database", constant::COMMAND_SCHEMA_PLAN)]),
+        Some(constant::COMMAND_CORE) => {
+            for (name, text) in [(constant::SCHEMA_FILE, core::SCHEMA), (constant::API_FILE, core::API), (constant::ACCESS_FILE, core::ACCESS)] {
+                println!("# {name}: what Electron {} holds, which every project inherits\n{}\n", env!("CARGO_PKG_VERSION"), text.trim_end());
+            }
+            return;
+        }
+        Some(other) => stop(&[format!("'{other}' is not a command: start with no word to serve, with '{}' to see what a start would change in the database, or with '{}' to see what every project inherits", constant::COMMAND_SCHEMA_PLAN, constant::COMMAND_CORE)]),
     };
     // 1. the settings
     let load::Loaded { config, source, postgres_schema, api, access, signup_role } = match load::read(&router::keys()) {

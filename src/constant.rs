@@ -2,6 +2,7 @@
 
 // the one word Electron may be started with: it shows what a start would change in the database, and ends
 pub const COMMAND_SCHEMA_PLAN: &str = "schema-plan";
+pub const COMMAND_CORE: &str = "core";
 pub const PORT: u16 = 3000;
 // The host sets the port through this environment variable (Azure and others do).
 pub const PORT_ENV: &str = "PORT";
@@ -177,11 +178,6 @@ pub const LOG_RETENTION_BATCH_ROWS: i64 = 10_000;
 pub const LOG_TABLE: &str = "log_api";
 // the code of each method in `log_api.method`; HEAD is logged as the GET it is answered by
 pub const LOG_METHOD: [(&str, i16); 5] = [("GET", 1), ("POST", 2), ("PUT", 3), ("PATCH", 4), ("DELETE", 5)];
-// what a line holds, as `schema.json` must list it
-pub const LOG_COLUMN: [(&str, &str); 9] = [("request_id", "text"), ("created_at", "timestamptz"), ("created_by_id", "bigint"), ("api_id", "smallint"), ("method", "smallint"), ("status_code", "smallint"), ("response_time_ms", "integer"), ("ip_address", "text"), ("error", "text")];
-
-// the routes that read the log: each needs the table while it is on
-pub const LOG_READ_ROUTE: [&str; 2] = ["GET /my/api-usage", "GET /admin/monitor"];
 
 // read: a route that reads rows of a table
 pub const READ_LIMIT_DEFAULT: usize = 100;
@@ -194,9 +190,6 @@ pub const READ_LIST_MAX: usize = 1000;
 pub const READ_RELATION_MAX: usize = 5;
 pub const READ_RELATION_ROWS_DEFAULT: usize = 10;
 pub const READ_RELATION_ROWS_MAX: usize = 100;
-// messages: the table the message routes use, and the columns they need in it
-pub const MESSAGE_TABLE: &str = "message";
-pub const MESSAGE_COLUMN: [(&str, &str); 9] = [("id", "bigint"), ("created_at", "timestamptz"), ("created_by_id", "bigint"), ("updated_by_id", "bigint"), ("received_by_id", "bigint"), ("description", "text"), ("read_at", "timestamptz"), ("is_creator_deleted", "boolean"), ("is_receiver_deleted", "boolean")];
 // import: a CSV file whose rows are created, changed or removed in one call. The most rows and
 // the largest body one call may hold (the body limit of every other route stays as it is), and
 // the name of the table the file is loaded into before its rows are written, gone with the call.

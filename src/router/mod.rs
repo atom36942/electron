@@ -716,9 +716,9 @@ mod tests {
     // a blocked one never is.
     #[test]
     fn an_admin_changes_every_users_column_that_is_not_blocked() {
-        let text = include_str!("../../schema.json").replace(r#"{"name": "parent_id", "datatype": "bigint","#, r#"{"name": "city", "datatype": "text", "is_not_null": false, "default": null, "identity": null, "old_name": null}, {"name": "tags", "datatype": "text[]", "is_not_null": false, "default": null, "identity": null, "old_name": null}, {"name": "parent_id", "datatype": "bigint","#);
+        let text = crate::core::repo_schema().replace(r#"{"name":"parent_id","datatype":"bigint","#, r#"{"name": "city", "datatype": "text", "is_not_null": false, "default": null, "identity": null, "old_name": null}, {"name": "tags", "datatype": "text[]", "is_not_null": false, "default": null, "identity": null, "old_name": null}, {"name": "parent_id", "datatype": "bigint","#);
         let schema = crate::postgres::schema::read(&text).expect("the schema with two more columns is accepted");
-        let access = crate::function::access::parse(include_str!("../../access.json"), &schema).expect("the repo's access.json is accepted");
+        let access = crate::function::access::parse(&crate::core::repo_access(), &schema).expect("the repo's access.json is accepted");
         let fields = users_update_fields(&schema, &access, crate::function::access::ADMIN_USER_UPDATE, &[USER_ID]);
         let kind = |name: &str| fields.iter().find(|field| field.name == name).map(|field| field.kind);
         assert!(kind("id") == Some(Kind::Int) && fields[0].is_required);

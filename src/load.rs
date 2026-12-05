@@ -1,9 +1,10 @@
-// Loads the settings declared in `config.rs`, and the three files beside them: `schema.json`, `api.json` and `access.json`.
+// Loads the settings declared in `config.rs`, and the project's three files beside them: `schema.json`,
+// `api.json` and `access.json`, each laid on Electron's own (`core`) before it is read and checked.
 
 use std::collections::BTreeMap;
 
 use crate::config::Config;
-use crate::constant::{PAGE_NAME, ROOT_PAGE_NONE, MESSAGE_COLUMN, MESSAGE_TABLE, CACHE_TTL_SEC_MAX, API_FILE, API_METHOD, ENV_FILE, LOG_COLUMN, LOG_READ_ROUTE, LOG_TABLE, ENV_KEY_PREFIX, ROOT_USER_PASSWORD_LENGTH_MIN, ROOT_USER_ROLE, SCHEMA_FILE, SIGNUP_ROLE_NONE, TOKEN_SECRET_KEY_LENGTH_MIN};
+use crate::constant::{PAGE_NAME, ROOT_PAGE_NONE, CACHE_TTL_SEC_MAX, API_FILE, API_METHOD, ENV_FILE, ENV_KEY_PREFIX, ROOT_USER_PASSWORD_LENGTH_MIN, ROOT_USER_ROLE, SCHEMA_FILE, SIGNUP_ROLE_NONE, TOKEN_SECRET_KEY_LENGTH_MIN};
 use crate::router::middleware::{Api, Entry, UserCheckMode};
 use crate::postgres::schema::{self, Schema};
 
@@ -45,9 +46,7 @@ pub fn read(route_keys: &[String]) -> Result<Loaded, Vec<String>> {
     let (config, signup_role) = check(pairs)?;
     let postgres_schema = schema_read(SCHEMA_FILE)?;
     let api = api_read(API_FILE, route_keys)?;
-    log_check(&api, &postgres_schema)?;
-    message_check(&api, &postgres_schema)?;
-    let access = crate::function::access::read(crate::constant::ACCESS_FILE, &postgres_schema)?;
+    let access = access_read(crate::constant::ACCESS_FILE, &postgres_schema)?;
     Ok(Loaded { config, source, postgres_schema, api, access, signup_role })
 }
 
@@ -166,37 +165,6 @@ fn check(pairs: Vec<(String, String)>) -> Result<(Config, Vec<i16>), Vec<String>
     }, signup_role))
 }
 
-// A route that is logged needs the table its lines go to, with the columns a line holds; so does
-// a route that reads the log (`monitor.rs`) while it is on.
-fn log_check(api: &Api, schema: &Schema) -> Result<(), Vec<String>> {
-    let is_read = api.iter().any(|(key, entry)| entry.is_active && LOG_READ_ROUTE.contains(&key.as_str()));
-    if !is_read && !api.values().any(|entry| entry.is_log) {
-        return Ok(());
-    }
-    let columns = schema.table.get(LOG_TABLE).map(|table| &table.column);
-    let errors: Vec<String> = LOG_COLUMN
-        .iter()
-        .filter(|(name, datatype)| !columns.is_some_and(|columns| columns.iter().any(|column| &column.name == name && &column.datatype == datatype)))
-        .map(|(name, datatype)| format!("'{API_FILE}': a route has is_log true or reads the log, so '{SCHEMA_FILE}' needs table '{LOG_TABLE}' with column '{name}' of datatype {datatype}"))
-        .collect();
-    if errors.is_empty() { Ok(()) } else { Err(errors) }
-}
-
-// A message route that is on needs the table the messages are kept in, with the columns the
-// routes use; a project without messages switches the routes off (`is_active`).
-fn message_check(api: &Api, schema: &Schema) -> Result<(), Vec<String>> {
-    if !api.iter().any(|(key, entry)| entry.is_active && key.split_once(' ').is_some_and(|(_, path)| path.starts_with("/my/message-"))) {
-        return Ok(());
-    }
-    let columns = schema.table.get(MESSAGE_TABLE).map(|table| &table.column);
-    let errors: Vec<String> = MESSAGE_COLUMN
-        .iter()
-        .filter(|(name, datatype)| !columns.is_some_and(|columns| columns.iter().any(|column| &column.name == name && &column.datatype == datatype)))
-        .map(|(name, datatype)| format!("'{API_FILE}': a message route is active, so '{SCHEMA_FILE}' needs table '{MESSAGE_TABLE}' with column '{name}' of datatype {datatype}"))
-        .collect();
-    if errors.is_empty() { Ok(()) } else { Err(errors) }
-}
-
 // A JSON key that may be null must still be written: without this, a missing key would read as null.
 pub fn written<'de, D: serde::Deserializer<'de>, T: serde::Deserialize<'de>>(deserializer: D) -> Result<Option<T>, D::Error> {
     <Option<T> as serde::Deserialize>::deserialize(deserializer)
@@ -204,12 +172,23 @@ pub fn written<'de, D: serde::Deserializer<'de>, T: serde::Deserialize<'de>>(des
 
 fn schema_read(path: &str) -> Result<Schema, Vec<String>> {
     let text = std::fs::read_to_string(path).map_err(|error| vec![format!("'{path}' cannot be read: {error}")])?;
-    schema::read(&text).map_err(|errors| errors.into_iter().map(|error| format!("'{path}': {error}")).collect())
+    crate::core::schema(&text).and_then(|whole| schema::read(&whole)).map_err(|errors| named(path, errors))
+}
+
+fn access_read(path: &str, schema: &Schema) -> Result<crate::function::access::Access, Vec<String>> {
+    let text = std::fs::read_to_string(path).map_err(|error| vec![format!("'{path}' cannot be read: {error}")])?;
+    crate::core::access(&text).and_then(|whole| crate::function::access::parse(&whole, schema)).map_err(|errors| named(path, errors))
+}
+
+// Every problem of a file says which file.
+fn named(path: &str, errors: Vec<String>) -> Vec<String> {
+    errors.into_iter().map(|error| format!("'{path}': {error}")).collect()
 }
 
 fn api_read(path: &str, route_keys: &[String]) -> Result<Api, Vec<String>> {
     let text = std::fs::read_to_string(path).map_err(|error| vec![format!("'{path}' cannot be read: {error}")])?;
-    let entries: BTreeMap<String, serde_json::Value> = serde_json::from_str(&text).map_err(|error| vec![format!("'{path}' is not a valid api file: {error}")])?;
+    let whole = crate::core::api(&text).map_err(|errors| named(path, errors))?;
+    let entries: BTreeMap<String, serde_json::Value> = serde_json::from_str(&whole).map_err(|error| vec![format!("'{path}' is not a valid api file: {error}")])?;
     let mut api = Api::new();
     let mut errors = Vec::new();
     // Each entry is read alone, so a wrong one is named by its route.
@@ -445,7 +424,7 @@ mod tests {
     // /my is the logged-in user: every route under it needs the access token.
     #[test]
     fn every_my_route_needs_a_token() {
-        let entries: BTreeMap<String, Entry> = serde_json::from_str(include_str!("../api.json")).unwrap();
+        let entries: BTreeMap<String, Entry> = serde_json::from_str(&crate::core::repo_api()).unwrap();
         for (key, entry) in entries.iter().filter(|(key, _)| key.split_once(' ').is_some_and(|(_, path)| path.starts_with("/my/"))) {
             assert!(entry.is_token, "{key}");
         }
@@ -454,6 +433,6 @@ mod tests {
     // The api.json of this repo matches the routes of this build.
     #[test]
     fn the_repo_api_file_matches_the_routes() {
-        assert!(api(include_str!("../api.json"), &crate::router::keys().iter().map(String::as_str).collect::<Vec<_>>()).is_empty());
+        assert!(api(&crate::core::repo_api(), &crate::router::keys().iter().map(String::as_str).collect::<Vec<_>>()).is_empty());
     }
 }
