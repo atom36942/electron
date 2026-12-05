@@ -2,7 +2,13 @@
 
 A small, fast server for a Postgres database, written in Rust. One server and one database, nothing else: no Redis, no queue, no cloud service.
 
-It gives you users with login, routes you can lock by token, role and permission, a database that is built from one file, and three tools in the browser. You build a project on it with files: your tables, your routes in SQL, your pages. You write no Rust, until a route needs what Postgres cannot do: then you add that route in Rust and Electron stays a library at a version.
+| | |
+|---|---|
+| **What you get** | Users with login, roles and permissions; read, filter, group, export, create, update, delete and import on any table; messages; an API log; three tools in the browser |
+| **What you write** | Four JSON files and your pages. A route of your own is one SQL file, or a function in Rust when Postgres cannot do the work |
+| **What you never do** | Touch Electron's code. An upgrade is a version number |
+| **How fast** | About 48,000 reads and 19,000 writes a second on one laptop; starts in 0.1 s; 32 MB idle |
+| **Where to read** | [GUIDE.md](GUIDE.md) to build a project (your AI agent reads it with `electron guide`); [AGENTS.md](AGENTS.md) for Electron itself |
 
 ## Start a project
 
@@ -13,7 +19,7 @@ You need Rust (to install the program once) and a Postgres database.
 1. Install Electron at a version:
 
 ```bash
-cargo install --git https://github.com/atom36942/electron --tag v3.0.0 electron
+cargo install --git https://github.com/atom36942/electron --tag v3.1.0 electron
 ```
 
 2. Make a folder for the project with these files (this repo's own `schema.json`, `meta.json`, `api.json` and `access.json` are an empty project to copy from):
@@ -209,7 +215,7 @@ Write a route in SQL whenever one statement does the job. When it cannot (a call
 ```toml
 # Cargo.toml
 [dependencies]
-electron = { git = "https://github.com/atom36942/electron", tag = "v3.0.0" }
+electron = { git = "https://github.com/atom36942/electron", tag = "v3.1.0" }
 ```
 
 ```rust

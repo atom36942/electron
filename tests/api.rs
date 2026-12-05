@@ -165,6 +165,10 @@ fn api_unlogged() -> String {
         entry["is_log"] = json!(false);
         // and the message routes off, which need the table `message`; the test of them switches them on
         // (and the two that read the log, which need the table `log_api`)
+        // the two shared group routes ship kept for a few seconds; the tests read a count right after a write
+        if key.ends_with("/public/object-group/{table}") || key.ends_with("/private/object-group/{table}") {
+            entry["cache"] = Value::Null;
+        }
         // the public object routes ship switched off (nothing is open to anyone by accident); the tests call them
         if key.contains(" /public/object-") {
             entry["is_active"] = json!(true);
