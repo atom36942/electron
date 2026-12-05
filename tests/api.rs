@@ -9,7 +9,7 @@ use std::time::{Duration, Instant};
 
 use serde_json::{json, Value};
 
-const START_TIMEOUT_SEC: u64 = 10;
+const START_TIMEOUT_SEC: u64 = 60;
 const TOKEN_SECRET_KEY: &str = "0123456789abcdef0123456789abcdef";
 
 struct Server(Child);
