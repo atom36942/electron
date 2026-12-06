@@ -202,7 +202,7 @@ Anything that is not a table, a route or access is a key here; a project never n
 
 ```json
 {
-  "GET /private/object-read/{table}":   {"access": {"task": {"blocked_column": []}, "task_comment": {"blocked_column": []}, "users": {"allowed_column": ["id", "name"]}}},
+  "GET /private/object-read/{table}":   {"access": {"task": {"allowed_column": ["id", "title", "status"]}, "task_comment": {"blocked_column": []}, "users": {"allowed_column": ["id", "name"]}}},
   "GET /my/object-read/{table}":        {"access": {"task": {"blocked_column": [], "owner_column": ["created_by_id"]}}},
   "POST /my/object-create/{table}":     {"access": {"task": {"blocked_column": ["status"]}}},
   "PUT /my/object-update/{table}":      {"access": {"task": {"blocked_column": [], "owner_column": ["created_by_id"]}}},
@@ -216,10 +216,14 @@ Anything that is not a table, a route or access is a key here; a project never n
 
 | Key | Where | Meaning |
 |---|---|---|
-| `blocked_column` | Every table, `[]` for none (not `users` where `allowed_column` applies) | Never answered on a read; refused on a write (400 `'<column>' is not accepted`). Other columns, later ones too, are open. Delete, deactivate, activate: `[]` |
-| `allowed_column` | Only `users`, under the routes below | The only columns answered or taken; a new `users` column is closed until listed |
+| `allowed_column` | Each table names exactly one of the two (`users`: the one the table below says) | The only columns answered or taken; a column added later is closed until listed |
+| `blocked_column` | | Every column but these (`[]` for none); a column added later is open. Delete, deactivate, activate: `[]` |
 | `owner_column` | Mandatory (1 or more) for each table under a `/my` read, group, export, update, deactivate, delete; refused elsewhere | `bigint` columns saying whose row it is (`["created_by_id", "assigned_to_id"]`). The row is the caller's when the column used (first, or `owner=`) holds their id |
 | `buffer_rows` | Optional, under a create route | Allows `mode=buffer` (`electron guide write`); this many waiting rows are written at once (1 to 10000) |
+
+A column not open is never answered, asked for, filtered, ordered, grouped or reached by a relation (400 `column '<column>' cannot be read`), and refused on a write (400 `'<column>' is not accepted`). Both keys or neither on a table stops the start. Rule of thumb:
+- shared or public reads showing a few columns: `allowed_column` (safe as columns are added);
+- own rows (`/my`) and admin: `blocked_column`.
 
 `users` is written both ways:
 

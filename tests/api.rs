@@ -1613,6 +1613,88 @@ fn a_table_is_read_where_its_access_writes_it() {
     sql(&format!("BEGIN; ALTER TABLE users DISABLE TRIGGER electron_delete_disabled; DELETE FROM users WHERE id IN ({first_id}, {second_id}); ALTER TABLE users ENABLE TRIGGER electron_delete_disabled; COMMIT"));
 }
 
+// A table that names `allowed_column` under a route is answered and taken by those columns alone,
+// on every kind of route, as one that names `blocked_column` is by all but those: a column not
+// listed is not answered, cannot be asked for, filtered, ordered, grouped or reached by a
+// relation, and is refused when sent.
+#[test]
+fn a_table_that_allows_columns_is_answered_and_taken_by_those_alone() {
+    const PORT: u16 = 8098;
+    let deployment = Deployment::new("object_allowed");
+    deployment.schema(SCHEMA_EMPTY);
+    let mut access: Value = access_whole();
+    access["GET /private/object-read/{table}"] = json!({"message": {"blocked_column": []}, "test": {"allowed_column": ["id", "title", "created_by_id"]}});
+    access["GET /admin/object-read/{table}"] = json!({"test": {"allowed_column": ["id", "title", "code"]}});
+    access["GET /admin/object-group/{table}"] = json!({"test": {"allowed_column": ["code", "type"]}});
+    access["GET /admin/object-export/{table}"] = json!({"test": {"allowed_column": ["id", "title"]}});
+    access["POST /admin/object-create/{table}"] = json!({"test": {"allowed_column": ["title", "code", "type"]}});
+    access["PUT /admin/object-update/{table}"] = json!({"test": {"allowed_column": ["title"]}});
+    access["POST /admin/object-import-create/{table}"] = json!({"test": {"allowed_column": ["title", "code"]}});
+    access["PUT /admin/object-import-update/{table}"] = json!({"test": {"allowed_column": ["title"]}});
+    deployment.access(&access.to_string());
+    let mut api: Value = serde_json::from_str(&api_unlogged()).unwrap();
+    for route in ["POST /admin/object-import-create/{table}", "PUT /admin/object-import-update/{table}"] {
+        api[route]["rate_limit"] = Value::Null;
+    }
+    deployment.api(&api.to_string());
+    let _server = deployment.serve(PORT);
+    let mark = format!("electron_test_allowed_{}", std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos());
+    let admin = root_token(PORT);
+    let (code, pair) = call(PORT, "POST", "/signup", None, json!({"username": mark, "password": "password-1", "role": 2}));
+    assert_eq!(code, 200, "{pair}");
+    let user = pair["message"]["access_token"].as_str().unwrap().to_string();
+    let user_id = call(PORT, "GET", "/my/profile", Some(&user), Value::Null).1["message"]["id"].as_i64().unwrap();
+    let marked = format!(r#"[["code","=","{mark}"]]"#);
+
+    // create: the columns listed are taken, any other refused; the row comes back as the admin reads it
+    let (code, row) = call(PORT, "POST", "/admin/object-create/test", Some(&admin), json!({"title": "one", "code": mark, "type": 1}));
+    assert_eq!(code, 200, "{row}");
+    assert_eq!(row["message"].as_object().unwrap().keys().collect::<Vec<_>>(), ["id", "code", "title"], "{row}");
+    let id = row["message"]["id"].as_i64().unwrap();
+    assert_eq!(refused(PORT, "POST", "/admin/object-create/test", Some(&admin), json!({"title": "x", "rating": 4})), (400, "'rating' is not accepted".to_string()));
+    // update: the same
+    assert_eq!(call(PORT, "PUT", "/admin/object-update/test", Some(&admin), json!({"id": id, "title": "one changed"})).0, 200);
+    assert_eq!(refused(PORT, "PUT", "/admin/object-update/test", Some(&admin), json!({"id": id, "code": "x"})), (400, "'code' is not accepted".to_string()));
+    // imports: the file's first line names only columns listed
+    let file = |method: &str, action: &str, csv: &str| {
+        let (code, text) = send(PORT, method, &format!("/admin/object-import-{action}/test"), &[("Authorization", &format!("Bearer {admin}")), ("Content-Type", "text/csv")], csv);
+        (code, serde_json::from_str::<Value>(&text).unwrap_or_else(|_| panic!("not JSON: {text}"))["message"].clone())
+    };
+    assert_eq!(file("POST", "create", &format!("title,code\ntwo,{mark}\n")), (200, json!({"created": 1})));
+    assert_eq!(file("POST", "create", &format!("title,code,rating\nthree,{mark},1\n")), (400, json!("'rating' is not accepted")));
+    assert_eq!(file("PUT", "update", &format!("id,title\n{id},one again\n")), (200, json!({"updated": 1})));
+    assert_eq!(file("PUT", "update", &format!("id,code\n{id},x\n")), (400, json!("'code' is not accepted")));
+
+    // read: only the columns listed are answered; one not listed cannot be asked for, filtered or ordered by
+    let (code, found) = call(PORT, "GET", &with_query("/admin/object-read/test", &[("filter", &marked), ("order", "id asc")]), Some(&admin), Value::Null);
+    assert_eq!((code, &found["message"]["rows"][0]), (200, &json!({"id": id, "title": "one again", "code": mark})), "{found}");
+    let read = |query: &[(&str, &str)]| refused(PORT, "GET", &with_query("/admin/object-read/test", query), Some(&admin), Value::Null);
+    assert_eq!(read(&[("column", "id,rating")]), (400, "column 'rating' cannot be read".to_string()));
+    assert_eq!(read(&[("filter", r#"[["rating","=",1]]"#)]), (400, "column 'rating' cannot be read".to_string()));
+    assert_eq!(read(&[("order", "rating")]), (400, "column 'rating' cannot be read".to_string()));
+    // group and export: the same
+    let (code, groups) = call(PORT, "GET", &with_query("/admin/object-group/test", &[("filter", &marked), ("group", "code")]), Some(&admin), Value::Null);
+    assert_eq!((code, groups["message"]["rows"].clone()), (200, json!([{"code": mark, "count": 2}])));
+    assert_eq!(refused(PORT, "GET", "/admin/object-group/test?group=status", Some(&admin), Value::Null), (400, "column 'status' cannot be read".to_string()));
+    let (code, csv) = send(PORT, "GET", &with_query("/admin/object-export/test", &[("filter", &format!(r#"[["id","=",{id}]]"#))]), &[("Authorization", &format!("Bearer {admin}"))], "");
+    assert_eq!((code, csv), (200, format!("id,title\n{id},one again\n")));
+    assert_eq!(refused(PORT, "GET", "/admin/object-export/test?column=code", Some(&admin), Value::Null), (400, "column 'code' cannot be read".to_string()));
+
+    // a relation reaches the table by the columns listed there, and no other
+    sql(&format!("UPDATE test SET created_by_id = {user_id} WHERE code = '{mark}'"));
+    sql(&format!("INSERT INTO message (description, created_by_id, received_by_id) VALUES ('{mark}', {user_id}, {user_id})"));
+    let relation = |relation: &str| with_query("/private/object-read/message", &[("filter", &format!(r#"[["description","=","{mark}"]]"#)), ("column", "description"), ("relation", relation)]);
+    let (code, found) = call(PORT, "GET", &relation(r#"[{"table":"test","from":"created_by_id","to":"created_by_id","take":"rows"}]"#), Some(&user), Value::Null);
+    assert_eq!(code, 200, "{found}");
+    assert!(found["message"]["rows"][0]["test"].as_array().is_some_and(|rows| rows.len() == 2 && rows.iter().all(|row| row.as_object().unwrap().keys().collect::<Vec<_>>() == ["id", "created_by_id", "title"])), "{found}");
+    assert_eq!(refused(PORT, "GET", &relation(r#"[{"table":"test","from":"created_by_id","to":"created_by_id","take":"rows","column":"code"}]"#), Some(&user), Value::Null), (400, "relation: column 'code' of 'test' cannot be read".to_string()));
+    assert_eq!(refused(PORT, "GET", &relation(r#"[{"table":"test","from":"created_by_id","to":"created_by_id","take":"max","of":"rating"}]"#), Some(&user), Value::Null), (400, "relation: column 'rating' of 'test' cannot be read".to_string()));
+
+    sql(&format!("DELETE FROM message WHERE description = '{mark}'"));
+    sql(&format!("DELETE FROM test WHERE code = '{mark}'"));
+    sql(&format!("BEGIN; ALTER TABLE users DISABLE TRIGGER electron_delete_disabled; DELETE FROM users WHERE id = {user_id}; ALTER TABLE users ENABLE TRIGGER electron_delete_disabled; COMMIT"));
+}
+
 // The create routes: one new row of a table written under the route's access. The body is
 // the table's columns; what Electron fills itself, and what the route blocks, is refused.
 #[test]
