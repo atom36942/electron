@@ -19,7 +19,7 @@ For an agent changing Electron itself: a minimal Postgres-first server in Rust (
 - Never print `.env` values (key names only). Commit and push only when asked.
 
 ## Layout
-The repo is laid out as a project on Electron is: Electron's own files at the root, Rust only in `src/` (but PgWeb's queries, `src/function/pgweb/sql.json`, which no project inherits).
+The repo is laid out as a project on Electron is: Electron's own files at the root, Rust only in `src/`, with no exception (`core::tests::src_holds_only_rust`): SQL only code reads is a `const` in Rust (PgWeb's `sql.rs`).
 
 | Place | Holds |
 |---|---|
@@ -360,7 +360,7 @@ A developer database tool on the machine running the server, connecting to any P
 | `src/function/pgweb/download.rs` | `stream`: every row of a query as a file (CSV, SQL dump, JSON Lines) |
 | `src/function/pgweb/health.rs` | `health`, `server` |
 | `static/pgweb.html` | The page, Electron's own (version from `/openapi.json`, no `/info`); a test holds the served page to the file |
-| `src/function/pgweb/sql.json` | Catalog and detail queries: PgWeb's alone, packed beside the code that reads them (the one file in `src/` that is not Rust) |
+| `src/function/pgweb/sql.rs` | Catalog and detail queries (`CATALOG`, `DETAIL`): PgWeb's alone |
 
 - `POST /pgweb` with `{"action": ..., ...}`; failures 400 with the raw message (`not_connected`). Yes/no arrives as `1`/`0`: read with `flag`, never `as_bool`.
 - One shared connection (reconnect replaces it; password hidden), two pools: read-write and read-only. `public` schema only; names always quoted (`ident`), values always text parameters cast in SQL (`($1::text)::<type>`).

@@ -472,6 +472,24 @@ mod tests {
         assert!(statement("nothing").is_none());
     }
 
+    // `src/` is Rust only, with no exception: anything else Electron packs lives at the root
+    #[test]
+    fn src_holds_only_rust() {
+        let mut folders = vec![std::path::PathBuf::from(concat!(env!("CARGO_MANIFEST_DIR"), "/src"))];
+        let mut other = Vec::new();
+        while let Some(folder) = folders.pop() {
+            for entry in std::fs::read_dir(&folder).unwrap() {
+                let path = entry.unwrap().path();
+                if path.is_dir() {
+                    folders.push(path);
+                } else if path.extension().is_none_or(|extension| extension != "rs") {
+                    other.push(path.display().to_string());
+                }
+            }
+        }
+        assert!(other.is_empty(), "src/ holds files that are not Rust: {other:?}");
+    }
+
     // the guide's own examples are a project Electron takes: a key it gets wrong would be copied
     // into every project built from it
     #[test]

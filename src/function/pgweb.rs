@@ -10,10 +10,11 @@ mod console;
 mod download;
 mod grid;
 mod health;
+mod sql;
 
 use std::collections::HashMap;
 use std::net::SocketAddr;
-use std::sync::{Arc, LazyLock, Mutex};
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use axum::http::{header, HeaderMap, StatusCode};
@@ -30,9 +31,6 @@ use crate::function::encode::{self, Style, Writer};
 
 pub const PAGE_NAME: &str = "pgweb";
 pub const PAGE: &str = include_str!("../../static/pgweb.html");
-
-// The catalog and detail queries: what PgWeb lists of a database, and the details of one object.
-static SQL: LazyLock<Value> = LazyLock::new(|| serde_json::from_str(include_str!("pgweb/sql.json")).expect("pgweb/sql.json is valid JSON"));
 
 // The one database PgWeb is connected to; connecting again replaces it.
 pub struct Pgweb {
@@ -255,24 +253,19 @@ async fn info(connection: &Connection) -> Result<Vec<u8>, String> {
 // One list of the public schema (tables, columns, indexes, functions, ...), asked for when its
 // tab is opened; its columns come from the query itself.
 async fn catalog(connection: &Connection, kind: &str) -> Result<Vec<u8>, String> {
-    let entry = SQL["catalog"].get(kind).ok_or_else(|| format!("invalid catalog: {kind}"))?;
-    // Each argument as the query takes it: text, a list of text, true or false, or NULL.
-    let arguments: Vec<Box<dyn ToSql + Sync + Send>> = entry["args"]
-        .as_array()
-        .expect("args is a list")
-        .iter()
-        .map(|argument| -> Box<dyn ToSql + Sync + Send> {
-            match argument {
-                Value::String(text) => Box::new(text.clone()),
-                Value::Bool(flag) => Box::new(*flag),
-                Value::Array(list) => Box::new(list.iter().filter_map(Value::as_str).map(str::to_string).collect::<Vec<String>>()),
-                _ => Box::new(None::<String>),
-            }
-        })
-        .collect();
-    let parameters: Vec<&(dyn ToSql + Sync)> = arguments.iter().map(|argument| argument.as_ref() as &(dyn ToSql + Sync)).collect();
+    let entry = sql::CATALOG.iter().find(|entry| entry.kind == kind).ok_or_else(|| format!("invalid catalog: {kind}"))?;
+    // the argument as the query takes it: text, a list of text, true or false, or NULL
+    let argument: Option<Box<dyn ToSql + Sync + Send>> = entry.argument.as_ref().map(|argument| -> Box<dyn ToSql + Sync + Send> {
+        match argument {
+            sql::Argument::Text(text) => Box::new(*text),
+            sql::Argument::Texts(list) => Box::new(list.to_vec()),
+            sql::Argument::Flag(flag) => Box::new(*flag),
+            sql::Argument::Null => Box::new(None::<String>),
+        }
+    });
+    let parameters: Vec<&(dyn ToSql + Sync)> = argument.iter().map(|argument| argument.as_ref() as &(dyn ToSql + Sync)).collect();
     let client = connection.pool.get().await.map_err(pool_error)?;
-    let (names, rows) = objects_raw(&client, &sql_adapted(entry["sql"].as_str().expect("sql is text"), false), &parameters).await?;
+    let (names, rows) = objects_raw(&client, entry.sql, &parameters).await?;
     let mut out = b"{\"columns\":".to_vec();
     out.extend_from_slice(json!(names).to_string().as_bytes());
     out.extend_from_slice(b",\"rows\":");
@@ -286,24 +279,15 @@ async fn detail(connection: &Connection, table: &str, part: &str) -> Result<Vec<
     if table.is_empty() {
         return Err("table is required".to_string());
     }
-    let entry = SQL["detail"].get(part).ok_or_else(|| format!("invalid part: {part}"))?;
-    let is_by_name = entry["is_by_name"].as_bool().expect("is_by_name is true or false");
-    let sql = sql_adapted(entry["sql"].as_str().expect("sql is text"), is_by_name);
+    let entry = sql::DETAIL.iter().find(|entry| entry.part == part).ok_or_else(|| format!("invalid part: {part}"))?;
     let (schema_name, table_name, table_regclass) = (PGWEB_SCHEMA.to_string(), table.to_string(), regclass(table)?);
-    let parameters: Vec<&(dyn ToSql + Sync)> = if is_by_name { vec![&schema_name, &table_name] } else { vec![&table_regclass] };
+    let parameters: Vec<&(dyn ToSql + Sync)> = if entry.is_by_name { vec![&schema_name, &table_name] } else { vec![&table_regclass] };
     let client = connection.pool.get().await.map_err(pool_error)?;
-    let (_, rows) = objects_raw(&client, &sql, &parameters).await?;
+    let (_, rows) = objects_raw(&client, entry.sql, &parameters).await?;
     let mut out = b"{\"rows\":".to_vec();
     out.extend_from_slice(&rows);
     out.push(b'}');
     Ok(out)
-}
-
-// Atom's driver sends a table name or a schema name as text whatever the query expects; this one
-// sends each argument in the type the query asks for, so the query is made to ask for text.
-fn sql_adapted(sql: &str, is_by_name: bool) -> String {
-    let sql = sql.replace("$1::regclass", "$1::text::regclass");
-    if is_by_name { sql.replace("= $1", "= $1::text").replace("= $2", "= $2::text") } else { sql }
 }
 
 // What the files of PgWeb share.
