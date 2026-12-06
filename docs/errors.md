@@ -23,7 +23,7 @@ Every answer is `{"status": 1, "message": ...}`, or `{"status": 0, "message": "<
 | 504 | `the database took too long and the statement was stopped: narrow the request` | A statement past 30 seconds (a group past 5) |
 | 500 | `something went wrong` | Server or schema fault; the server output has Postgres's code, words, detail, rule |
 
-On the command line a refused command prints `electron: <problem>` lines on stderr and exits 1. With `--json` (anywhere among the words; a start, `schema-plan`, `format`, `test`, `new`) stdout is one JSON object, exit codes the same:
+Every command but `guide` first prints one line on stderr, `--json` too: `electron <version>: this project's rules are in 'electron guide'`. On the command line a refused command prints `electron: <problem>` lines on stderr and exits 1. With `--json` (anywhere among the words; a start, `schema-plan`, `format`, `test`, `new`) stdout is one JSON object, exit codes the same:
 
 | Case | stdout |
 |---|---|

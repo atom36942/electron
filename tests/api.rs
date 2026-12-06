@@ -11,6 +11,8 @@ use std::time::{Duration, Instant};
 use serde_json::{json, Value};
 
 const START_TIMEOUT_SEC: u64 = 60;
+// the first line every command but `guide` says on stderr, `--json` too
+const INTRODUCED: &str = concat!("electron ", env!("CARGO_PKG_VERSION"), ": this project's rules are in 'electron guide'\n");
 const TOKEN_SECRET_KEY: &str = "0123456789abcdef0123456789abcdef";
 
 struct Server(Child);
@@ -363,10 +365,13 @@ impl Deployment {
         self.serve(port);
     }
 
-    // Runs to its end: for a startup that must stop.
+    // Runs to its end: for a startup that must stop. What it said after its first line, which is
+    // always the introduction.
     fn stops(&self, postgres_url: &str) -> (Option<i32>, String) {
         let Output { status, stderr, .. } = self.command(postgres_url).output().expect("the server binary starts");
-        (status.code(), String::from_utf8_lossy(&stderr).to_string())
+        let said = String::from_utf8_lossy(&stderr).to_string();
+        let rest = said.strip_prefix(INTRODUCED).unwrap_or_else(|| panic!("the first line is not the introduction: {said}"));
+        (status.code(), rest.to_string())
     }
 }
 
@@ -765,10 +770,10 @@ fn api_file_problems_stop_startup() {
     assert!(code == Some(1) && message.contains("'api.json': 'GET /nothing': is not a route of Electron's, so it is the project's own and needs its work: sql (a file of the folder 'sql') or code (a route of the project's program)"), "got: {message}");
     let (code, message) = own(json!({"sql": null, "code": "nothing_read", "input": {}, "is_one_row": null}));
     assert!(code == Some(1) && message.contains("'api.json': 'GET /nothing': code 'nothing_read' is not a route of this program: a project with routes in code is started by its own program, which names each with .route(\"nothing_read\", ...) (see 'electron guide code')"), "got: {message}");
-    // with `--json` the same problems are one object on stdout, each with its file, key and topic; nothing on stderr
+    // with `--json` the same problems are one object on stdout, each with its file, key and topic; on stderr only the introduction
     let Output { status, stdout, stderr } = deployment.command(&postgres_url()).arg("--json").output().expect("the server binary starts");
     let answer: Value = serde_json::from_slice(&stdout).expect("one JSON object");
-    assert_eq!((status.code(), stderr.is_empty()), (Some(1), true));
+    assert_eq!((status.code(), String::from_utf8_lossy(&stderr).as_ref()), (Some(1), INTRODUCED));
     assert_eq!(answer, json!({"ok": false, "problems": [{"file": "api.json", "key": "GET /nothing", "message": "code 'nothing_read' is not a route of this program: a project with routes in code is started by its own program, which names each with .route(\"nothing_read\", ...) (see 'electron guide code')", "topic": "code"}]}));
     // the work of a route of Electron's is Electron's: none of its four keys is a project's to write
     deployment.api(&api_with("GET /health", r#"{"is_active": true, "sql": null, "input": {}}"#));
@@ -2806,21 +2811,22 @@ fn the_schema_plan_shows_what_a_start_would_change() {
     let refused: Value = serde_json::from_slice(&output.stdout).expect("one JSON object");
     assert!(output.status.code() == Some(1) && refused["ok"] == json!(false) && refused["problems"][0]["message"].as_str().unwrap().starts_with("'plan' is not a command"), "{refused}");
     // `electron core` prints what every project inherits: Electron's tables, routes and access
-    let (code, out, _) = run("core");
+    let (code, out, error) = run("core");
+    assert_eq!(error, INTRODUCED);
     assert!(code == Some(0) && out.contains("# schema.json") && out.contains(r#""users": {"#) && out.contains("# api.json") && out.contains(r#""GET /health":"#) && out.contains(r#""access": {"users": {"blocked_column": ["password"]}}"#) && out.contains(r#""GET /my/profile":"#), "{out}");
     // and the statement of each of its routes in SQL
     assert!(out.contains("# my_message_send.sql") && out.contains("INSERT INTO message AS m"), "{out}");
     // `electron guide` prints how a project is built on this version, for the agent that builds
     // it: the head and one line per topic; then a topic, all of it, or the topics when the word is none
     let version = format!("Electron {}", env!("CARGO_PKG_VERSION"));
-    let (code, out, _) = run("guide");
-    assert!(code == Some(0) && out.starts_with("# Electron guide") && out.contains("\nTopics:\nstart — ") && out.contains("\ncache — answers kept in memory for GET routes\n") && !out.contains("# routes") && out.trim_end().ends_with(&version), "{out}");
+    let (code, out, error) = run("guide");
+    assert!(code == Some(0) && error.is_empty() && out.starts_with("# Electron guide") && out.contains("\nTopics:\nstart — ") && out.contains("\ncache — answers kept in memory for GET routes\n") && !out.contains("# routes") && out.trim_end().ends_with(&version), "{out}");
     let guide = |words: &[&str]| {
         let output = deployment.command(&postgres_url()).args(words).output().expect("the server binary starts");
         (output.status.code(), String::from_utf8_lossy(&output.stdout).to_string(), String::from_utf8_lossy(&output.stderr).to_string())
     };
-    let (code, out, _) = guide(&["guide", "cache"]);
-    assert!(code == Some(0) && out.starts_with("# cache\n") && !out.contains("# routes") && out.trim_end().ends_with(&version), "{out}");
+    let (code, out, error) = guide(&["guide", "cache"]);
+    assert!(code == Some(0) && error.is_empty() && out.starts_with("# cache\n") && !out.contains("# routes") && out.trim_end().ends_with(&version), "{out}");
     let (code, out, _) = guide(&["guide", "all"]);
     assert!(code == Some(0) && out.starts_with("# Electron guide") && out.contains("\nTopics:\nstart — ") && out.contains("\n# routes\n") && out.contains("\n# errors\n"), "{out}");
     let (code, _, error) = guide(&["guide", "nothing"]);
@@ -2842,7 +2848,7 @@ fn format_lays_out_the_three_files_and_check_names_those_not_in_layout() {
     let read = |name: &str| std::fs::read_to_string(deployment.folder.join(name)).unwrap();
     let before: Vec<Value> = ["schema.json", "meta.json", "api.json"].iter().map(|name| serde_json::from_str(&read(name)).unwrap()).collect();
     let (code, _, error) = run(&["format", "--check"]);
-    assert_eq!((code, error.as_str()), (Some(1), "electron: not in layout (run 'electron format'): schema.json, meta.json, api.json\n"));
+    assert_eq!((code, error), (Some(1), format!("{INTRODUCED}electron: not in layout (run 'electron format'): schema.json, meta.json, api.json\n")));
     let (code, out, _) = run(&["format", "--check", "--json"]);
     let problem = |file: &str| json!({"file": file, "key": null, "message": "not in layout (run 'electron format')", "topic": "start"});
     assert_eq!((code, serde_json::from_str::<Value>(&out).unwrap()), (Some(1), json!({"ok": false, "problems": [problem("schema.json"), problem("meta.json"), problem("api.json")]})));
@@ -2863,7 +2869,7 @@ fn format_lays_out_the_three_files_and_check_names_those_not_in_layout() {
     deployment.api(r#"{"GET /x": }"#);
     deployment.meta(META_EMPTY);
     let (code, _, error) = run(&["format"]);
-    assert!(code == Some(1) && error.starts_with("electron: api.json: not a valid JSON object: ") && !error.contains("meta.json"), "{error}");
+    assert!(code == Some(1) && error.starts_with(&format!("{INTRODUCED}electron: api.json: not a valid JSON object: ")) && !error.contains("meta.json"), "{error}");
     assert_eq!(read("meta.json"), META_EMPTY);
     let (code, _, error) = run(&["format", "--fix"]);
     assert!(code == Some(1) && error.contains("'--fix' is not a word of 'format'"), "{error}");
@@ -2923,7 +2929,7 @@ fn electron_test_runs_tests_json_on_a_database_of_its_own() {
       }
     }"#);
     let (code, out, error) = run(&[]);
-    assert_eq!((code, out.as_str(), error.as_str()), (Some(1), "FAIL 'a token is needed' step 1 GET /my/profile: status expected 200, got 401; answer {\"status\":0,\"message\":\"token missing\"}\ntests: 2 passed, 1 failed\n", ""));
+    assert_eq!((code, out.as_str(), error.as_str()), (Some(1), "FAIL 'a token is needed' step 1 GET /my/profile: status expected 200, got 401; answer {\"status\":0,\"message\":\"token missing\"}\ntests: 2 passed, 1 failed\n", INTRODUCED));
     assert_eq!((left(), touched()), (vec!["0".to_string()], vec!["0".to_string()]));
     let (code, out, _) = run(&["--json"]);
     assert_eq!((code, serde_json::from_str::<Value>(&out).unwrap()), (Some(1), json!({"ok": false, "passed": 2, "failed": 1, "failures": [{"test": "a token is needed", "step": 1, "call": "GET /my/profile", "at": "status", "expected": 200, "got": 401, "answer": "{\"status\":0,\"message\":\"token missing\"}"}]})));
@@ -2937,11 +2943,11 @@ fn electron_test_runs_tests_json_on_a_database_of_its_own() {
       }"#, r#""status": 401, "answer": {"message": "token missing"}, "keep": {}}
         ]
       }"#));
-    assert_eq!(run(&[]), (Some(0), "tests: 3 passed, 0 failed\n".to_string(), String::new()));
+    assert_eq!(run(&[]), (Some(0), "tests: 3 passed, 0 failed\n".to_string(), INTRODUCED.to_string()));
     // a wrong file runs nothing, every problem named: exit 2
     tests(r#"{"user": {"ravi": {"role": 2, "permissions": []}}, "test": {"t": [{"as": "nobody", "call": "GET /nothing", "query": {}, "body": null, "status": 200, "answer": null, "keep": {}, "more": 1}]}}"#);
     let (code, out, error) = run(&[]);
-    assert_eq!((code, out.as_str(), error.as_str()), (Some(2), "", "electron: 'tests.json': 't': step 1: unknown key 'more'\n"));
+    assert_eq!((code, out.as_str(), error), (Some(2), "", format!("{INTRODUCED}electron: 'tests.json': 't': step 1: unknown key 'more'\n")));
     tests(r#"{"user": {"ravi": {"role": 2, "permissions": []}}, "test": {"t": [{"as": "nobody", "call": "GET /nothing", "query": {}, "body": null, "status": 200, "answer": {"id": "{x}"}, "keep": {}}]}}"#);
     let (code, out, _) = run(&["--json"]);
     let problem = |message: &str| json!({"file": "tests.json", "key": "t", "message": format!("step 1: {message}"), "topic": "test"});
@@ -2949,11 +2955,11 @@ fn electron_test_runs_tests_json_on_a_database_of_its_own() {
     // never on a hosted server, which it would make and drop databases on: nothing is tried there
     tests(&text);
     let hosted = deployment.command("postgres://someone:secret@db.example.com:5432/shop?sslmode=require").arg("test").output().expect("the server binary starts");
-    assert_eq!((hosted.status.code(), String::from_utf8_lossy(&hosted.stdout).as_ref(), String::from_utf8_lossy(&hosted.stderr).as_ref()), (Some(2), "", "electron: 'config_postgres_url' names the host 'db.example.com': electron test makes and drops databases on its server, so it runs only on a local Postgres (localhost, 127.0.0.1, ::1, or a unix socket), never a hosted one: point .env at a local server (see 'electron guide test')\n"));
+    assert_eq!((hosted.status.code(), String::from_utf8_lossy(&hosted.stdout).as_ref(), String::from_utf8_lossy(&hosted.stderr).to_string()), (Some(2), "", format!("{INTRODUCED}electron: 'config_postgres_url' names the host 'db.example.com': electron test makes and drops databases on its server, so it runs only on a local Postgres (localhost, 127.0.0.1, ::1, or a unix socket), never a hosted one: point .env at a local server (see 'electron guide test')\n")));
     // without the file, nothing runs
     std::fs::remove_file(deployment.folder.join("tests.json")).unwrap();
     let (code, _, error) = run(&[]);
-    assert!(code == Some(2) && error.starts_with("electron: 'tests.json' cannot be read: "), "{error}");
+    assert!(code == Some(2) && error.starts_with(&format!("{INTRODUCED}electron: 'tests.json' cannot be read: ")), "{error}");
     assert_eq!((left(), touched()), (vec!["0".to_string()], vec!["0".to_string()]));
 }
 
@@ -2972,7 +2978,7 @@ fn electron_new_makes_a_project_that_starts_at_once() {
     let files = ".env, schema.json, meta.json, api.json, tests.json, AGENTS.md, .gitignore, Dockerfile";
     // on a database apart: the new project's root password is its own
     let (code, out, error) = run(&place, &["new", "shop", "--postgres-url", &postgres_url_apart("new")]);
-    assert_eq!((code, error.as_str()), (Some(0), ""), "{out}");
+    assert_eq!((code, error.as_str()), (Some(0), INTRODUCED), "{out}");
     assert_eq!(out, format!("electron: made shop: {files}\nelectron: .env: config_postgres_url as given; config_token_secret_key and config_root_user_password generated, read them there\nelectron: next: cd shop, then electron schema-plan, then electron\n"));
     let folder = place.join("shop");
     let env = std::fs::read_to_string(folder.join(".env")).unwrap();
@@ -2985,11 +2991,11 @@ fn electron_new_makes_a_project_that_starts_at_once() {
     assert_eq!(request(PORT, "GET", "/health"), (200, r#"{"status":1,"message":"ok"}"#.to_string()));
     assert_eq!(request(PORT, "GET", "/").0, 200);
     drop(server);
-    assert_eq!(run(&folder, &["test"]), (Some(0), "tests: 1 passed, 0 failed\n".to_string(), String::new()));
+    assert_eq!(run(&folder, &["test"]), (Some(0), "tests: 1 passed, 0 failed\n".to_string(), INTRODUCED.to_string()));
     assert_eq!(run(&folder, &["format", "--check"]).0, Some(0));
     // nothing is written into a folder that holds anything
     let (code, _, error) = run(&place, &["new", "shop"]);
-    assert_eq!((code, error.as_str()), (Some(1), "electron: 'shop' is not empty: a project is made in a new folder (or an empty one), so nothing there is overwritten\n"));
+    assert_eq!((code, error), (Some(1), format!("{INTRODUCED}electron: 'shop' is not empty: a project is made in a new folder (or an empty one), so nothing there is overwritten\n")));
     // without a URL, the local database named after the folder, made first
     let (code, out, _) = run(&place, &["new", "My-Shop"]);
     assert!(code == Some(0) && out.contains("config_postgres_url is the local database 'my_shop'") && out.ends_with("electron: next: cd My-Shop, then createdb my_shop, then electron schema-plan, then electron\n"), "{out}");

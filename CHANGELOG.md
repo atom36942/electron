@@ -17,6 +17,7 @@ Every version of Electron, the newest first: what is new, what a project must ch
 - A unix socket URL (`postgres://%2Ftmp/database`) connects: it stopped the start with `error performing TLS handshake`, whatever its `sslmode`. `sslmode=require` with a socket, which Postgres never encrypts, stops the start, named.
 
 **What changes otherwise**
+- Every command but `guide` (a start, `schema-plan`, `core`, `format`, `test`, `new`) first prints `electron <version>: this project's rules are in 'electron guide'` on stderr, with `--json` too (stdout stays the JSON object alone).
 - The guide is `GUIDE.md` (what `electron guide` prints: the index) and one file per topic in `docs/` (`docs/<topic>.md`, what `electron guide <topic>` prints); `electron guide all` prints the index, then every topic. The texts are unchanged, but each topic starts `# <topic>` and its subheadings are one level up. Electron's internals moved from `AGENTS.md` to `docs/` too, listed by `AGENTS.md`.
 - Problems of an `access` are named `'api.json': '<route>': 'access': ...` (with `--json`, topic `access`). `electron core "<route>"` shows the entry with its `access`; `electron core <table>` the routes whose `access` reaches it. `electron new` writes no `access.json`.
 

@@ -18,6 +18,7 @@ pub async fn run(project: Project) {
     // out the folder's three files (`format.rs`), or with `--check` only fails when one is not, and ends;
     // `electron new <folder>` makes a project of files only there (`new.rs`) and ends.
     // With `--json` a start, a plan, `format`, `test` and `new` answer one JSON object on stdout (`command.rs`)
+    command::introduce();
     let is_schema_plan = match command::read() {
         Err(problem) => stop(&[problem]),
         Ok(Word::Serve) => false,

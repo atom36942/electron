@@ -118,6 +118,16 @@ pub fn core(word: Option<&str>) -> Result<String, String> {
 
 const CORE_ROUTES: &str = "routes";
 
+// The first line of every command but `guide` (whose output is the guide itself), on stderr in
+// every form, so `--json` keeps stdout for its object: the version that runs, and where the rules
+// of a project are, for an agent meeting a project it did not make.
+pub fn introduce() {
+    if words().first().is_some_and(|word| word == COMMAND_GUIDE) {
+        return;
+    }
+    eprintln!("electron {}: this project's rules are in 'electron {COMMAND_GUIDE}'", env!("CARGO_PKG_VERSION"));
+}
+
 // A line the program says as it goes: on stdout, or on stderr when stdout is kept for the JSON
 // answer; never under `electron test`, whose output is its results.
 pub fn say(line: &str) {
