@@ -33,6 +33,8 @@ pub(crate) struct AppState {
     // the names of the project's jobs, for the monitor
     pub job: Vec<String>,
     pub pool: Pool,
+    // what `GET /health` asks Postgres on, apart from `pool` (POSTGRES_HEALTH_POOL_SIZE)
+    pub health: Pool,
     pub buffer: buffer::Buffer,
     pub shared: Arc<postgres::Shared>,
     pub pgweb: pgweb::Pgweb,

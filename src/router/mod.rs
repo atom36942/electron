@@ -247,9 +247,10 @@ async fn index(call: Call) -> Done {
     }
 }
 
-// The server can do its work: Postgres answers.
+// The server can do its work: Postgres answers. Asked on the health check's own connection, so
+// a pool busy to its last connection does not make a running server look down.
 async fn health(call: Call) -> Done {
-    if let Err(error) = postgres::ping(&call.app().pool).await {
+    if let Err(error) = postgres::ping(&call.app().health).await {
         eprintln!("electron: {error}");
         return Err(Failure::new(StatusCode::SERVICE_UNAVAILABLE, "postgres cannot be reached"));
     }

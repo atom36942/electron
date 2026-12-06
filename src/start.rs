@@ -96,6 +96,10 @@ pub async fn run(project: Project) {
     if let Err(error) = postgres::ping(&pool).await {
         stop(&[error]);
     }
+    let health = match postgres::pool_create(&config.config_postgres_url, config.config_is_read_only, constant::POSTGRES_HEALTH_POOL_SIZE, true) {
+        Ok(health) => health,
+        Err(error) => stop(&[format!("'config_postgres_url' is {error}")]),
+    };
     println!("electron: postgres connected");
     if is_schema_plan {
         match migrate::preview(&pool, &postgres_schema).await {
@@ -164,7 +168,7 @@ pub async fn run(project: Project) {
     // the two users updates take the columns their entries in access.json allow: listed with them
     let open: [(&str, &[router::input::Taken]); 2] = [(access::MY_PROFILE_UPDATE, &users.my_update), (access::ADMIN_USER_UPDATE, &users.admin_update)];
     let openapi = response::Kept::new(openapi::document(&route.iter().map(|ready| &*ready.route).collect::<Vec<_>>(), &api, &openapi::tables(&read, &write), &page_name, &open), "application/json");
-    let app: App = Arc::new(AppState { config, setting, job: job.iter().map(|(name, _, _)| name.clone()).collect(), buffer: buffer::Buffer::new(), shared: postgres::Shared::new(pool.clone()), pool, pgweb: pgweb::Pgweb::new(port), api, signup_role, openapi, info, page, file, rate_limit_counters: middleware::RateLimitCounters::new(), log: log::Buffer::new(), read, users, write, cache: cache::Store::new(constant::CACHE_BYTES_MAX, constant::CACHE_ANSWER_BYTES_MAX), cors, started: std::time::Instant::now(), memory: monitor::MemoryHistory::default() });
+    let app: App = Arc::new(AppState { config, setting, job: job.iter().map(|(name, _, _)| name.clone()).collect(), buffer: buffer::Buffer::new(), shared: postgres::Shared::new(pool.clone()), pool, health, pgweb: pgweb::Pgweb::new(port), api, signup_role, openapi, info, page, file, rate_limit_counters: middleware::RateLimitCounters::new(), log: log::Buffer::new(), read, users, write, cache: cache::Store::new(constant::CACHE_BYTES_MAX, constant::CACHE_ANSWER_BYTES_MAX), cors, started: std::time::Instant::now(), memory: monitor::MemoryHistory::default() });
     monitor::memory_sample_start(app.clone());
     middleware::ended_cleanup_start(app.clone());
     // the log is written and cleaned only where the database can be written

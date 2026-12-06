@@ -209,7 +209,7 @@ Outermost, so it covers answers for no route and no method.
 - Password hashing: `PASSWORD_HASH_CONCURRENT_MAX` at once; no connection is held while waiting.
 
 ## Postgres connections (`src/postgres/mod.rs`)
-One pool of `POSTGRES_POOL_SIZE_MAX` connections, used two ways:
+One pool of `POSTGRES_POOL_SIZE_MAX` connections, used two ways (and `POSTGRES_HEALTH_POOL_SIZE` more of its own for `GET /health`):
 - **Shared** (`postgres::Shared`): a standalone statement (a read, one write, a login) is pipelined on a connection other requests use too, so a request never waits for a free connection. Measured 48 ms from the database: 20 unshared connections capped at 400 requests/s; shared, 200 callers got 3,400. Beside the database it costs about nothing.
 - **Alone** (`Pool::get`): transactions (import, monitor, query routes), copies (export), group reads, log writes, the schema.
 - Sharing's price is waiting behind earlier statements; three rules keep it small, each measured:
@@ -238,7 +238,7 @@ Each function is registered once under its entry's `code` (`router::electron`: `
 | Route | Answer |
 |---|---|
 | `GET /` | The server runs; touches nothing else |
-| `GET /health` | 200 when Postgres answers, else 503; a query string is ignored |
+| `GET /health` | 200 when Postgres answers, else 503; a query string is ignored. Asked on its own connection (`AppState.health`, `POSTGRES_HEALTH_POOL_SIZE`), apart from the pool, so a pool busy to its last connection does not look down |
 | `GET /info` | `version`, `signup_role`, `permission` (id and route of each permission route), `meta` (labels laid on Electron's). Made once at start |
 | `GET /openapi.json` | The API list (API page) |
 | `POST /signup`, `POST /login`, `POST /token-refresh` | See Users |

@@ -2317,6 +2317,39 @@ fn the_log_is_read_by_its_user_and_by_the_monitor() {
     sql(&format!("BEGIN; ALTER TABLE users DISABLE TRIGGER electron_delete_disabled; DELETE FROM users WHERE id IN ({first_id}, {second_id}); ALTER TABLE users ENABLE TRIGGER electron_delete_disabled; COMMIT"));
 }
 
+// GET /health asks Postgres on a connection of its own: with every connection of the pool held
+// by slow work, it still answers at once that Postgres does.
+#[test]
+fn health_answers_while_every_connection_of_the_pool_is_busy() {
+    const PORT: u16 = 8091;
+    const SLOW_SEC: u64 = 8;
+    // more slow statements than the pool has connections (POSTGRES_POOL_SIZE_MAX, 32 by default)
+    const SLOW_CALLS: usize = 40;
+    let mut api: Value = serde_json::from_str(&api_unlogged()).unwrap();
+    api["POST /admin/query-read"]["rate_limit"] = Value::Null;
+    let deployment = Deployment::new("health_busy");
+    deployment.schema(SCHEMA_EMPTY);
+    deployment.api(&api.to_string());
+    let _server = deployment.serve(PORT);
+    assert_eq!(request(PORT, "GET", "/health").0, 200);
+    let admin = root_token(PORT);
+    let slow: Vec<_> = (0..SLOW_CALLS)
+        .map(|_| {
+            let admin = admin.clone();
+            std::thread::spawn(move || call(PORT, "POST", "/admin/query-read", Some(&admin), json!({"query": format!("SELECT pg_sleep({SLOW_SEC})")})).0)
+        })
+        .collect();
+    // the slow ones have taken every connection
+    std::thread::sleep(Duration::from_millis(1500));
+    let asked = Instant::now();
+    let (code, body) = request(PORT, "GET", "/health");
+    assert_eq!((code, body.as_str()), (200, r#"{"status":1,"message":"ok"}"#));
+    assert!(asked.elapsed() < Duration::from_secs(2), "health waited {:?} for a connection", asked.elapsed());
+    // and the pool was busy indeed: some slow ones found no connection
+    let codes: Vec<u16> = slow.into_iter().map(|thread| thread.join().unwrap()).collect();
+    assert!(codes.contains(&503), "the pool was never full: {codes:?}");
+}
+
 // SQL the root role writes is run so that it only reads; the two routes, and the public and
 // private exports, ship switched off.
 #[test]

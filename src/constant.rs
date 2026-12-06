@@ -191,6 +191,9 @@ pub const POSTGRES_KEEPALIVE_RETRIES: u32 = 3;
 pub const POSTGRES_UNANSWERED_TIMEOUT_SEC: u64 = 30;
 pub const POSTGRES_CONNECT_TIMEOUT_SEC: u64 = 5;
 pub const POSTGRES_POOL_WAIT_TIMEOUT_SEC: u64 = 5;
+// `GET /health` asks Postgres on connections of its own, apart from the pool: a pool every
+// connection of which is busy (slow reads, exports) still has its health answered
+pub const POSTGRES_HEALTH_POOL_SIZE: usize = 1;
 pub const POSTGRES_READ_ONLY_OPTION: &str = "-c default_transaction_read_only=on";
 // What Postgres itself stops on every connection of the server's pool, so no request holds one
 // for long: a statement running past its time, one waiting this long for a lock, and a
