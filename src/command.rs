@@ -249,7 +249,7 @@ mod tests {
         assert!(index.lines().any(|line| line == "GET /health 2 public code") && index.lines().any(|line| line == "GET /my/profile 9 token code") && index.lines().any(|line| line == "GET /public/user-read 20 public code off"), "{index}");
         assert!(index.lines().any(|line| line.starts_with("PUT /admin/user-update ") && line.ends_with(" permission code")), "{index}");
         let route = core(Some("POST /my/message-send")).unwrap();
-        assert!(route.starts_with("# api.json\n\"POST /my/message-send\": {\"id\": 35,") && route.contains("\"is_one_row\": true, \"access\": null}") && route.contains("\n# sql/my_message_send.sql\n-- POST /my/message-send"), "{route}");
+        assert!(route.starts_with("# api.json\n\"POST /my/message-send\": {\"id\": 35,") && route.contains("\"is_one_row\": true, \"input\": {") && route.contains("}}, \"access\": null}") && route.contains("\n# sql/my_message_send.sql\n-- POST /my/message-send"), "{route}");
         assert!(core(Some("GET /my/profile")).unwrap().lines().nth(1).is_some_and(|line| line.starts_with(r#""GET /my/profile": {"id": 9,"#) && line.ends_with(r#", "access": {"users": {"blocked_column": ["password"]}}}"#)));
         let table = core(Some("users")).unwrap();
         assert!(table.starts_with("# schema.json: table users\n{\n  \"users\": {") && table.contains("\n# api.json: the routes whose access reaches it (5)\n\"GET /private/user-read\": {\"access\": {\"users\": "), "{table}");

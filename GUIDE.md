@@ -72,6 +72,8 @@ Tunable constants, written only when another value is needed. The start prints e
 | `constant_postgres_pool_size_max` | 32 | 32 to 512 | Pool connections; more only serve transactions, exports and slow reads |
 | `constant_route_file_mb_max` | 10 | 1 to 100 | MB a file body of a project's route may hold |
 
+- You decide: secrets only in `.env` or the host's environment (`config_*`, `app_*`), never in a committed file (`electron new` puts `.env` in `.gitignore`).
+
 Refused at the start: a missing or empty `config_*` key, any other unknown key (the known ones listed), a repeated key, a constant not a whole number in range, `constant_read_limit_default` above `constant_read_limit_max`, `config_is_read_only=false` on a read-only database.
 
 ## schema — `schema.json`: tables, rules, indexes, parents, own SQL
@@ -195,7 +197,8 @@ Anything that is not a table, a route or access is a key here; a project never n
 
 - `label` (always written, `{}` for none): words for codes, by table and column. Codes are stored as numbers, never words, and pages never hard-code the words. The column must exist and be `smallint`, `integer` or `bigint`; it may be Electron's (`users.role`), but re-naming a code Electron names (`users.role` 1, `Admin`) stops the start.
 - Every other key is the project's, any JSON (a dropdown list, a limit, a switch); Electron does not read it. 1 MB at most.
-- `GET /info` answers anyone `version`, `signup_role`, `permission` (id and route of each permission route) and `meta` (labels laid on Electron's): a page reads `message.meta.label.task.status`. Nothing secret here; nothing here touches the database.
+- `GET /info` answers anyone `version`, `signup_role`, `permission` (id and route of each permission route) and `meta` (labels laid on Electron's): a page reads `message.meta.label.task.status`. Nothing here touches the database.
+- You decide: `meta.json` is public through `GET /info`: never a secret.
 
 ## access — `access` in `api.json`: what each route reaches; the four tiers
 `access` is a key of every `api.json` entry: an object on Electron's routes that take table and columns from the caller (object routes, user reads, `GET /my/profile`, the two `users` updates), `null` on every other route. A table is reached only by the routes whose `access` writes it. Electron's entry of each has one (`electron core "GET /my/profile"`); written, it replaces Electron's whole (keep what is still wanted). A project's own route writes `"access": null` (anything else stops the start): its statement or code is the rule (`electron guide sql`).
@@ -275,7 +278,7 @@ Every route has exactly one entry with every key; Electron checks each request a
 
 Electron's routes are already there (`electron core`), each naming its work and `input`. `electron core` prints all it holds; narrower: `electron core routes`, one line per route (`GET /my/profile 9 token code`: key, id, who calls (`public`, `token`, `role:2,3`, `permission`, `role:1+permission`), work (`sql`, `code`), `off` when switched off); `electron core users`, a table and each route's `access` naming it.
 
-Writing `api.json` (one level: route, then its keys; both checked at start):
+Writing `api.json` (flat, one level: route, then its keys in the table's order; both checked at start):
 - A route of the project's own (SQL or code): all 14 keys, a value or `null`.
 - One of Electron's: only the keys changed; a key written replaces Electron's (copying the whole entry freezes Electron's values and misses its fixes on upgrade). The whole entry of any route: `electron core "<route>"`.
 
@@ -300,8 +303,8 @@ Writing `api.json` (one level: route, then its keys; both checked at start):
 | | `cache` | `null` or, on a GET, `{"ttl_sec": 60, "is_per_user": false}` (`electron guide cache`) |
 | Its work | `sql` | A file of `sql/` without `.sql`. `null` in code |
 | | `code` | The function's registered name. `null` in SQL |
-| | `input` | What a caller may send, and where (`electron guide inputs`); `{}` for none |
 | | `is_one_row` | In SQL: `true` answers the first row (404 `not found` if none), `false` the list. `null` in code |
+| | `input` | What a caller may send, and where (`electron guide inputs`); `{}` for none |
 | What data it reaches | `access` | An object on Electron's routes that reach tables through it (`electron guide access`); `null` on every other route, a project's own always |
 
 | `user_check_mode` | Reads | A deactivation, logout or changed password, role or permissions | Use |
@@ -340,7 +343,8 @@ RETURNING id, status, title
 ```
 
 - `:name` is an `input` value (null when not sent), `:caller` the caller's id, `:role` their role; never `$1`. A `:name` not in `input` stops the start. `:caller` or `:role` need `is_token: true`, and `is_per_user: true` if cached.
-- No `access`: the statement decides what a caller sees (`WHERE created_by_id = :caller`) and bounds rows (`LIMIT`).
+- `access` (allowed, blocked, owner columns) is only for Electron's routes, which take table and columns from the caller; a project's own route in SQL or code writes `"access": null` (anything else stops the start): its statement is the rule. Login, role, permission and rate limit are still checked from its entry before it runs.
+- You decide: name the columns, never `SELECT *` on a table with private columns (a column added later would be answered); restrict private rows by the caller (`WHERE created_by_id = :caller`); bound lists with `LIMIT`.
 - One statement answering rows (`SELECT`, or a write with `RETURNING`), 64 KB at most, prepared at start: one Postgres rejects stops the start, and so does an answered column Electron cannot write as JSON (range, interval): cast it (`::text`, `::jsonb`). Answers JSON rows only; a file answer is a route in code.
 - Values are checked against their datatype first (`electron guide inputs`), then reach Postgres as written: a `numeric` keeps every digit.
 - A `.sql` file no route names, or a named file missing, stops the start.
@@ -447,7 +451,8 @@ pub async fn import(call: Call) -> Result<Answer, Failure> {
 }
 ```
 
-- Runs only after the entry's checks and input checks; never checks token or role itself. The function decides the caller's rows in each statement (`WHERE created_by_id = $1` with `call.user()`).
+- Runs only after the entry's checks and input checks; never checks token or role itself. No `access`: its statements are the rule, as a route in SQL's (`electron guide sql`).
+- You decide: the caller's rows in each statement (`WHERE created_by_id = $1` with `call.user()`), named columns and a `LIMIT`; never print or answer a secret (an `app_` setting, a token, a password).
 - `code` is the registered name (`.route("report_import", route::report::import)`). Every `code` must be registered and every registered function (unique name) named by exactly one entry, else the start stops. Under the program `electron` (no code) any `code` entry stops the start.
 - A wrong kind is refused before the function runs (400 `'month' must be text`). Asking for a name not in `input`, or as another kind than its datatype, is a bug: 500, printed with file and line.
 - Take `call.postgres()` only when needed and drop it before a slow outside call: the pool is shared. Statements stop after 30 seconds. Never `SET` outside a transaction.
@@ -475,6 +480,7 @@ pub async fn run(job: Job) -> Result<(), String> {
 
 - `.job("cleanup", 3600, job::cleanup::run)`: unique name, seconds from one run's start to the next (1 or more), function.
 - Never runs twice at once: in one server the next run waits; across servers each run takes the job's Postgres lock or skips. Servers keep their own times, so a job may run more often than its seconds: make reruns harmless.
+- You decide: a job runs with no caller, so no token, role, permission, rate limit or `access` bounds it: bound each run's work (`LIMIT`, steps).
 - A failed (`Err`) or crashed run is printed (`electron: job cleanup: ...`); the next still runs.
 - Jobs do not run when `config_is_read_only` is `true`. On stop, no new run starts and a running one gets 30 seconds.
 - Statements stop after 30 seconds: work in steps, or `SET LOCAL statement_timeout` in a transaction.
@@ -625,6 +631,7 @@ answers `{"rows": [{"status": 1, "type": 2, "count": 4, "amount_sum": 90}], "is_
 | Import | `POST /admin/object-import-create/<table>`, `PUT /admin/object-import-update/<table>`, `POST /admin/object-import-delete/<table>` | CSV body (`Content-Type: text/csv`), first line the columns | `{"created": 900}` |
 
 - A body takes the table's columns except `id`, `created_at`, `created_by_id`, `updated_at`, `updated_by_id`, the two deactivation columns, and `blocked_column`. Not sent: default on create, unchanged on update; `null` writes null; text never empty or only spaces. An empty body: 400 `send at least one column` (update: `send at least one column to change`).
+- You decide: a caller sets every column the route's `access` leaves open: block (or leave unlisted) what callers must not set, a status others set, a price, another owner column.
 - `{"obj_list": [{...}, {...}]}` on create or update: 1 to 100 rows naming the same columns, all or none; answers the list; a refusal names its row (`obj_list row 2: ...`).
 - Create and update answer the row as the tier's `object-read` entry shows it; if the table is not under that read route, only `{"id": 5}`.
 - `created_by_id`: the caller on `/my` and `/admin`, empty on `/public`. `updated_by_id`: whoever changed it.
@@ -652,6 +659,7 @@ For many low-value rows (events, readings): `POST /<tier>/object-create/<table>?
 - Each admin action on a user is its own route and permission: `/admin/user-read`, `-create` (`username`, `password`, `role` only), `-update` (profile), `-username-update`, `-password-update`, `-permission-update` (the whole list of `is_permission` route ids, each once, `[]` for none), `-role-update` (2 to 32767; 1 is the root user's alone), `-deactivate` (with `reason`), `-activate`, `-logout`. Already in that state 409; unknown `id` 404 `user not found`.
 - Every `/admin` route ships `"role": null, "is_permission": true`, `user_check_mode: "postgres"`. The root user `admin` (id 1, role 1) holds every permission, given at each start; its password comes only from `.env`, and its name, role and state never change.
 - An admin other than the root user gives only permissions it holds (403 `you cannot give permissions you do not hold: 51`), and changes, logs out, deactivates or activates only a user who is not role 1 and holds no permission it lacks (403 `user 7 holds permissions you do not (51): only an admin holding all of them changes this user`). So the permission to write permissions, or to set passwords, is never more than the admin holds.
+- You decide: a permission is a route's id, and giving it gives that route on every table its `access` reaches (permissions are never per table).
 - Value formats are `schema.json` checks (`users_email_format`, `users_mobile_format`, lengths); no route has its own format rule.
 
 ## messages — the five `/my/message-*` routes between users
@@ -665,7 +673,8 @@ For many low-value rows (events, readings): `POST /<tier>/object-create/<table>?
 
 - `user_id` is always the other user. Inbox and thread answer `{"rows", "after"}`; send the last message id as `after` for the next page.
 - Send refuses, in order: to oneself 400; caller deactivated 403 `account deactivated`; other user missing or deactivated 404 `user not found`.
-- They use `:caller`: `is_token: false` on them stops the start; switch them off with `is_active` instead. A project without messages switches the five off; writing `message` under object routes bypasses these checks.
+- They use `:caller`: `is_token: false` on them stops the start; switch them off with `is_active` instead. Writing `message` under object routes bypasses these checks.
+- You decide: any user may message any active user by id; where users must not reach each other, switch the five off.
 
 ## cache — answers kept in memory for GET routes
 `"cache": {"ttl_sec": 10, "is_per_user": false}` on a GET entry keeps its 200 answers in memory: a kept answer is sent without running the route (`x-cache: hit`, still logged). Only the `/public` and `/private` `object-group` routes ship with one (10 seconds).
@@ -673,10 +682,11 @@ For many low-value rows (events, readings): `POST /<tier>/object-create/<table>?
 | The answer | Write |
 |---|---|
 | Is the same for every caller | `"is_per_user": false` |
-| Depends on the caller (`/my`, `:caller`, `:role`, `call.user()`) | `"is_per_user": true`, with `is_token: true`; the start enforces it except for a route in code |
+| Depends on the caller (`/my`, `:caller`, `:role`, `call.user()`) | `"is_per_user": true`, with `is_token: true` |
 | Must show a write at once | `"cache": null` |
 | Is costly and read often (a group, a summary) | `ttl_sec` 5 to 60 on data users change; longer only on data that rarely moves |
 
+- You decide: `is_per_user: true` wherever the answer depends on the caller. The start catches `/my` routes and routes in SQL using `:caller` or `:role`, not a route in code reading `call.user()`.
 - Writes never clear the cache: an answer stays stale up to `ttl_sec` (1 to 86400) and ends only by time; no caller can skip it.
 - Keyed by route, path with query string as sent, and user when `is_per_user`.
 - Sent after token, role, permission and rate limit, so a user who loses access gets no kept answer.
@@ -694,6 +704,7 @@ For many low-value rows (events, readings): `POST /<tier>/object-create/<table>?
 | `is_token: false` | The address: IPv4 whole, IPv6 by its first 64 bits (one home or server network) |
 | Behind a proxy | The address is the last `X-Forwarded-For` entry (the one the proxy added) only with `config_is_behind_proxy=true`; otherwise the proxy's own, so every caller shares one count |
 
+- You decide: a route with `"rate_limit": null` is unlimited; set one on every route anyone can call and on every costly one (table below).
 - A fixed window per route and caller, starting at the caller's first call; the count starts again when it ends.
 - In memory, per server: each instance counts alone, a restart forgets. About 100 bytes per counter (route and caller with a window open); ended ones are removed every minute.
 - `/login` and `/signup` are limited by address (shipped 10 and 5 per minute): what limits password guessing.
@@ -705,7 +716,8 @@ For many low-value rows (events, readings): `POST /<tier>/object-create/<table>?
 | Reads and writes a page makes often | Room for a busy user (60 to 120 per minute) |
 
 ## static — `static/`: pages and files, served to anyone
-- `static/<path>` is served at `/static/<path>` to anyone without login: nothing private.
+- `static/<path>` is served at `/static/<path>`.
+- You decide: everything in `static/` is public, to anyone without login: never private data.
 - Kinds: `html`, `css`, `js`, `mjs`, `json`, `map`, `txt`, `csv`, `svg`, `png`, `jpg`, `jpeg`, `gif`, `webp`, `ico`, `woff2`, `woff`, `ttf`; any other stops the start.
 - `/page/<name>` is `static/<name>.html` or `static/<name>/index.html` (the folder form for a page with its own scripts and styles). Names: lowercase letters, digits, `-`, `_`. `config_root_page` may name one.
 - Pages link files by `/static/` address, never relatively (`<script src="/static/task/app.js"></script>`), and load code, styles, fonts and images only from the server (`content-security-policy` blocks a CDN: copy the library into `static/`). `fetch` may go anywhere.
@@ -717,6 +729,7 @@ A page to browse and edit tables, run SQL, download results (CSV, SQL dump, JSON
 
 - Local only: 403 `PgWeb is a developer tool: it works only on your own machine.` when `config_is_behind_proxy` is `true`, a proxy header is present, the caller is not this machine, or the host is not `localhost`, `127.0.0.1` or `[::1]`. Also 403 `pgweb only accepts requests from its own page` (another origin) and 415 `pgweb requires Content-Type: application/json`.
 - Switch it off anywhere: `{"POST /pgweb": {"is_active": false}}` in `api.json`.
+- You decide: behind any proxy set `config_is_behind_proxy=true`: a proxy that adds no forwarding header makes every caller look local.
 - `users.password` in its grid: with "hash" on, the text is hashed as login expects; off, only an argon2 hash is accepted.
 
 ## security — the checklist before the first user
@@ -724,7 +737,7 @@ A page to browse and edit tables, run SQL, download results (CSV, SQL dump, JSON
 |---|---|
 | `POST /my/object-create/{table}` takes rows from every logged-in user | List only tables any user may add to (own task, comment). Shared tables (catalog, settings) are created by `/admin/object-create` or a project route |
 | A foreign column sent by a user (`project_id`, `assigned_to_id`) is not checked: `parent` only says the row exists | Block it on create and update and set it in a project route that checks, or accept it |
-| An owner may change every unblocked column of their row | Block on `PUT /my/object-update/{table}` what they must not move: a status others set, a price, other owner columns |
+| An owner may change every column of their row the update route leaves open | Block on `PUT /my/object-update/{table}` what they must not move: a status others set, a price, other owner columns |
 | `GET /private/object-read/{table}` answers every row to every logged-in user | For rows some may see (tenant, team) use `/my` or a project route, and leave the table out there |
 | `GET /private/user-read` shows every active user; `POST /my/message-send` reaches anyone by id | Where users must not see or reach each other, switch them off with the other `/my/message-...` routes |
 | A column added to `users` | List under `PUT /my/profile-update` only if users may set it themselves; never what decides access |
@@ -789,8 +802,6 @@ Files only:
 With code: change `tag` of `electron` in `Cargo.toml`, `cargo update -p electron`, then 2 to 6 with `cargo run --release -- <command>` (the code too, as the entry says).
 
 Two versions on one machine (a project pinned to an older one): `cargo install --git https://github.com/atom36942/electron --tag <old> --root <dir> electron`, then run `<dir>/bin/electron` in that project's folder.
-
-From 5.x to 6.0.0: move each route's rules of `access.json` into that route's entry in `api.json` as `"access"` (beside the keys written, or `{"access": ...}`), add `"access": null` to every route of the project's own, delete `access.json` (and its `COPY` in a `Dockerfile`); write `test` under a `/public`, `/private` or `/my` object route's `access` if the project used it there (`electron guide access`).
 
 From 4.x to 5.0.0 no project file changes, except:
 - `is_token` set to `false` on `POST /my/message-send`, `PUT /my/message-mark-read` or `DELETE /my/message-thread-delete` stops the start (they use `:caller`): switch the route off (`is_active`) instead.
