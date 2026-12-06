@@ -1,7 +1,7 @@
 # test
 `electron test` (with code: `cargo run --release -- test`) proves the project works without a script: it calls the routes as `tests.json` writes and checks each answer.
 
-Safety: it never touches the database `.env` names. It makes one of its own on the same server (`electron_test_<database>_<16 hex>`, from the server's `postgres` database), starts the project there in its own process on a free port of 127.0.0.1, runs the tests and drops that database at the end, also when the start is refused, a test panics or Ctrl+C stops it. Only on a local Postgres: every host of `config_postgres_url` must be `localhost`, `127.0.0.1`, `::1` or a unix socket (`postgres://%2Ftmp/shop`), else it stops before anything is tried (exit 2), even where the user could create databases: it must never make and drop them on a hosted (production) server. Point `.env` at a local Postgres. The tests' database is written whatever `config_is_read_only` says; jobs do not run.
+Safety: it never touches the database `.env` names. It makes one of its own on the same server (`electron_test_<database>_<16 hex>`, from the server's `postgres` database), starts the project there in its own process on a free port of 127.0.0.1, runs the tests and drops that database at the end, also when the start is refused, a test panics or Ctrl+C stops it. Only on a local Postgres: every host of `config_postgres_url` must be `localhost`, `127.0.0.1`, `::1` or a unix socket (`postgres://%2Ftmp/shop`), else it stops before anything is tried (exit 2), even where the user could create databases: it must never make and drop them on a hosted (production) server. Point `.env` at a local Postgres. The tests' database is written whatever `is_read_only` says; jobs do not run.
 
 ```json
 {

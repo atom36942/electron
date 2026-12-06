@@ -1,9 +1,5 @@
-// Static files: what is sent as it is written. Electron's own are its three pages (the repo's `static/`,
-// packed in the program); a project's are the folder `static` beside its three files, any file of
-// a kind Electron serves (`STATIC_KIND`). Every file is sent at `/static/<path>`. A page is a
-// static file with a short address: `/page/<name>` is `static/<name>.html`, or the `index.html`
-// of a folder `static/<name>/` (a long page split into files: the folder's name is the page's).
-// All are read once at start and kept in memory, so a change is seen at the next start.
+// Static files at `/static/<path>`: Electron's three pages (repo `static/`, packed) and the project's `static/` (kinds in `STATIC_KIND`).
+// Page = `/page/<name>`: `static/<name>.html` or `static/<name>/index.html` (a split page). Read once at start: changes need a restart.
 
 use std::collections::HashMap;
 use std::path::Path;
@@ -12,22 +8,21 @@ use crate::constant::{tuned, MB_BYTES, STATIC_DEPTH_MAX, STATIC_FILE_BYTES_MAX, 
 use crate::router::response::Kept;
 
 pub struct Pages {
-    // the pages by name: Electron's own and the project's
+    // Electron's and the project's
     pub page: HashMap<String, Kept>,
-    // every static file by its path inside the folder, with `/` between its parts; the pages are among them
+    // by path inside the folder, `/`-separated; pages included
     pub file: HashMap<String, Kept>,
-    // every page's name: Electron's first, then the project's by name
+    // Electron's first, then the project's by name
     pub name: Vec<String>,
 }
 
-// What a file is, by its name's ending; one Electron does not know is not served.
+// By extension; unknown kinds are not served.
 fn kind(path: &str) -> Option<&'static str> {
     let (_, ending) = path.rsplit_once('.')?;
     STATIC_KIND.iter().find(|(known, _)| *known == ending).map(|(_, kind)| *kind)
 }
 
-// Every file under the folder, with its path inside it. A name starting with `.` is skipped (what
-// a system leaves behind); a link is refused, so only what is written in the folder is sent.
+// Dotfiles skipped (system leftovers); links refused, so only what is in the folder is sent.
 fn files(folder: &Path, inside: &str, depth: usize, found: &mut Vec<(String, Vec<u8>)>, errors: &mut Vec<String>) {
     let shown = |name: &str| format!("{STATIC_FOLDER}/{inside}{name}");
     let mut entries: Vec<std::fs::DirEntry> = match std::fs::read_dir(folder) {
@@ -56,15 +51,15 @@ fn files(folder: &Path, inside: &str, depth: usize, found: &mut Vec<(String, Vec
     }
 }
 
-// A page's name is part of its address.
+// Part of its address.
 fn name_is_valid(name: &str) -> bool {
     !name.is_empty() && name.chars().all(|letter| letter.is_ascii_lowercase() || letter.is_ascii_digit() || letter == '-' || letter == '_')
 }
 
-// `electron`: the pages packed inside the program. No folder: the project has no static file of its own.
+// `electron`: packed pages. No folder: no project static files.
 pub fn read(folder: Option<&Path>, electron: Vec<(&'static str, Kept)>) -> Result<Pages, Vec<String>> {
     let mut name: Vec<String> = electron.iter().map(|(name, _)| (*name).to_string()).collect();
-    // Electron's own pages are static files like a project's: each is also sent at /static/<name>.html
+    // Electron's pages are also at /static/<name>.html
     let mut file: HashMap<String, Kept> = electron.iter().map(|(name, kept)| (format!("{name}.html"), kept.clone())).collect();
     let mut page: HashMap<String, Kept> = electron.into_iter().map(|(name, kept)| (name.to_string(), kept)).collect();
     let Some(folder) = folder.filter(|folder| folder.exists()) else {
@@ -86,13 +81,13 @@ pub fn read(folder: Option<&Path>, electron: Vec<(&'static str, Kept)>) -> Resul
             errors.push(format!("'{STATIC_FOLDER}/{path}': a file of this kind is not served (only {})", STATIC_KIND.iter().map(|(ending, _)| *ending).collect::<Vec<_>>().join(", ")));
             continue;
         };
-        // a page: an .html file of the folder itself, or the index.html of a folder in it
+        // page: an .html at the top, or a subfolder's index.html
         let named = match path.split('/').collect::<Vec<_>>()[..] {
             [single] => single.strip_suffix(".html"),
             [inside, PAGE_INDEX] => Some(inside),
             _ => None,
         };
-        // made once (compressed once), and held by both lists where the file is a page
+        // made (and compressed) once, shared by both maps
         let kept = Kept::new(body, kind);
         if let Some(named) = named {
             if !name_is_valid(named) {
@@ -141,11 +136,10 @@ mod tests {
         let pages = read(Some(&folder), electron()).unwrap();
         assert_eq!(pages.name, ["api", "home", "panel"]);
         assert!(pages.page.contains_key("panel") && pages.page.contains_key("home") && !pages.page.contains_key("part"));
-        // every file is sent by its path, the pages' own too; what a system leaves is not
+        // every file by path, pages too; dotfiles not
         let mut paths: Vec<&String> = pages.file.keys().collect();
         paths.sort();
         assert_eq!(paths, ["api.html", "home.html", "panel/index.html", "panel/js/app.js", "panel/part.html"]);
-        // no folder: only Electron's
         assert_eq!(read(Some(&folder.join("nothing")), electron()).unwrap().name, ["api"]);
         let _ = std::fs::remove_dir_all(folder);
     }

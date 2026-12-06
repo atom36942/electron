@@ -1,5 +1,4 @@
-// The users of the project: passwords, the root user, signup and login, and what a logged-in
-// user does with their own row.
+// Users: passwords, root user, signup, login, a user's own row, admin changes.
 
 use argon2::password_hash::rand_core::OsRng;
 use argon2::password_hash::{PasswordHash, PasswordHasher, PasswordVerifier, SaltString};
@@ -20,30 +19,26 @@ fn hasher() -> Argon2<'static> {
     Argon2::new(Algorithm::Argon2id, Version::V0x13, params)
 }
 
-// A hash of nothing anyone knows, made once with today's constants: a login for an unknown user
-// is checked against it, so it takes as long as one for a real user.
+// Unknown-user login is checked against this, so it takes as long as a real one.
 static UNKNOWN: std::sync::LazyLock<String> = std::sync::LazyLock::new(|| password_hash("unknown").unwrap_or_default());
 
-// Made at startup, so the first login does not pay for it.
+// At startup, so the first login does not pay.
 pub fn prepare() {
     std::sync::LazyLock::force(&UNKNOWN);
 }
 
-// A password is stored only as its Argon2 hash, which carries its own salt and settings.
+// Argon2: the hash carries its salt and settings.
 pub fn password_hash(password: &str) -> Result<String, String> {
     let salt = SaltString::generate(&mut OsRng);
     hasher().hash_password(password.as_bytes(), &salt).map(|hash| hash.to_string()).map_err(|error| format!("password cannot be hashed: {error}"))
 }
 
-// True only when `stored` is a hash of this password.
 pub fn password_is(password: &str, stored: &str) -> bool {
     PasswordHash::new(stored).is_ok_and(|hash| hasher().verify_password(password.as_bytes(), &hash).is_ok())
 }
 
-// `control.is_root_user_set`: at every start the root user exists, its password is the one of
-// `.env` (which always wins), and it holds the permission of every route that asks for one, as
-// `api.json` lists them now. It is then a user like any other: every check applies to it.
-// Returns what was done.
+// `control.is_root_user_set`: each start ensures the root user, `.env` password (always wins), every route permission in `api.json` now.
+// Otherwise a normal user: every check applies. Returns what was done.
 pub async fn root_set(pool: &Pool, password: &str, permissions: &[i32]) -> Result<String, String> {
     let failed = |error: tokio_postgres::Error| format!("root user cannot be set: {}", crate::postgres::described(&error));
     let mut client = pool.get().await.map_err(|error| format!("postgres cannot be reached: {error}"))?;
@@ -51,9 +46,7 @@ pub async fn root_set(pool: &Pool, password: &str, permissions: &[i32]) -> Resul
     let row = match client.query_opt(READ, &[&ROOT_USER_ID]).await.map_err(failed)? {
         Some(row) => row,
         None => {
-            // its id is written, not taken from the counter, so the counter is moved past it. Two
-            // servers that start on a new database at once both find no root user: the one that
-            // writes second finds the row there and goes on with it, as a later start would
+            // id written explicitly, so the sequence is moved past it. Two servers starting on a new database at once: the second writer finds the row and continues, as a later start would
             let transaction = client.transaction().await.map_err(failed)?;
             let created = transaction
                 .execute("INSERT INTO users (id, username, password, role, permissions) OVERRIDING SYSTEM VALUE VALUES ($1, $2, $3, $4, $5) ON CONFLICT (id) DO NOTHING", &[&ROOT_USER_ID, &ROOT_USER_USERNAME, &password_hash(password)?, &ROOT_USER_ROLE, &permissions])
@@ -80,13 +73,12 @@ pub async fn root_set(pool: &Pool, password: &str, permissions: &[i32]) -> Resul
     Ok(if done.is_empty() { "unchanged".to_string() } else { done.join(", ") })
 }
 
-// Hashing is slow and memory-hungry on purpose. It runs beside the requests, never in their way,
-// and only so many at once: without that limit a burst of logins could take all the memory.
+// Hashing is slow and memory-hungry by design: off the request threads, capped, else a login burst could take all memory.
 static HASHING: std::sync::LazyLock<std::sync::Arc<tokio::sync::Semaphore>> = std::sync::LazyLock::new(|| std::sync::Arc::new(tokio::sync::Semaphore::new(PASSWORD_HASH_CONCURRENT_MAX)));
 
 async fn hash(password: &str) -> Result<String, Failure> {
     let password = password.to_string();
-    // the turn goes with the work: a caller that leaves does not free it while the hash still runs
+    // owned permit: a caller that leaves does not free it while the hash runs
     let turn = HASHING.clone().acquire_owned().await.map_err(internal)?;
     match tokio::task::spawn_blocking(move || { let _turn = turn; password_hash(&password) }).await {
         Ok(Ok(hash)) => Ok(hash),
@@ -106,8 +98,7 @@ fn internal(error: impl std::fmt::Display) -> Failure {
     Failure::internal()
 }
 
-// What Postgres refused, as every route answers it (`response::refused`). The one rule said in
-// other words is the table's own: a login name already taken in its role.
+// As every route answers it (`response::refused`), except a taken login name in its role.
 fn refused(error: tokio_postgres::Error) -> Failure {
     static USERNAME_RULE: std::sync::LazyLock<String> = std::sync::LazyLock::new(|| crate::postgres::schema::unique_name(crate::postgres::schema::TABLE_USERS, &USERNAME_UNIQUE.map(str::to_string), None));
     match error.as_db_error() {
@@ -116,26 +107,23 @@ fn refused(error: tokio_postgres::Error) -> Failure {
     }
 }
 
-// the unique rule of `users` that makes a login name one user's in a role
 const USERNAME_UNIQUE: [&str; 2] = ["username", "role"];
 
-// A user's row is written only on the main database.
 fn writes(app: &AppState) -> Result<(), Failure> {
-    if app.config.config_is_read_only { Err(crate::router::response::read_only()) } else { Ok(()) }
+    if app.config.is_read_only { Err(crate::router::response::read_only()) } else { Ok(()) }
 }
 
-// `lane`: a user found by a key and read (`Lane::Keyed`), or a user's row written (`Lane::Write`).
+// `Lane::Keyed` for a keyed read, `Lane::Write` for a write.
 async fn client(app: &AppState, lane: crate::postgres::Lane) -> Result<crate::postgres::Lent<'_>, Failure> {
     app.shared.get(lane).await.map_err(|error| Failure::unreachable("users", error))
 }
 
-// A statement of a route is prepared once on each connection and kept there, so a call is one
-// trip to the database, not two.
+// Prepared once per connection: a call is one trip, not two.
 async fn kept(client: &deadpool_postgres::Object, sql: &str) -> Result<tokio_postgres::Statement, Failure> {
     crate::postgres::kept(client, sql, &[]).await.map_err(refused)
 }
 
-// A role an admin gives: a number the column holds, and never the root user's.
+// Never the root user's role.
 fn role_given(role: i64) -> Result<i16, Failure> {
     match i16::try_from(role) {
         Ok(ROOT_USER_ROLE) => Err(Failure::new(StatusCode::FORBIDDEN, format!("role {ROOT_USER_ROLE} is the root user's and cannot be given"))),
@@ -153,22 +141,21 @@ fn pair_for(app: &AppState, id: i64, role: i16, permissions: &[i32]) -> Pair {
     token::pair(&app.config.config_token_secret_key, id, role, permissions, token::now_sec())
 }
 
-// `POST /signup`: a new user of a role `config_signup_role` allows, logged in at once.
+// `POST /signup`: role must be allowed by `signup_role`; logged in at once.
 pub async fn signup(app: &AppState, username: &str, password: &str, role: i64) -> Result<Pair, Failure> {
     let Some(role) = i16::try_from(role).ok().filter(|role| app.signup_role.contains(role)) else {
         return Err(Failure::new(StatusCode::FORBIDDEN, if app.signup_role.is_empty() { "signup is not allowed".to_string() } else { format!("signup is not allowed for role {role}") }));
     };
     writes(app)?;
     password_check(password)?;
-    // hashed before a connection is taken: waiting for a turn to hash never holds one
+    // hash before taking a connection: waiting to hash never holds one
     let hashed = hash(password).await?;
     let client = client(app, crate::postgres::Lane::Write).await?;
     let row = client.query_one(&kept(&client, "INSERT INTO users (username, password, role, password_changed_at) VALUES ($1, $2, $3, now()) RETURNING id, permissions").await?, &[&username, &hashed, &role]).await.map_err(refused)?;
     Ok(pair_for(app, row.get(0), role, &row.get::<_, Vec<i32>>(1)))
 }
 
-// `POST /admin/user-create`: a user of any role but the root user's, made by an admin. Only what
-// a login needs is given here; the rest of the row is changed by its own routes.
+// `POST /admin/user-create`: any role but root's. Only login fields; the rest via their own routes.
 pub async fn create(app: &AppState, admin: i64, username: &str, password: &str, role: i64) -> Result<Vec<u8>, Failure> {
     writes(app)?;
     let role = role_given(role)?;
@@ -179,8 +166,7 @@ pub async fn create(app: &AppState, admin: i64, username: &str, password: &str, 
     profile_row(Some(client.query_one(&kept(&client, &statement).await?, &[&username, &hashed, &role, &admin]).await.map_err(refused)?))
 }
 
-// `POST /login`. One answer for an unknown user and a wrong password, after the same work, so
-// neither the words nor the time say which usernames exist.
+// `POST /login`. Same answer and same work for unknown user and wrong password: words and time reveal no usernames.
 pub async fn login(app: &AppState, username: &str, password: &str, role: i64) -> Result<Pair, Failure> {
     let wrong = || Failure::new(StatusCode::UNAUTHORIZED, "wrong username or password");
     let client = client(app, crate::postgres::Lane::Keyed).await?;
@@ -188,7 +174,7 @@ pub async fn login(app: &AppState, username: &str, password: &str, role: i64) ->
         Ok(role) => crate::postgres::rows(&client, "SELECT id, password, role, permissions, deactivated_at IS NOT NULL FROM users WHERE username = $1 AND role = $2", &[(&username, Type::TEXT), (&role, Type::INT2)]).await.map_err(refused)?.into_iter().next(),
         Err(_) => None,
     };
-    // the connection goes back before the password is checked: that waits for a turn and takes long
+    // return the connection before the slow, queued hash check
     drop(client);
     let Some(row) = row else {
         matches(password, UNKNOWN.clone()).await;
@@ -203,9 +189,7 @@ pub async fn login(app: &AppState, username: &str, password: &str, role: i64) ->
     Ok(pair_for(app, row.get(0), row.get(2), &row.get::<_, Vec<i32>>(3)))
 }
 
-// `POST /token-refresh`: a refresh token for a new pair, with the user's role and permissions
-// as they are now. Refused once the user is deactivated, or has changed their password or been
-// logged out since the token was made (`token::ended`).
+// `POST /token-refresh`: new pair with current role and permissions. Refused if deactivated, or password changed / logged out since (`token::ended`).
 pub async fn token_refresh(app: &AppState, refresh_token: &str) -> Result<Pair, Failure> {
     let claims = token::decode(&app.config.config_token_secret_key, refresh_token, token::Kind::Refresh, token::now_sec()).map_err(|message| Failure::new(StatusCode::UNAUTHORIZED, message))?;
     let client = client(app, crate::postgres::Lane::Keyed).await?;
@@ -228,18 +212,15 @@ fn profile_row(row: Option<tokio_postgres::Row>) -> Result<Vec<u8>, Failure> {
     Ok(row.ok_or_else(|| Failure::new(StatusCode::UNAUTHORIZED, "token invalid"))?.get::<_, String>(0).into_bytes())
 }
 
-// `GET /my/profile`. It is what a page calls when the user opens it, so it is the one place
-// `last_active_at` is written, in the same trip as the read. On a read replica nothing can be
-// written, so there it only reads.
+// `GET /my/profile`: called when a page opens, so the one place `last_active_at` is written, same trip. Read-only on a replica.
 pub async fn profile(app: &AppState, id: i64) -> Result<Vec<u8>, Failure> {
     let client = client(app, crate::postgres::Lane::Keyed).await?;
     let row = &app.users.my_row;
-    let statement = if app.config.config_is_read_only { format!("SELECT {row} FROM users u WHERE id = $1") } else { format!("WITH seen AS (UPDATE users u SET last_active_at = now() WHERE id = $1 AND (last_active_at IS NULL OR last_active_at < now() - make_interval(secs => {USERS_LAST_ACTIVE_SEC})) RETURNING {row} AS line) SELECT line FROM seen UNION ALL SELECT {row} FROM users u WHERE id = $1 AND NOT EXISTS (SELECT 1 FROM seen)") };
+    let statement = if app.config.is_read_only { format!("SELECT {row} FROM users u WHERE id = $1") } else { format!("WITH seen AS (UPDATE users u SET last_active_at = now() WHERE id = $1 AND (last_active_at IS NULL OR last_active_at < now() - make_interval(secs => {USERS_LAST_ACTIVE_SEC})) RETURNING {row} AS line) SELECT line FROM seen UNION ALL SELECT {row} FROM users u WHERE id = $1 AND NOT EXISTS (SELECT 1 FROM seen)") };
     profile_row(crate::postgres::rows(&client, &statement, &[(&id, Type::INT8)]).await.map_err(refused)?.into_iter().next())
 }
 
-// Who a user's row is changed for. The owner, through /my: a deactivated owner is stopped, in the
-// same trip. An admin, through /admin: any user, whatever their state, within the admin's reach.
+// Owner (/my): a deactivated owner is stopped in the same trip. Admin (/admin): any state, within the admin's reach.
 #[derive(Clone, Copy)]
 pub enum Changer<'a> {
     Owner,
@@ -247,7 +228,7 @@ pub enum Changer<'a> {
 }
 
 impl<'a> Changer<'a> {
-    // the user written into `updated_by_id`
+    // `updated_by_id`
     fn by(self, id: i64) -> i64 {
         match self {
             Changer::Owner => id,
@@ -255,7 +236,7 @@ impl<'a> Changer<'a> {
         }
     }
 
-    // the admin whose reach the change keeps to (`reach`); none for the owner
+    // None for the owner
     fn admin(self) -> Option<&'a User> {
         match self {
             Changer::Owner => None,
@@ -263,7 +244,7 @@ impl<'a> Changer<'a> {
         }
     }
 
-    // what the UPDATE asks of the row besides its id
+    // UPDATE's condition besides the id
     fn only(self) -> &'static str {
         match self {
             Changer::Owner => " AND u.deactivated_at IS NULL",
@@ -272,15 +253,13 @@ impl<'a> Changer<'a> {
     }
 }
 
-// Whether an admin is the root user, who reaches every user and gives any permission.
+// The root user reaches every user and gives any permission.
 fn is_root(admin: &User) -> bool {
     admin.id == ROOT_USER_ID
 }
 
-// An admin other than the root user changes only a user who is not of the root user's role and
-// holds no permission the admin lacks: holding the permission to change users is not holding
-// every permission. Said in SQL for the UPDATE (`place`: where the admin's permissions are sent),
-// and as the refusal when it changed no row (`out_of_reach`). The root user: no condition.
+// A non-root admin changes only users not of root's role holding no permission the admin lacks (permission to change users is not every permission).
+// SQL for the UPDATE (`place`: admin's permissions param) and the refusal when no row changed (`out_of_reach`). Root: no condition.
 fn reach(admin: Option<&User>, place: usize) -> String {
     match admin {
         Some(admin) if !is_root(admin) => format!(" AND u.role <> {ROOT_USER_ROLE} AND u.permissions <@ (${place}::integer[])"),
@@ -288,7 +267,6 @@ fn reach(admin: Option<&User>, place: usize) -> String {
     }
 }
 
-// The admin's permissions to send with a statement made by `reach`, when it asks for them.
 fn reach_values(changer: Changer<'_>) -> Option<&[i32]> {
     match changer {
         Changer::Admin(admin) if !is_root(admin) => Some(&admin.permissions),
@@ -296,7 +274,7 @@ fn reach_values(changer: Changer<'_>) -> Option<&[i32]> {
     }
 }
 
-// Why a user is out of an admin's reach (`reach`); None: within it.
+// None: within reach.
 pub fn out_of_reach(admin: &User, id: i64, role: i16, permissions: &[i32]) -> Option<Failure> {
     if is_root(admin) {
         return None;
@@ -308,14 +286,13 @@ pub fn out_of_reach(admin: &User, id: i64, role: i16, permissions: &[i32]) -> Op
     (!lacking.is_empty()).then(|| Failure::new(StatusCode::FORBIDDEN, format!("user {id} holds permissions you do not ({}): only an admin holding all of them changes this user", lacking.join(", "))))
 }
 
-// An admin other than the root user gives only permissions it holds itself: the permission to
-// write permissions is not every permission.
+// A non-root admin grants only permissions it holds.
 pub fn grant_check(admin: &User, permissions: &[i32]) -> Result<(), Failure> {
     let lacking: Vec<String> = permissions.iter().filter(|permission| !is_root(admin) && !admin.permissions.contains(permission)).map(i32::to_string).collect();
     if lacking.is_empty() { Ok(()) } else { Err(Failure::new(StatusCode::FORBIDDEN, format!("you cannot give permissions you do not hold: {}", lacking.join(", ")))) }
 }
 
-// The UPDATE changed no row: this says why.
+// Why the UPDATE changed no row.
 async fn not_written(client: &deadpool_postgres::Object, id: i64, changer: Changer<'_>) -> Failure {
     match (client.query_opt("SELECT role, permissions FROM users WHERE id = $1", &[&id]).await, changer) {
         (Ok(Some(_)), Changer::Owner) => Failure::new(StatusCode::FORBIDDEN, "account deactivated"),
@@ -326,18 +303,14 @@ async fn not_written(client: &deadpool_postgres::Object, id: i64, changer: Chang
     }
 }
 
-// `PUT /my/profile-update` and `PUT /admin/user-update`: the columns the body gave, each
-// with its new value, or null to clear it. Which columns a body may hold is the route's
-// declaration: the columns the `access` of that route allows (and for the routes that change
-// one column each, that column). Postgres turns each JSON value into its column's type, so a
-// column added to `schema.json` needs no code. Answers the row as the changer reads it.
+// `PUT /my/profile-update` and `PUT /admin/user-update`: given columns, null clears. Allowed columns: the route's `access` (one column for single-column routes).
+// Postgres casts each JSON value, so a new `schema.json` column needs no code. Answers the row as the changer reads it.
 pub async fn update(app: &AppState, id: i64, changer: Changer<'_>, given: &serde_json::Map<String, serde_json::Value>) -> Result<Vec<u8>, Failure> {
     writes(app)?;
     if given.is_empty() {
         return Err(Failure::new(StatusCode::BAD_REQUEST, "send at least one column to change"));
     }
-    // two refusals that hold whoever asks: the root user keeps its login name, role and state (so
-    // nobody can lock it out), and its role is given to no one else through a route
+    // for anyone: root keeps its login name, role and state (cannot be locked out), and nobody else gets root's role via a route
     if let Some(column) = given.keys().find(|column| id == ROOT_USER_ID && (column.as_str() == "username" || !app.users.my_update_column.contains(column))) {
         return Err(Failure::new(StatusCode::FORBIDDEN, format!("the root user's '{column}' cannot be changed")));
     }
@@ -357,10 +330,10 @@ pub async fn update(app: &AppState, id: i64, changer: Changer<'_>, given: &serde
     if let Some(held) = &held {
         sent.push((held, Type::INT4_ARRAY));
     }
-    // kept on the connection like every statement (`postgres::kept`), with the types said up front
+    // kept on the connection (`postgres::kept`), types given up front
     match crate::postgres::rows(&client, &statement, &sent).await.map_err(refused)?.into_iter().next() {
         Some(row) => {
-            // a token carries these: one made before says what the user no longer is or may do
+            // a token carries these: older tokens are now wrong, so end them
             if given.keys().any(|column| USERS_TOKEN_COLUMN.contains(&column.as_str())) {
                 app.ended.end(id, token::now_sec());
             }
@@ -370,8 +343,7 @@ pub async fn update(app: &AppState, id: i64, changer: Changer<'_>, given: &serde
     }
 }
 
-// `PUT /my/password-update` and `PUT /admin/user-password-update`: a new password for the user.
-// Every refresh token made before stops working; the owner gets a new pair from this.
+// `PUT /my/password-update` and `PUT /admin/user-password-update`: every older refresh token stops; the owner gets a new pair.
 pub async fn password_update(app: &AppState, id: i64, changer: Changer<'_>, password: &str) -> Result<Pair, Failure> {
     writes(app)?;
     if id == ROOT_USER_ID {
@@ -388,7 +360,7 @@ pub async fn password_update(app: &AppState, id: i64, changer: Changer<'_>, pass
     }
     match client.query_opt(&kept(&client, &statement).await?, &sent).await.map_err(refused)? {
         Some(row) => {
-            // ended before the new pair is made, which is dated then or after and so passes
+            // before the new pair, which is dated at or after and so passes
             app.ended.end(id, token::now_sec());
             Ok(pair_for(app, id, row.get(0), &row.get::<_, Vec<i32>>(1)))
         }
@@ -396,9 +368,7 @@ pub async fn password_update(app: &AppState, id: i64, changer: Changer<'_>, pass
     }
 }
 
-// `PUT /my/account-deactivate` and `PUT /admin/user-deactivate`: the account is switched off, with who did it
-// and why. A deactivated user cannot log in, renew a token or change their own row; only an admin
-// brings them back.
+// `PUT /my/account-deactivate` and `PUT /admin/user-deactivate`, with who and why. Deactivated: no login, refresh or own-row change; only an admin reactivates.
 pub async fn deactivate(app: &AppState, id: i64, changer: Changer<'_>, reason: &str) -> Result<(), Failure> {
     writes(app)?;
     if id == ROOT_USER_ID {
@@ -420,8 +390,7 @@ pub async fn deactivate(app: &AppState, id: i64, changer: Changer<'_>, reason: &
     }
 }
 
-// `PUT /admin/user-activate`: a deactivated account is switched on again; who deactivated it and why
-// are cleared with it.
+// `PUT /admin/user-activate`: clears who deactivated and why.
 pub async fn activate(app: &AppState, id: i64, admin: &User) -> Result<(), Failure> {
     writes(app)?;
     let client = client(app, crate::postgres::Lane::Write).await?;
@@ -440,12 +409,9 @@ pub async fn activate(app: &AppState, id: i64, admin: &User) -> Result<(), Failu
     }
 }
 
-// `POST /my/logout` and `PUT /admin/user-logout`: the user's sessions are ended. Nothing is
-// stored of a token, so the moment is written (`session_ended_at`) and every token made before it
-// stops counting (`token::ended`): a refresh token at `/token-refresh`, an access token at once on
-// a route that reads the user (`user_check_mode` `postgres`), and on this server at once on any
-// other (`token::Ended`; on another server when it ends). Any
-// user, the root user too: they log in again, so nobody is locked out by it.
+// `POST /my/logout` and `PUT /admin/user-logout`. Tokens are not stored: `session_ended_at` ends every older token (`token::ended`):
+// refresh at `/token-refresh`, access at once on `user_check_mode` `postgres` routes, and on this server on any route (`token::Ended`; other servers when it expires).
+// Root too: they just log in again.
 pub async fn logout(app: &AppState, id: i64, changer: Changer<'_>) -> Result<(), Failure> {
     writes(app)?;
     let client = client(app, crate::postgres::Lane::Write).await?;
@@ -478,8 +444,7 @@ mod tests {
         assert!(!password_is("password-1", "password-1"));
     }
 
-    // An admin other than the root user gives only what it holds and reaches only users holding no
-    // more; the root user reaches everyone, and gives anything.
+    // Non-root admin gives only what it holds and reaches only users holding no more; root reaches all, gives anything.
     #[test]
     fn an_admin_reaches_only_users_holding_no_more_than_it_does() {
         let admin = User { id: 7, role: 2, permissions: vec![13, 18] };
@@ -491,7 +456,7 @@ mod tests {
         assert!(out_of_reach(&root, 9, 2, &[99]).is_none());
         assert!(grant_check(&admin, &[18]).is_ok() && grant_check(&admin, &[]).is_ok() && grant_check(&root, &[13, 99]).is_ok());
         assert_eq!(grant_check(&admin, &[13, 51, 99]).map_err(|failure| (failure.0, failure.1)), Err((StatusCode::FORBIDDEN, "you cannot give permissions you do not hold: 51, 99".to_string())));
-        // in SQL: the root user asks nothing more of the row
+        // root: no condition
         assert_eq!(reach(Some(&root), 4), "");
         assert_eq!(reach(None, 4), "");
         assert_eq!(reach(Some(&admin), 4), format!(" AND u.role <> {ROOT_USER_ROLE} AND u.permissions <@ ($4::integer[])"));

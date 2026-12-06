@@ -1,4 +1,4 @@
-// The start of the server, and only that: what a program asks for with `Project::start`.
+// Server start only: what `Project::start` runs.
 
 use std::sync::Arc;
 
@@ -9,15 +9,9 @@ use crate::router::{self, middleware, openapi, response};
 use crate::command::{self, say, stop, Word};
 use crate::{constant, load, postgres, App, AppState};
 
-// The whole start, in the order of `docs/startup.md`; it returns when the server has stopped.
-// `electron test` runs the same start on a database of its own (`test.rs`).
+// order of `docs/internal/startup.md`; returns when stopped. `electron test` runs it on its own database (`test.rs`)
 pub async fn run(project: Project) {
-    // `electron` serves; `electron schema-plan` shows what a start would change in the database and
-    // ends; `electron core` prints the three files every project inherits and ends; `electron guide` prints
-    // how a project is built on this version, by topic (`guide.rs`), and ends; `electron format` lays
-    // out the folder's three files (`format.rs`), or with `--check` only fails when one is not, and ends;
-    // `electron new <folder>` makes a project of files only there (`new.rs`) and ends.
-    // With `--json` a start, a plan, `format`, `test` and `new` answer one JSON object on stdout (`command.rs`)
+    // commands other than serve end after their output: schema-plan, core, guide (`guide.rs`), format [--check] (`format.rs`), new (`new.rs`). `--json`: start, plan, format, test, new answer one JSON object on stdout (`command.rs`)
     command::introduce();
     let is_schema_plan = match command::read() {
         Err(problem) => stop(&[problem]),
@@ -63,21 +57,20 @@ pub async fn run(project: Project) {
     if command::is_json() {
         command::answer(&serde_json::json!({"ok": true, "port": port}));
     }
-    // asked to stop: Ctrl+C, or the host's signal
+    // Ctrl+C or the host's signal
     serve_until(ready, listener, stop_asked(), true).await;
 }
 
-// What step 1 reads: the program's declarations, the settings and the three files, the static files.
+// step 1's output
 pub struct Read {
     pub loaded: load::Loaded,
     registered: Vec<(String, crate::project::Handler)>,
-    job: Vec<(String, u64, crate::project::JobHandler)>,
+    job: Vec<(String, crate::project::JobHandler)>,
     functions: Vec<(&'static str, crate::project::Handler)>,
     pages: page::Pages,
 }
 
-// 1. What the program declared (its settings, its routes in code and its jobs), the settings and
-// the three files, and the static files; each said as it is read.
+// 1. declarations (settings, code routes, jobs), settings, three files, static files; each said as read
 pub fn read(project: Project) -> Result<Read, Vec<String>> {
     let problems = project.problems();
     if !problems.is_empty() {
@@ -85,14 +78,15 @@ pub fn read(project: Project) -> Result<Read, Vec<String>> {
     }
     let Project { setting: declared, route: registered, job } = project;
     let code: Vec<String> = registered.iter().map(|(name, _)| name.clone()).collect();
-    // Electron's own functions, registered by name as the project's are
     let functions = router::electron();
     let electron_code: Vec<String> = functions.iter().map(|(name, _)| name.to_string()).collect();
-    let loaded = load::read(&load::Declared { setting: &declared, code: &code, electron: &electron_code })?;
-    // the tunable constants, before anything reads one (the static files below are the first)
+    // Electron's jobs first, then the project's (`problems` refused a project job of an Electron name)
+    let job: Vec<(String, crate::project::JobHandler)> = crate::job::ELECTRON.iter().map(|(name, run)| (name.to_string(), Arc::new(*run) as crate::project::JobHandler)).chain(job).collect();
+    let job_name: Vec<String> = job.iter().map(|(name, _)| name.clone()).collect();
+    let loaded = load::read(&load::Declared { setting: &declared, code: &code, electron: &electron_code, job: &job_name })?;
+    // before anything reads one (static files below are first)
     constant::tune(loaded.tuned);
-    // the static files: Electron's three pages, packed inside, and the project's folder `static`
-    // (in Electron's repo that folder is the packed pages themselves: `load::Folder`)
+    // Electron's three packed pages and the project's `static` (in Electron's repo, the packed pages themselves: `load::Folder`)
     const HTML: &str = "text/html; charset=utf-8";
     let electron = vec![(openapi::PAGE_NAME, response::Kept::new(openapi::PAGE, HTML)), (pgweb::PAGE_NAME, response::Kept::new(pgweb::PAGE, HTML)), (monitor::PAGE_NAME, response::Kept::new(monitor::PAGE, HTML))];
     let static_folder = match loaded.folder {
@@ -101,48 +95,48 @@ pub fn read(project: Project) -> Result<Read, Vec<String>> {
     };
     let pages = page::read(static_folder, electron)?;
     let config = &loaded.config;
-    if config.config_root_page != constant::ROOT_PAGE_NONE && !pages.name.contains(&config.config_root_page) {
-        return Err(vec![format!("'config_root_page' must be {} or a page ({}); got '{}'", constant::ROOT_PAGE_NONE, pages.name.join(", "), config.config_root_page)]);
+    if config.root_page != constant::ROOT_PAGE_NONE && !pages.name.contains(&config.root_page) {
+        return Err(vec![format!("'root_page' must be {} or a page ({}); got '{}'", constant::ROOT_PAGE_NONE, pages.name.join(", "), config.root_page)]);
     }
     match loaded.source {
-        load::Source::File => say(&format!("settings read from {}", constant::ENV_FILE)),
-        load::Source::Environment => say(&format!("settings read from the environment (no {} file)", constant::ENV_FILE)),
+        load::Source::File => say(&format!("secrets read from {}, settings from {}", constant::ENV_FILE, constant::SETTINGS_FILE)),
+        load::Source::Environment => say(&format!("secrets read from the environment (no {} file), settings from {}", constant::ENV_FILE, constant::SETTINGS_FILE)),
     }
     if let load::Folder::Electron = loaded.folder {
         say("the root of Electron's repo, its files as packed: run as the empty project");
     }
-    // a setting of the project's own is named, never shown
+    // named, never shown
     if !loaded.setting.is_empty() {
         say(&format!("app settings read ({}): {}", loaded.setting.len(), declared.join(", ")));
     }
-    say(&format!("config_is_read_only={}", config.config_is_read_only));
+    say(&format!("is_read_only={}", config.is_read_only));
     say(&format!("{} read (tables: {})", constant::SCHEMA_FILE, loaded.postgres_schema.table.len()));
     say(&format!("{} read (routes: {}; with access: {})", constant::API_FILE, loaded.api.len(), loaded.access.len()));
     say(&format!("{} read (keys: {})", constant::META_FILE, loaded.meta.len()));
-    say(&format!("config_signup_role={}", config.config_signup_role));
-    say(&format!("config_is_behind_proxy={}", config.config_is_behind_proxy));
-    say(&format!("config_cors_origin={}", config.config_cors_origin));
-    // a constant is said only when it is not its default
+    say(&format!("signup_role={}", config.signup_role));
+    say(&format!("is_behind_proxy={}", config.is_behind_proxy));
+    say(&format!("cors_origin={}", config.cors_origin));
     loaded.tuned_changed.iter().for_each(|changed| say(changed));
+    say(&format!("jobs ({}): {}", loaded.timezone, loaded.job.iter().map(|(name, schedule, _)| format!("{name} {schedule}")).collect::<Vec<_>>().join(", ")));
     Ok(Read { loaded, registered, job, functions, pages })
 }
 
-// 2. Postgres: the pool, asked once, and the pool of `GET /health` apart from it.
+// 2. the pool, and `GET /health`'s own pool
 pub async fn connect(config: &crate::config::Config) -> Result<(deadpool_postgres::Pool, deadpool_postgres::Pool), Vec<String>> {
-    let pool = postgres::pool_create(&config.config_postgres_url, config.config_is_read_only, constant::tuned().postgres_pool_size_max, true).map_err(|error| vec![format!("'config_postgres_url' is {error}")])?;
+    let pool = postgres::pool_create(&config.config_postgres_url, config.is_read_only, constant::tuned().postgres_pool_size_max, true).map_err(|error| vec![format!("'config_postgres_url' is {error}")])?;
     postgres::ping(&pool).await.map_err(|error| vec![error])?;
-    let health = postgres::pool_create(&config.config_postgres_url, config.config_is_read_only, constant::POSTGRES_HEALTH_POOL_SIZE, true).map_err(|error| vec![format!("'config_postgres_url' is {error}")])?;
+    let health = postgres::pool_create(&config.config_postgres_url, config.is_read_only, constant::POSTGRES_HEALTH_POOL_SIZE, true).map_err(|error| vec![format!("'config_postgres_url' is {error}")])?;
     say("postgres connected");
     Ok((pool, health))
 }
 
-// `electron schema-plan`: what a start would change in the database, applying nothing.
+// applies nothing
 async fn plan(pool: &deadpool_postgres::Pool, postgres_schema: &crate::postgres::schema::Schema) {
     let (changed, statements) = match apply::preview(pool, postgres_schema).await {
         Ok(plan) => plan,
         Err(errors) => stop(&errors),
     };
-    // the file's own SQL is no change of the plan: it runs at every start, after everything above
+    // the file's own SQL is no change: it runs at every start, after everything above
     let sql: Vec<(&String, String)> = postgres_schema.sql.iter().map(|(name, statement)| (name, statement.split_whitespace().collect::<Vec<_>>().join(" "))).collect();
     if command::is_json() {
         command::answer(&serde_json::json!({"ok": true, "changes": changed, "statements": statements, "sql": sql.iter().map(|(name, statement)| serde_json::json!({"name": name, "statement": statement})).collect::<Vec<_>>()}));
@@ -162,39 +156,38 @@ async fn plan(pool: &deadpool_postgres::Pool, postgres_schema: &crate::postgres:
     }
 }
 
-// A server ready to listen: what every request shares, its router, and the jobs to start.
 pub struct Ready {
     pub app: App,
     router: axum::Router,
-    job: Vec<(String, u64, crate::project::JobHandler)>,
 }
 
-// 3 to 5, and what serving needs: the schema, the root user, the routes made ready, the shared
-// state with its timers. `port` is the one the server will listen on (PgWeb names it).
+// 3-5 plus shared state and timers. `port`: the listening one (PgWeb names it)
 pub async fn prepare(read: Read, pool: deadpool_postgres::Pool, health: deadpool_postgres::Pool, port: u16) -> Result<Ready, Vec<String>> {
     let Read { loaded, registered, job, functions, pages } = read;
-    let load::Loaded { config, setting, postgres_schema, meta, api, access, route, signup_role, .. } = loaded;
+    let load::Loaded { config, setting, postgres_schema, meta, api, access, route, signup_role, job: schedules, timezone, .. } = loaded;
+    // Postgres reads every local time (`function/job.rs`): the zone must be one it knows
+    pool.get().await.map_err(|error| vec![format!("postgres cannot be reached: {error}")])?.query_one("SELECT now() AT TIME ZONE $1", &[&timezone]).await.map_err(|_| vec![format!("'{}' must be a time zone Postgres knows (UTC, Asia/Kolkata, Europe/Berlin; SELECT name FROM pg_timezone_names), got '{timezone}'", constant::JOB_TIMEZONE_KEY)])?;
+    let jobs: Vec<function::job::Registered> = schedules.into_iter().zip(job).map(|((name, schedule_text, schedule), (_, handler))| function::job::Registered { name, schedule_text, schedule, handler }).collect();
     let page::Pages { page, file, name: page_name } = pages;
     // checked when the settings were read
-    let cors = middleware::Cors::read(&config.config_cors_origin).unwrap_or(middleware::Cors::None);
-    // 3. the schema: applied, or on a read replica only checked
-    if config.config_is_read_only {
+    let cors = middleware::Cors::read(&config.cors_origin).unwrap_or(middleware::Cors::None);
+    // 3. schema: applied, or read-only: only checked
+    if config.is_read_only {
         apply::verify(&pool, &postgres_schema).await?;
-        say("postgres schema checked, nothing applied (config_is_read_only=true)");
+        say("postgres schema checked, nothing applied (is_read_only=true)");
     } else {
         match apply::apply(&pool, &postgres_schema).await? {
             changed if changed.is_empty() => say("postgres schema applied, nothing to change"),
             changed => say(&format!("postgres schema applied, changed: {}", changed.join(", "))),
         }
-        // 4. the root user
+        // 4. root user
         if postgres_schema.control.is_root_user_set {
             let done = users::root_set(&pool, &config.config_root_user_password, &middleware::permission_ids(&api)).await.map_err(|error| vec![error])?;
             say(&format!("root user {done}"));
         }
     }
 
-    // 5. the routes, Electron's and the project's own: each takes its function, and each
-    // statement is read and prepared, so a wrong one stops here
+    // 5. routes; a wrong statement stops here
     let route = function::route::prepare(&pool, route, functions.into_iter().map(|(name, handler)| (name.to_string(), handler)).collect(), registered.into_iter().collect()).await?;
     let own = route.iter().filter(|ready| !ready.route.is_core).count();
     if own > 0 {
@@ -205,51 +198,59 @@ pub async fn prepare(read: Read, pool: deadpool_postgres::Pool, health: deadpool
     users::prepare();
     let read: std::collections::HashMap<&'static str, read::Tables> = access::ROUTE.iter().filter(|route| route.is_engine_read()).map(|route| (route.key, access::read_tables(&access, &postgres_schema, route.key))).collect();
     let write = object::writables(&access, &postgres_schema);
-    // what Electron says itself, then `meta.json` whole: the labels and the project's own keys
+    // Electron's keys, then `meta.json` whole
     let mut said = serde_json::Map::new();
     said.insert("version".to_string(), env!("CARGO_PKG_VERSION").into());
     said.insert("signup_role".to_string(), serde_json::json!(signup_role));
+    // served so a page never sends what Electron refuses
+    let tuned = constant::tuned();
+    said.insert("limit".to_string(), serde_json::json!({
+        "password_length_min": constant::PASSWORD_LENGTH_MIN,
+        "password_length_max": constant::PASSWORD_LENGTH_MAX,
+        "read_limit_default": tuned.read_limit_default,
+        "read_limit_max": tuned.read_limit_max,
+        "export_row_max": tuned.export_row_max,
+        "request_body_bytes_max": constant::REQUEST_BODY_BYTES_MAX,
+        "import_row_max": constant::IMPORT_ROW_MAX,
+        "import_body_bytes_max": constant::IMPORT_BODY_BYTES_MAX,
+        "route_file_bytes_max": tuned.route_file_mb_max * constant::MB_BYTES,
+    }));
     said.insert("permission".to_string(), middleware::permission_names(&api));
     said.insert("meta".to_string(), serde_json::Value::Object(meta));
     let info = response::Kept::new(serde_json::json!({"status": constant::RESPONSE_STATUS_OK, "message": said}).to_string(), "application/json");
     let users = access::Users::new(&access, &postgres_schema);
-    // the two users updates take the columns their entries' access allows: listed with them
+    // user updates: listed with the columns their access allows
     let open: [(&str, &[router::input::Taken]); 2] = [(access::MY_PROFILE_UPDATE, &users.my_update), (access::ADMIN_USER_UPDATE, &users.admin_update)];
     let openapi = response::Kept::new(openapi::document(&route.iter().map(|ready| &*ready.route).collect::<Vec<_>>(), &api, &openapi::tables(&read, &write), &page_name, &open), "application/json");
-    let app: App = Arc::new(AppState { config, setting, job: job.iter().map(|(name, _, _)| name.clone()).collect(), buffer: buffer::Buffer::new(), shared: postgres::Shared::new(pool.clone()), pool, health, pgweb: pgweb::Pgweb::new(port), api, signup_role, openapi, info, page, file, rate_limit_counters: middleware::RateLimitCounters::new(), ended: function::token::Ended::new(), log: log::Buffer::new(), read, users, write, cache: cache::Store::new(constant::CACHE_BYTES_MAX, constant::CACHE_ANSWER_BYTES_MAX), cors, started: std::time::Instant::now(), memory: monitor::MemoryHistory::default() });
+    let app: App = Arc::new(AppState { config, setting, job: function::job::Registry::new(timezone, jobs), buffer: buffer::Buffer::new(), shared: postgres::Shared::new(pool.clone()), pool, health, pgweb: pgweb::Pgweb::new(port), api, signup_role, openapi, info, page, file, rate_limit_counters: middleware::RateLimitCounters::new(), ended: function::token::Ended::new(), log: log::Buffer::new(), read, users, write, cache: cache::Store::new(constant::CACHE_BYTES_MAX, constant::CACHE_ANSWER_BYTES_MAX), cors, started: std::time::Instant::now(), memory: monitor::MemoryHistory::default() });
     monitor::memory_sample_start(app.clone());
     middleware::ended_cleanup_start(app.clone());
-    // the log is written and cleaned only where the database can be written
-    if !app.config.config_is_read_only && app.api.values().any(|entry| entry.is_log) {
+    // only on a writable database
+    if !app.config.is_read_only && app.api.values().any(|entry| entry.is_log) {
         log::flush_start(app.clone());
-        log::retention_start(app.clone());
     }
     app.shared.warm().await;
-    // rows are written later only where the database can be written
-    if !app.config.config_is_read_only {
+    if !app.config.is_read_only {
         buffer::flush_start(app.clone());
     }
     let router = router::create(app.clone(), route);
-    Ok(Ready { app, router, job })
+    Ok(Ready { app, router })
 }
 
-// Serves until `until` ends: the project's jobs too when `is_job` (and the database can be
-// written). Then no job starts a new run, requests in progress finish, a run in progress has what
-// is left of the same time, and the waiting rows and log lines are written.
+// jobs too when `is_job` (and writable). On stop: no new job runs, requests finish, a running job keeps the remaining time, buffered rows and log lines are written
 pub async fn serve_until(ready: Ready, listener: tokio::net::TcpListener, until: impl std::future::Future<Output = ()>, is_job: bool) {
-    let Ready { app, router, job } = ready;
-    let jobs = function::job::start(&app, if app.config.config_is_read_only || !is_job { Vec::new() } else { job });
+    let Ready { app, router } = ready;
+    let jobs = function::job::start(&app, is_job && !app.config.is_read_only);
     let asked = serve(listener, router, until, || jobs.stop()).await;
-    jobs.finish(asked + std::time::Duration::from_secs(constant::SHUTDOWN_WAIT_SEC)).await;
-    if !app.config.config_is_read_only {
+    jobs.finish(&app, asked + std::time::Duration::from_secs(constant::SHUTDOWN_WAIT_SEC)).await;
+    if !app.config.is_read_only {
         buffer::flush_last(&app.pool, &app.buffer).await;
         log::flush(&app.pool, &app.log).await;
     }
     say("stopped");
 }
 
-// `electron format [--check]`: the folder's three files laid out, or with `--check` only named when
-// not in layout. With `--json`, each file not in layout under `--check` is a problem of its own.
+// `--json`: each unformatted file under `--check` is its own problem
 fn format(is_check: bool) {
     let differ = match crate::format::run(is_check) {
         Ok(differ) => differ,
@@ -263,12 +264,12 @@ fn format(is_check: bool) {
         }
         (true, false) => command::answer(&serde_json::json!({"ok": true, "laid_out": if is_check { Vec::new() } else { differ }})),
         (false, true) => stop(&[format!("{not_in_layout}: {}", differ.join(", "))]),
-        (false, false) if differ.is_empty() => say("the three files are in layout"),
+        (false, false) if differ.is_empty() => say("the files are in layout"),
         (false, false) => say(&format!("laid out: {}", differ.join(", "))),
     }
 }
 
-// `electron new`: the files written, named (never what `.env` holds), and the commands that follow.
+// names files written (never `.env` contents) and next commands
 fn new(folder: &str, postgres_url: Option<&str>) {
     let made = crate::new::run(folder, postgres_url).unwrap_or_else(|problem| stop(&[problem]));
     if command::is_json() {
@@ -283,16 +284,12 @@ fn new(folder: &str, postgres_url: Option<&str>) {
     say(&format!("next: {}", crate::new::next(&made).join(", then ")));
 }
 
-// Every connection is served by itself. One that sends no request within CONNECTION_IDLE_SEC is
-// closed: a caller that opens connections and says nothing (or says it very slowly) cannot keep
-// them, and an idle one does not hold the server open when it is asked to stop. Asked to stop,
-// no new connection is taken, the requests in progress finish, and whatever is still open after
-// SHUTDOWN_WAIT_SEC is closed.
-// `until`: ends when the server is to stop; `asked` is called then, once. Answers when that was.
+// one task per connection. No request within CONNECTION_IDLE_SEC: closed (silent or slow callers can't hold connections; idle ones don't delay stop). On stop: no new connections, requests finish, the rest closed after SHUTDOWN_WAIT_SEC.
+// `asked` called once when `until` ends; answers when that was
 async fn serve(listener: tokio::net::TcpListener, router: axum::Router, until: impl std::future::Future<Output = ()>, asked: impl FnOnce()) -> tokio::time::Instant {
     use hyper_util::rt::{TokioIo, TokioTimer};
     use tower_service::Service;
-    // HTTP/1.1, which is what a browser, a tool and a proxy in front all speak to a server without TLS of its own
+    // HTTP/1.1: what browsers, tools and proxies speak to a server without its own TLS
     let mut builder = hyper::server::conn::http1::Builder::new();
     builder.timer(TokioTimer::new()).header_read_timeout(std::time::Duration::from_secs(constant::CONNECTION_IDLE_SEC));
     let graceful = hyper_util::server::graceful::GracefulShutdown::new();
@@ -301,7 +298,7 @@ async fn serve(listener: tokio::net::TcpListener, router: axum::Router, until: i
         let (stream, address) = tokio::select! {
             accepted = listener.accept() => match accepted {
                 Ok(accepted) => accepted,
-                // no connection can be taken just now (the system's limit): the others go on, and it is tried again
+                // accept failed (system limit): others go on, retried
                 Err(error) => {
                     eprintln!("electron: a connection could not be taken: {error}");
                     tokio::time::sleep(std::time::Duration::from_millis(constant::ACCEPT_RETRY_MS)).await;
@@ -310,11 +307,10 @@ async fn serve(listener: tokio::net::TcpListener, router: axum::Router, until: i
             },
             () = &mut stopping => break,
         };
-        // an answer is sent as it is written, not held back to be joined with the next
         let _ = stream.set_nodelay(true);
         let router = router.clone();
         let service = hyper::service::service_fn(move |mut request: hyper::Request<hyper::body::Incoming>| {
-            // who connected, for the routes and the middleware that ask (`ConnectInfo`)
+            // `ConnectInfo`, for the routes and middleware that ask
             request.extensions_mut().insert(axum::extract::ConnectInfo(address));
             router.clone().call(request.map(axum::body::Body::new))
         });
@@ -340,7 +336,7 @@ async fn stop_asked() {
     }
 }
 
-// The host sets PORT (Azure and others do); without it the built-in port is used.
+// host sets PORT (Azure); else the built-in port
 fn port_read() -> u16 {
     match std::env::var(constant::PORT_ENV) {
         Err(_) => constant::PORT,

@@ -1,15 +1,9 @@
-// Messages between two users: send one, the conversations (inbox), one conversation (thread),
-// mark it read, delete it. Table `message`: who sent it (`created_by_id`), who it is for
-// (`received_by_id`), its text, when it was read. A conversation is all the messages between the
-// caller and one other user, named `user_id` on every route.
-//
-// Here: the two reads, whose pages are bounded by the tunable limits of a read, which a
-// statement cannot read. To send a message, mark a conversation read and delete it are each one
-// statement and nothing else, so they are routes in SQL (`sql/my_message_*.sql`).
-//
-// Deleting is for the caller alone: each side hides a conversation for itself
-// (`is_creator_deleted`, `is_receiver_deleted`), and a message is removed for good only when both
-// have. Every statement is fixed, so each is prepared once on a connection and is one trip.
+// Messages between two users. Table `message`: `created_by_id`, `received_by_id`, text, read time. A conversation =
+// caller and one other user (`user_id` on every route).
+// Here: the two reads (page limits are read settings a statement can't see). Send, mark read, delete are single
+// statements, so SQL routes (`sql/my_message_*.sql`).
+// Delete hides per side (`is_creator_deleted`, `is_receiver_deleted`); row removed when both have.
+// Fixed statements: prepared once per connection, one trip.
 
 use tokio_postgres::types::ToSql;
 
@@ -17,18 +11,17 @@ use crate::constant::tuned;
 use crate::router::response::Failure;
 use crate::AppState;
 
-// What Postgres refused, as every route answers it (`response::refused`).
+// (`response::refused`)
 fn failed(error: tokio_postgres::Error) -> Failure {
     crate::router::response::refused("message", &error)
 }
 
-// Each reads a whole page of a conversation or of the conversations, as long as that is: it
-// shares a connection only while its statement shows itself quick (`Shared::read`).
+// A whole page, possibly slow: shares a connection only once proven quick (`Shared::read`).
 async fn reader<'a>(app: &'a AppState, sql: &str) -> Result<crate::postgres::Read<'a>, Failure> {
     app.shared.read(sql).await.map_err(|error| Failure::unreachable("message", error))
 }
 
-// How many rows a page holds: what was sent, within the limits of a read; not sent, a read's default.
+// sent value within read limits, else read default
 fn limit(given: Option<i64>) -> Result<i64, Failure> {
     let max = i64::try_from(tuned().read_limit_max).unwrap_or(i64::MAX);
     match given {
@@ -38,13 +31,12 @@ fn limit(given: Option<i64>) -> Result<i64, Failure> {
     }
 }
 
-// The other user of the conversation: never the caller.
+// never the caller
 fn other(user: i64, caller: i64) -> Result<i64, Failure> {
     if user == caller { Err(Failure::bad_request("'user_id' is another user, not the caller")) } else { Ok(user) }
 }
 
-// A page of rows as the JSON a read answers: {"rows": [...], "after": <id> or null}. Each row
-// comes with its message's id; one more than asked for was read, to know whether a page follows.
+// {"rows": [...], "after": <id> or null}; one extra row read to know if a next page exists.
 fn page(found: &[tokio_postgres::Row], limit: i64) -> Vec<u8> {
     let shown = &found[..found.len().min(usize::try_from(limit).unwrap_or(usize::MAX))];
     let mut answer = Vec::with_capacity(shown.iter().map(|row| row.get::<_, &str>(0).len() + 1).sum::<usize>() + 48);
@@ -66,19 +58,15 @@ fn page(found: &[tokio_postgres::Row], limit: i64) -> Vec<u8> {
 
 async fn rows(app: &AppState, sql: &str, values: &[&(dyn ToSql + Sync)], limit: i64) -> Result<Vec<u8>, Failure> {
     let client = reader(app, sql).await?;
-    // every value of these reads is a bigint, said up front, so one new to its connection takes one trip (`postgres::rows`)
+    // all bigint, typed up front so a new statement is one trip (`postgres::rows`)
     let values: Vec<(&(dyn ToSql + Sync), tokio_postgres::types::Type)> = values.iter().map(|value| (*value, tokio_postgres::types::Type::INT8)).collect();
     Ok(page(&crate::postgres::rows(&client, sql, &values).await.map_err(failed)?, limit))
 }
 
-// `GET /my/message-inbox`: the caller's conversations, the one with the newest message
-// first. Each is its last message, the other user (`user_id`, `name`), whether the caller wrote
-// it, and how many messages from that user the caller has not read.
+// Caller's conversations, newest first: last message, other user (`user_id`, `name`), whether caller wrote it, unread count from them.
 pub async fn inbox(app: &AppState, caller: i64, limit_given: Option<i64>, after: Option<i64>) -> Result<Vec<u8>, Failure> {
     let limit = limit(limit_given)?;
-    // The other users are found by stepping through the two indexes from one to the next, and each
-    // conversation's last message by the end of its index: the cost follows the number of
-    // conversations, not the number of messages.
+    // Recursive skip-scan over both indexes for other users, last message from index end: cost scales with conversations, not messages.
     const SQL: &str = "WITH RECURSIVE sent AS ((SELECT received_by_id AS user_id FROM message WHERE created_by_id = $1 ORDER BY received_by_id LIMIT 1) \
          UNION ALL SELECT (SELECT m.received_by_id FROM message m WHERE m.created_by_id = $1 AND m.received_by_id > s.user_id ORDER BY m.received_by_id LIMIT 1) FROM sent s WHERE s.user_id IS NOT NULL), \
          got AS ((SELECT created_by_id AS user_id FROM message WHERE received_by_id = $1 ORDER BY created_by_id LIMIT 1) \
@@ -92,13 +80,10 @@ pub async fn inbox(app: &AppState, caller: i64, limit_given: Option<i64>, after:
     rows(app, SQL, &[&caller, &after, &(limit + 1)], limit).await
 }
 
-// `GET /my/message-thread`: one conversation, the newest message first. Reading does not
-// mark it read: that is its own route.
+// One conversation, newest first. Reading doesn't mark read (own route).
 pub async fn thread(app: &AppState, caller: i64, user: i64, limit_given: Option<i64>, after: Option<i64>) -> Result<Vec<u8>, Failure> {
     let (user, limit) = (other(user, caller)?, limit(limit_given)?);
-    // each direction is read from its own index, newest first, only as far as the page goes, and
-    // the two are joined: asked as one condition with an OR, Postgres would read the whole
-    // conversation for every page of it
+    // each direction from its own index, newest first, only as far as the page, then merged: an OR condition would read the whole conversation per page
     const COLUMNS: &str = "m.id, m.created_at, m.created_by_id, m.received_by_id, m.description, m.read_at";
     const PAGE: &str = "m.id < coalesce($3::bigint, 9223372036854775807) ORDER BY m.id DESC LIMIT $4";
     let sql = format!(

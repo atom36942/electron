@@ -1,7 +1,5 @@
-// PgWeb's two monitoring screens: the health of the connected database (does the server need an
-// upgrade, what is running long, what is blocked) and the server it is on (settings, permissions,
-// databases, roles). Everything is read from Postgres's own counters, in one read-only
-// transaction with a time limit, so looking never changes or holds up the server.
+// PgWeb monitoring: database health (upgrade need, long queries, blocked) and server (settings, permissions, databases, roles).
+// All from Postgres's counters in one read-only, time-limited transaction: looking never changes or holds up the server.
 
 use serde_json::{json, Value};
 use tokio_postgres::types::ToSql;
@@ -9,9 +7,7 @@ use tokio_postgres::types::ToSql;
 use super::{first, objects, pool_error, query_error, Connection};
 use crate::constant::{PGWEB_HEALTH_IDLE_TRANSACTION_SEC, PGWEB_HEALTH_TIMEOUT_SEC, PGWEB_LONG_QUERY_SEC, PGWEB_TOP_ROWS};
 
-// The health of the connected database, as far as its login may see: whether the server needs an
-// upgrade (from its own counters), queries running long, sessions idle in a transaction, and
-// blocked queries. One read-only transaction with a time limit, so it never holds up the server.
+// as far as its login sees: upgrade need, long queries, idle-in-transaction sessions, blocked queries
 pub async fn health(connection: &Connection) -> Result<Vec<u8>, String> {
     let mut client = connection.pool.get().await.map_err(pool_error)?;
     let transaction = client.build_transaction().read_only(true).start().await.map_err(query_error)?;
@@ -20,7 +16,7 @@ pub async fn health(connection: &Connection) -> Result<Vec<u8>, String> {
     let (long_query_sec, idle_transaction_sec, top) = (PGWEB_LONG_QUERY_SEC as f64, PGWEB_HEALTH_IDLE_TRANSACTION_SEC as f64, PGWEB_TOP_ROWS);
     type Value<'a> = &'a (dyn ToSql + Sync);
     let (long_parameters, idle_parameters, top_parameters): ([Value; 2], [Value; 2], [Value; 1]) = ([&long_query_sec, &top], [&idle_transaction_sec, &top], [&top]);
-    // Queries that do not depend on each other are sent together and answered in one trip.
+    // independent queries: one trip
     let (server, size, long_queries, idle_transactions, blocked) = tokio::try_join!(
         objects(client, "SELECT current_database() AS database, current_setting('server_version_num')::int AS version_num, host(inet_server_addr()) AS host,
             (SELECT count(*) FROM pg_stat_activity) AS connections, current_setting('max_connections')::int AS max_connections", &[]),
@@ -34,8 +30,7 @@ pub async fn health(connection: &Connection) -> Result<Vec<u8>, String> {
     )?;
     let (server, size_bytes) = (first(server), first(size)["size_bytes"].clone());
     let version_num = server["version_num"].as_i64().unwrap_or_default();
-    // Checkpoints moved from pg_stat_bgwriter to pg_stat_checkpointer in PostgreSQL 17; they only date the counters.
-    // pg_stat_wal exists from PostgreSQL 14.
+    // checkpoints: pg_stat_bgwriter -> pg_stat_checkpointer in PG 17 (only dates the counters); pg_stat_wal from PG 14
     let (checkpoints, wal) = tokio::try_join!(
         objects(client, if version_num >= 170000 { "SELECT stats_reset::text AS stats_reset FROM pg_stat_checkpointer" } else { "SELECT stats_reset::text AS stats_reset FROM pg_stat_bgwriter" }, &[]),
         objects(client, if version_num < 140000 { "SELECT NULL::float AS wal_bytes WHERE false" } else {
@@ -53,10 +48,7 @@ pub async fn health(connection: &Connection) -> Result<Vec<u8>, String> {
         "limits": {"long_query_sec": PGWEB_LONG_QUERY_SEC, "idle_transaction_sec": PGWEB_HEALTH_IDLE_TRANSACTION_SEC}}).to_string().into_bytes())
 }
 
-// Whether the PostgreSQL server needs upgrading, from its own counters: one signal per resource
-// (ok, watch, upgrade or unknown), the actions to ask for, and that request as text to copy.
-// Counters run since their last reset, so a window under a day is said to be too short to judge.
-// Deadlocks are a code issue: they never ask for an upgrade.
+// one signal per resource (ok, watch, upgrade, unknown), the actions, and the request as copyable text. Counters run since reset: under a day is too short to judge. Deadlocks are code issues: never ask for an upgrade
 fn upgrade(server: &Value, size_bytes: f64, stats: &Value, wal: &Value) -> Value {
     let number = |value: &Value, key: &str| value[key].as_f64();
     let level = |value: Option<f64>, watch: f64, upgrade: f64, is_below: bool| match value {
@@ -67,16 +59,16 @@ fn upgrade(server: &Value, size_bytes: f64, stats: &Value, wal: &Value) -> Value
     let stats_age_sec = number(stats, "stats_age_sec").unwrap_or_default();
     let days = (stats_age_sec / 86400.0).max(1.0 / 24.0);
     let (mut signals, mut actions) = (Vec::new(), Vec::new());
-    // data size: for information; growth needs the tables' history, which a database does not keep
+    // informational: growth needs history a database does not keep
     signals.push(json!({"name": "Data size", "status": "unknown", "value": size_text(size_bytes), "detail": ""}));
-    // connections: every app's, against the server's limit
+    // every app's, against the server's limit
     let (connections, max_connections) = (number(server, "connections").unwrap_or_default(), number(server, "max_connections").unwrap_or_default());
     let status = level((max_connections > 0.0).then(|| connections / max_connections * 100.0), 60.0, 80.0, false);
     signals.push(json!({"name": "Connections", "status": status, "value": format!("{connections:.0} of {max_connections:.0}"), "detail": "whole server"}));
     if status == "upgrade" {
         actions.push(format!("More connections: a bigger tier or PgBouncer ({connections:.0} of {max_connections:.0} used)"));
     }
-    // memory: reads served from RAM, judged only once there are enough reads
+    // RAM hit ratio, judged only with enough reads
     let (blocks_hit, blocks_read) = (number(stats, "blks_hit").unwrap_or_default(), number(stats, "blks_read").unwrap_or_default());
     let hit = (blocks_hit + blocks_read >= 10000.0).then(|| blocks_hit / (blocks_hit + blocks_read) * 100.0);
     let status = level(hit, 99.0, 95.0, true);
@@ -86,7 +78,7 @@ fn upgrade(server: &Value, size_bytes: f64, stats: &Value, wal: &Value) -> Value
     if let (Some(hit), "upgrade") = (hit, status) {
         actions.push(format!("More RAM: a bigger tier ({hit:.1}% of reads from memory)"));
     }
-    // sorts and joins too big for work_mem spill to temporary files
+    // work_mem spills to temp files
     let spill = number(stats, "temp_bytes").unwrap_or_default() / days;
     let status = level(Some(spill), 512.0 * 1024.0 * 1024.0, 5.0 * 1024.0 * 1024.0 * 1024.0, false);
     let work_mem = size_text(number(stats, "work_mem_bytes").unwrap_or_default());
@@ -94,7 +86,7 @@ fn upgrade(server: &Value, size_bytes: f64, stats: &Value, wal: &Value) -> Value
     if status == "upgrade" {
         actions.push(format!("Raise work_mem from {work_mem}, with RAM to spare ({} a day spilled to disk)", size_text(spill)));
     }
-    // write load: the WAL written in one checkpoint interval against max_wal_size; at 100% writes force checkpoints before their time
+    // WAL per checkpoint interval vs max_wal_size; at 100% writes force early checkpoints
     let per_interval = match (number(wal, "wal_bytes"), number(wal, "age_sec"), number(wal, "checkpoint_timeout_sec")) {
         (Some(wal_bytes), Some(age_sec), Some(checkpoint_timeout_sec)) if age_sec > 0.0 && checkpoint_timeout_sec > 0.0 => Some(wal_bytes / age_sec * checkpoint_timeout_sec),
         _ => None,
@@ -107,7 +99,7 @@ fn upgrade(server: &Value, size_bytes: f64, stats: &Value, wal: &Value) -> Value
     if status == "upgrade" {
         actions.push(format!("Raise max_wal_size from {}, or more IOPS ({} WAL per checkpoint interval)", size_text(max_wal_bytes.unwrap_or_default()), size_text(per_interval.unwrap_or_default())));
     }
-    // deadlocks: transactions locking the same rows in different orders, fixed in the code
+    // lock-order bugs, fixed in code
     let deadlocks = number(stats, "deadlocks").unwrap_or_default();
     signals.push(json!({"name": "Deadlocks", "status": if deadlocks > 0.0 { "watch" } else { "ok" }, "value": format!("{deadlocks:.0}"), "detail": if deadlocks > 0.0 { "a code issue, not an upgrade" } else { "" }}));
     let has = |status: &str| signals.iter().any(|signal| signal["status"] == status);
@@ -126,7 +118,6 @@ fn upgrade(server: &Value, size_bytes: f64, stats: &Value, wal: &Value) -> Value
     json!({"verdict": verdict, "signals": signals, "actions": actions, "request": request, "window": window})
 }
 
-// A size in bytes as people read it: "512 B", "9.5 MB", "120 GB".
 fn size_text(bytes: f64) -> String {
     let mut amount = bytes;
     for unit in ["B", "KB", "MB", "GB", "TB"] {
@@ -138,9 +129,7 @@ fn size_text(bytes: f64) -> String {
     unreachable!("the last unit always returns")
 }
 
-// The server the connection is on, as far as its login may see: its overview and settings, the
-// login's permissions, every database's counters and connections, queries running long in any
-// database, and the roles (every login role for an admin-level login, else its own).
+// as far as its login sees: overview, settings, permissions, per-database counters and connections, long queries anywhere, roles (all login roles for admin-level, else its own)
 pub async fn server(connection: &Connection) -> Result<Vec<u8>, String> {
     let mut client = connection.pool.get().await.map_err(pool_error)?;
     let transaction = client.build_transaction().read_only(true).start().await.map_err(query_error)?;
@@ -157,7 +146,7 @@ pub async fn server(connection: &Connection) -> Result<Vec<u8>, String> {
         (SELECT sum(pg_database_size(datname))::bigint FROM pg_database WHERE NOT datistemplate AND has_database_privilege(datname, 'CONNECT')) AS size_bytes,
         current_setting('shared_buffers') AS shared_buffers, current_setting('effective_cache_size') AS effective_cache_size, current_setting('work_mem') AS work_mem,
         current_setting('maintenance_work_mem') AS maintenance_work_mem, current_setting('max_wal_size') AS max_wal_size", &[]),
-    // cloud_admin_role: the admin role of managed Postgres (Azure, AWS RDS, Google Cloud SQL), which grant no superuser
+    // cloud_admin_role: managed Postgres's admin role (Azure, RDS, Cloud SQL), which grant no superuser
     objects(client, "SELECT current_user AS user_name, r.rolsuper AS is_superuser, r.rolcreaterole AS can_create_role, r.rolcreatedb AS can_create_db,
         (SELECT string_agg(rolname, ', ') FROM pg_roles WHERE rolname IN ('azure_pg_admin', 'rds_superuser', 'cloudsqlsuperuser') AND pg_has_role(current_user, oid, 'member')) AS cloud_admin_role,
         coalesce((SELECT pg_has_role(current_user, oid, 'member') FROM pg_roles WHERE rolname = 'pg_monitor'), false) AS can_monitor,

@@ -1,20 +1,15 @@
-// `electron format`: the three JSON files of the folder rewritten in the one layout every project
-// and Electron's own root use, values and key order as written, so a diff shows what changed and
-// nothing else. Never checked at start: a difference of whitespace must not stop a server.
-//
-// The layout, by file (two spaces per level, `", "` and `": "` inside a line, a newline at the end,
-// `{}` and `[]` when empty):
-// - `api.json`: one line per route, its whole entry on that line (`access` too); the values start
-//   in one column, after the longest key.
-// - `schema.json`: every object one key per line, down to the lists; a list of objects one item per
-//   line, a list of plain values on its key's line.
-// - `meta.json`: one line per key, `label` one line per table.
-// - `tests.json` (`electron guide test`), laid out too when the folder has one: one line per user,
-//   one line per step of each test.
+// `electron format`: rewrites the project's JSON files in the one layout (values and key order kept) so diffs show only changes.
+// Never checked at start: whitespace must not stop a server.
+// Layout: two-space indent, `", "` and `": "` inline, trailing newline, `{}`/`[]` when empty.
+// - `api.json`: one line per route (entry whole, `access` too), values aligned after the longest key.
+// - `schema.json`: objects one key per line down to lists; list of objects one item per line, plain lists inline.
+// - `meta.json`: one line per key, `label` one per table.
+// - `tests.json` (`electron guide test`), if present: one line per user, one per test step.
+// - `settings.json`: one line per key, Electron's first in their order, a missing one added at its default; then the rest as written.
 
 use serde_json::Value;
 
-use crate::constant::{API_FILE, META_FILE, META_KEY_LABEL, SCHEMA_FILE, TESTS_FILE};
+use crate::constant::{API_FILE, META_FILE, META_KEY_LABEL, ROOT_PAGE_NONE, SCHEMA_FILE, SETTINGS_FILE, TESTS_FILE};
 
 const INDENT: &str = "  ";
 
@@ -24,16 +19,16 @@ pub enum Layout {
     Schema,
     Meta,
     Tests,
+    Settings,
 }
 
-// the three files, in the order they are read at start
+// in start read order
 pub const FILES: [(&str, Layout); 3] = [(SCHEMA_FILE, Layout::Schema), (META_FILE, Layout::Meta), (API_FILE, Layout::Routes)];
 
-// A file's text in its layout; refused when it is not a JSON object or writes a key twice in one
-// object (laid out, the first would be lost without a word).
+// Refused if not a JSON object or a key repeats in one object (layout would silently drop the first).
 pub fn layout(text: &str, layout: Layout) -> Result<String, String> {
     let file = crate::core::written(text, "JSON object").map_err(|errors| errors.join("; "))?;
-    if file.is_empty() {
+    if file.is_empty() && !matches!(layout, Layout::Settings) {
         return Ok("{}\n".to_string());
     }
     let lines: Vec<String> = match layout {
@@ -44,16 +39,19 @@ pub fn layout(text: &str, layout: Layout) -> Result<String, String> {
         Layout::Schema => file.iter().map(|(key, value)| format!("{INDENT}{} {}", key_text(key), schema(value, 1))).collect(),
         Layout::Meta => file.iter().map(|(key, value)| format!("{INDENT}{} {}", key_text(key), if key == META_KEY_LABEL { meta_label(value) } else { compact(value) })).collect(),
         Layout::Tests => file.iter().map(|(key, value)| format!("{INDENT}{} {}", key_text(key), tests(value))).collect(),
+        Layout::Settings => {
+            let electron = crate::load::settings_default(ROOT_PAGE_NONE);
+            let ordered = electron.iter().map(|(key, default)| (key, file.get(key).unwrap_or(default))).chain(file.iter().filter(|(key, _)| !electron.iter().any(|(known, _)| known == *key)));
+            ordered.map(|(key, value)| format!("{INDENT}{} {}", key_text(key), compact(value))).collect()
+        }
     };
     Ok(format!("{{\n{}\n}}\n", lines.join(",\n")))
 }
 
-// `"key":`, as the key is written in JSON
 fn key_text(key: &str) -> String {
     format!("{}:", Value::from(key))
 }
 
-// a value on one line
 pub fn compact(value: &Value) -> String {
     match value {
         Value::Array(items) => format!("[{}]", items.iter().map(compact).collect::<Vec<_>>().join(", ")),
@@ -62,7 +60,7 @@ pub fn compact(value: &Value) -> String {
     }
 }
 
-// a value of `schema.json` at a depth: objects open, lists of objects one item per line
+// objects open, lists of objects one item per line
 fn schema(value: &Value, depth: usize) -> String {
     let (inner, outer) = (INDENT.repeat(depth + 1), INDENT.repeat(depth));
     match value {
@@ -72,7 +70,6 @@ fn schema(value: &Value, depth: usize) -> String {
     }
 }
 
-// `label` of `meta.json`: one line per table
 fn meta_label(value: &Value) -> String {
     match value {
         Value::Object(map) if !map.is_empty() => format!("{{\n{}\n{INDENT}}}", map.iter().map(|(key, value)| format!("{INDENT}{INDENT}{} {}", key_text(key), compact(value))).collect::<Vec<_>>().join(",\n")),
@@ -80,7 +77,7 @@ fn meta_label(value: &Value) -> String {
     }
 }
 
-// a key of `tests.json`: one line per user or test, a test's steps one per line
+// one line per user or test, a test's steps one per line
 fn tests(value: &Value) -> String {
     let (inner, step) = (INDENT.repeat(2), INDENT.repeat(3));
     match value {
@@ -92,14 +89,13 @@ fn tests(value: &Value) -> String {
     }
 }
 
-// `electron format [--check]` in the current folder: every file read and laid out before any is
-// written, so a refused file leaves all three as they were. Answers the files not in layout
-// (rewritten unless `is_check`), or every problem.
+// `electron format [--check]` in cwd: all read and laid out before any write, so a refused file leaves every file unchanged.
+// Returns files not in layout (rewritten unless `is_check`), or every problem.
 pub fn run(is_check: bool) -> Result<Vec<&'static str>, Vec<String>> {
     let mut problems = Vec::new();
     let mut differ = Vec::new();
     let tests = std::path::Path::new(TESTS_FILE).exists().then_some((TESTS_FILE, Layout::Tests));
-    for (name, kind) in FILES.into_iter().chain(tests) {
+    for (name, kind) in FILES.into_iter().chain([(SETTINGS_FILE, Layout::Settings)]).chain(tests) {
         match std::fs::read_to_string(name) {
             Err(error) => problems.push(format!("{name}: cannot be read ({error})")),
             Ok(text) => match layout(&text, kind) {
@@ -124,7 +120,7 @@ pub fn run(is_check: bool) -> Result<Vec<&'static str>, Vec<String>> {
 mod tests {
     use super::*;
 
-    // laid out once is laid out for good, and the values and their order are what was written
+    // idempotent, values and order kept
     fn holds(text: &str, kind: Layout) -> String {
         let laid = layout(text, kind).unwrap();
         assert_eq!(layout(&laid, kind).unwrap(), laid);
@@ -161,7 +157,15 @@ mod tests {
         assert_eq!(holds(text, Layout::Tests), "{\n  \"user\": {\n    \"ravi\": {\"role\": 2, \"permissions\": []}\n  },\n  \"test\": {\n    \"t\": [\n      {\"as\": null, \"call\": \"GET /health\"},\n      {\"as\": \"ravi\"}\n    ],\n    \"u\": []\n  }\n}\n");
     }
 
-    // what is not one JSON object, or writes a key twice, is refused rather than laid out
+    #[test]
+    fn settings_are_one_line_per_key_electrons_first_and_missing_ones_added() {
+        let laid = layout(r#"{"app_region": "south", "read_limit_max": 50, "is_read_only": true, "job_sales_sync": "every 15m"}"#, Layout::Settings).unwrap();
+        assert_eq!(layout(&laid, Layout::Settings).unwrap(), laid);
+        let lines: Vec<&str> = laid.lines().collect();
+        assert_eq!((lines[1], lines[3], lines[5]), ("  \"is_behind_proxy\": false,", "  \"is_read_only\": true,", "  \"root_page\": \"none\","));
+        assert!(laid.contains("  \"read_limit_max\": 50,\n") && laid.ends_with("  \"job_log_cleanup\": \"daily 02:00\",\n  \"app_region\": \"south\",\n  \"job_sales_sync\": \"every 15m\"\n}\n"), "{laid}");
+    }
+
     #[test]
     fn what_is_not_one_object_is_refused() {
         for text in ["", "[]", "{\"a\": 1,}", r#"{"a": 1, "a": 2}"#] {
@@ -169,8 +173,7 @@ mod tests {
         }
     }
 
-    // Electron's own three files, `example/`'s and the guide's examples (each a whole file) are in
-    // layout: what every project reads and copies cannot drift from it
+    // Electron's files, `example/`'s and the guide's examples are in layout: what projects copy cannot drift
     #[test]
     fn electrons_files_and_the_guides_examples_are_in_layout() {
         for ((name, kind), text) in FILES.iter().zip([crate::core::SCHEMA, crate::core::META, crate::core::API]) {

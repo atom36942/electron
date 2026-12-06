@@ -1,6 +1,4 @@
-// PgWeb's SQL console: run any SQL and show its rows, and stop a running query (a download of
-// every row is `download.rs`). SQL is run as typed, by design; the guards here only stop the
-// mistakes that are costly (a DROP, or an UPDATE with no WHERE) until the page confirms them.
+// PgWeb SQL console: run any SQL, show rows, cancel (full download: `download.rs`). SQL runs as typed by design; guards only hold costly mistakes (DROP, UPDATE without WHERE) until the page confirms.
 
 use serde_json::{json, Value};
 use tokio_postgres::{Row, SimpleQueryMessage};
@@ -11,13 +9,12 @@ use crate::function::encode::{Style, Writer};
 use super::{flag, lock, pool_error, query_error, readable_once, text, timed, Connection};
 use crate::constant::{PGWEB_QUERY_TIMEOUT_SEC, PGWEB_RESULT_BYTES_MAX, PGWEB_RESULT_ROWS_MAX};
 
-// SQL that reads rows but cannot be wrapped (SELECT INTO, a WITH that writes, a script) is run as typed.
+// reads rows but can't be wrapped (SELECT INTO, writing WITH, a script): run as typed
 const SYNTAX_ERROR: &str = "42601";
 const FEATURE_NOT_SUPPORTED: &str = "0A000";
 const TRANSACTION_CONTROL: [&str; 13] = ["begin", "start transaction", "commit", "end", "rollback", "abort", "savepoint", "release", "prepare transaction", "set transaction", "set session characteristics", "do", "call"];
 
-// The statements of a script, lower case on one line each, with comments removed and string
-// literals and quoted names blanked, so a ; or a keyword inside a string never splits or hides one.
+// lowercased, one per line, comments removed, literals and quoted names blanked: a ; or keyword in a string never splits or hides one
 fn statements(sql: &str) -> Vec<String> {
     let mut cleaned = String::with_capacity(sql.len());
     let mut rest = sql;
@@ -54,7 +51,7 @@ fn statements(sql: &str) -> Vec<String> {
     cleaned.split(';').map(|part| part.split_whitespace().collect::<Vec<_>>().join(" ")).filter(|statement| !statement.is_empty()).collect()
 }
 
-// Where a quoted piece ends: after its closing quote, with a doubled quote (and, in an E'' string, a backslash) kept inside.
+// after the closing quote; doubled quote (and backslash in E'') kept inside
 fn quoted_end(text: &str, open: usize, quote: char, has_backslash: bool) -> usize {
     let mut characters = text[open + 1..].char_indices().peekable();
     while let Some((index, character)) = characters.next() {
@@ -70,7 +67,7 @@ fn quoted_end(text: &str, open: usize, quote: char, has_backslash: bool) -> usiz
     text.len()
 }
 
-// Where a dollar-quoted piece ($$...$$ or $tag$...$tag$) ends, or None when the $ opens none.
+// None when the $ opens none
 fn dollar_quoted_end(text: &str) -> Option<usize> {
     let tag_length = text[1..].find('$')?;
     let tag = &text[1..1 + tag_length];
@@ -90,10 +87,7 @@ fn has_word(statement: &str, word: &str) -> bool {
     statement.split(|character: char| !(character.is_alphanumeric() || character == '_')).any(|part| part == word)
 }
 
-// Refuses empty SQL; in read-only mode any transaction control, which could end or lift the
-// read-only transaction; otherwise DROP, TRUNCATE, or UPDATE/DELETE without WHERE unless confirmed.
-// Each statement of a script is checked; EXPLAIN ANALYZE runs its statement, and a WITH can hide
-// an UPDATE or DELETE, so both count.
+// refuses empty SQL; read-only: any transaction control (could end or lift read-only); else DROP, TRUNCATE, UPDATE/DELETE without WHERE unless confirmed. Per statement; EXPLAIN ANALYZE executes, a WITH may hide UPDATE/DELETE: both count
 pub(super) fn write_check(sql: &str, is_confirmed: bool, is_read_only: bool) -> Result<(), String> {
     if sql.trim().is_empty() {
         return Err("sql is required".to_string());
@@ -118,7 +112,7 @@ pub(super) fn write_check(sql: &str, is_confirmed: bool, is_read_only: bool) -> 
     Ok(())
 }
 
-// EXPLAIN ANALYZE executes what follows it: the statement without that prefix.
+// EXPLAIN ANALYZE executes what follows
 fn explain_analyze_removed(statement: &str) -> &str {
     let Some(rest) = statement.strip_prefix("explain ") else { return statement };
     let rest = rest.trim_start();
@@ -133,8 +127,7 @@ fn explain_analyze_removed(statement: &str) -> &str {
     }
 }
 
-// The SQL without trailing semicolons when it reads rows (SELECT, WITH, VALUES, TABLE, or one in
-// parentheses), so it can run inside SELECT * FROM (...) or COPY (...); None for anything else.
+// row-reading SQL (SELECT, WITH, VALUES, TABLE, parenthesized) minus trailing `;`, to wrap in SELECT * FROM (...) or COPY (...); else None
 pub(super) fn select_body(sql: &str) -> Option<&str> {
     let body = sql.trim().trim_end_matches(|character: char| character == ';' || character.is_whitespace());
     let mut lead = body;
@@ -160,10 +153,7 @@ pub(super) fn is_wrap_error(error: &tokio_postgres::Error) -> bool {
     error.code().is_some_and(|code| code.code() == SYNTAX_ERROR || code.code() == FEATURE_NOT_SUPPORTED)
 }
 
-// Runs the console's SQL and answers {"cols", "rows", "truncated", "limit"}.
-// SQL that reads rows runs as SELECT * FROM (<sql>) LIMIT 10001: no cursor, so Postgres may use
-// parallel workers, and no transaction. Read-only mode runs on the read-only pool. Other SQL
-// (writes, DDL, scripts, EXPLAIN, SHOW) runs as typed; one without rows answers its status.
+// answers {"cols", "rows", "truncated", "limit"}. Row reads: SELECT * FROM (<sql>) LIMIT 10001: no cursor (parallel workers allowed), no transaction; read-only mode on the read-only pool. Other SQL runs as typed; no rows: its status
 pub async fn query(connection: &Connection, body: &Value) -> Result<Vec<u8>, String> {
     let (sql, is_read_only, is_explain, query_id) = (text(body, "sql"), flag(body, "is_read_only"), flag(body, "is_explain"), text(body, "query_id"));
     write_check(sql, flag(body, "is_confirmed"), is_read_only)?;
@@ -174,8 +164,7 @@ pub async fn query(connection: &Connection, body: &Value) -> Result<Vec<u8>, Str
     let out = timed(client.cancel_token(), PGWEB_QUERY_TIMEOUT_SEC, async {
         if let Some(select) = select_body(sql).filter(|_| !is_explain) {
             let limited = format!("SELECT * FROM ({select}\n) AS pgweb_query LIMIT {}", PGWEB_RESULT_ROWS_MAX + 1);
-            // One trip to the database: the rows come back with their column types. Only a result
-            // with no row (its columns are then asked for) or with a type to cast goes back a second time.
+            // one trip, rows with column types; a second only for an empty result (columns asked) or a type to cast
             let read = async {
                 let rows = client.query_typed(&limited, &[]).await?;
                 let names: Option<Vec<String>> = rows.first().map(|row| row.columns().iter().map(|column| column.name().to_string()).collect());
@@ -194,7 +183,7 @@ pub async fn query(connection: &Connection, body: &Value) -> Result<Vec<u8>, Str
                 Err(error) => return Err(query_error(error)),
             }
         }
-        // Preparing runs nothing, so a script of several statements is found without running any.
+        // prepare runs nothing: finds a multi-statement script safely
         let statement = match client.prepare(sql).await {
             Ok(statement) => statement,
             Err(error) if query_error_text(&error).contains("multiple commands") => {
@@ -205,7 +194,7 @@ pub async fn query(connection: &Connection, body: &Value) -> Result<Vec<u8>, Str
             }
             Err(error) => return Err(query_error(error)),
         };
-        // a write without RETURNING, DDL: its status (UPDATE 500), not "0 rows"
+        // write without RETURNING, DDL: status (UPDATE 500), not "0 rows"
         if statement.columns().is_empty() {
             let count = client.execute(&statement, &[]).await.map_err(query_error)?;
             return Ok(status(&status_text(sql, count)));
@@ -226,8 +215,7 @@ pub(super) fn query_error_text(error: &tokio_postgres::Error) -> String {
     error.as_db_error().map_or_else(|| error.to_string(), |database_error| database_error.message().to_string()).to_lowercase()
 }
 
-// The rows a browser can hold: up to PGWEB_RESULT_ROWS_MAX rows and PGWEB_RESULT_BYTES_MAX of
-// JSON, whichever comes first; `truncated` and `limit` say when the result was cut.
+// cut at PGWEB_RESULT_ROWS_MAX rows or PGWEB_RESULT_BYTES_MAX of JSON; `truncated`, `limit` say so
 fn result(writer: &Writer, names: &[String], rows: &[Row]) -> Vec<u8> {
     let mut out = b"{\"cols\":".to_vec();
     out.extend_from_slice(json!(names).to_string().as_bytes());
@@ -250,8 +238,7 @@ fn result(writer: &Writer, names: &[String], rows: &[Row]) -> Vec<u8> {
     out
 }
 
-// What a script of several statements answers: the rows of its last statement when that one
-// returned rows (as text, the only form a script's rows come in), else how many statements ran.
+// last statement's rows if any (as text: the only form a script gives), else how many ran
 fn script_result(messages: &[SimpleQueryMessage]) -> Vec<u8> {
     let mut statement_count = 0;
     let mut current: Option<(Vec<String>, Vec<Value>)> = None;
@@ -286,7 +273,7 @@ fn status(text: &str) -> Vec<u8> {
     json!({"cols": ["status"], "rows": [[text]], "truncated": false}).to_string().into_bytes()
 }
 
-// The status of a statement without rows, as Postgres words it: "UPDATE 500", "INSERT 0 1", "CREATE TABLE".
+// "UPDATE 500", "INSERT 0 1", "CREATE TABLE"
 fn status_text(sql: &str, count: u64) -> String {
     let statement = statements(sql).into_iter().next().unwrap_or_default().to_uppercase();
     let mut words = statement.split(' ');
@@ -302,7 +289,7 @@ fn status_text(sql: &str, count: u64) -> String {
     }
 }
 
-// Stops a running query, by the id the page gave it.
+// by the id the page gave it
 pub async fn cancel(connection: &Connection, body: &Value) -> Result<Vec<u8>, String> {
     let token = lock(&connection.running).get(text(body, "query_id")).cloned();
     let is_canceled = match token {

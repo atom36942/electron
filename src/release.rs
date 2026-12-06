@@ -1,27 +1,25 @@
-// The version is written once, in `Cargo.toml`, and repeated in the places a project copies it from;
-// a release bumps them all (`docs/release.md`). These tests hold every place equal to `Cargo.toml`,
-// and refuse a version tag written anywhere else, so a new mention is added to the list or not made.
+// Version written once in `Cargo.toml`, repeated where projects copy it; a release bumps all (`docs/internal/release.md`). Tests hold each place equal and refuse a version tag anywhere else: a new mention joins the list or is not made.
 
-// `Cargo.toml`'s `version`: the one source
+// the one source
 const VERSION: &str = env!("CARGO_PKG_VERSION");
 
-// Every place the version is written, and the text just before it there.
+// with the text just before it
 const VERSION_PLACES: [(&str, &str); 6] = [
     ("Cargo.lock", ELECTRON_IN_LOCK),
     ("example/Cargo.lock", ELECTRON_IN_LOCK),
     ("example/Cargo.toml", TAG_KEY),
     ("README.md", TAG_ARGUMENT),
-    ("docs/code.md", TAG_KEY),
-    ("docs/deploy.md", TAG_ARGUMENT),
+    ("docs/guide/code.md", TAG_KEY),
+    ("docs/guide/deploy.md", TAG_ARGUMENT),
 ];
 const ELECTRON_IN_LOCK: &str = "name = \"electron\"\nversion = \"";
 const TAG_KEY: &str = "tag = \"v";
 const TAG_ARGUMENT: &str = "--tag v";
 
-// Files that may hold other versions: the history, and the versions of dependencies.
+// history and dependency versions
 const OTHER_VERSIONS_ALLOWED: [&str; 3] = ["CHANGELOG.md", "Cargo.lock", "example/Cargo.lock"];
 
-// The top entry of `CHANGELOG.md`: `## X.Y.Z (YYYY-MM-DD)` once released, this before.
+// `## X.Y.Z (YYYY-MM-DD)` once released, this before
 const CHANGELOG_UNRELEASED: &str = "## Unreleased";
 const CHANGELOG_HEADING: &str = "## ";
 const DATE_FORM: &str = "dddd-dd-dd";
@@ -34,7 +32,7 @@ fn read(file: &str) -> String {
     std::fs::read_to_string(root().join(file)).unwrap_or_else(|error| panic!("{file}: {error}"))
 }
 
-// Every version tag in a text: `v` and three numbers (`vX.Y.Z`), and the value of every `tag` key.
+// `vX.Y.Z`, and every `tag` key's value
 fn tags(text: &str) -> Vec<String> {
     let mut found = Vec::new();
     for (at, _) in text.match_indices('v') {
@@ -59,8 +57,7 @@ fn every_place_holds_the_version() {
     }
 }
 
-// a version tag is written only where the bump changes it: in a file of `VERSION_PLACES`, the version
-// itself; nowhere else, but in the history and the lock files
+// version tags only in `VERSION_PLACES` (the version itself), the history and lock files
 #[test]
 fn no_other_version_tag() {
     let listed = std::process::Command::new("git").args(["ls-files", "-z"]).current_dir(root()).output().unwrap();
@@ -70,7 +67,7 @@ fn no_other_version_tag() {
         if OTHER_VERSIONS_ALLOWED.contains(&file) {
             continue;
         }
-        // a file deleted but not yet staged, or not text
+        // deleted but unstaged, or not text
         let Ok(text) = std::fs::read_to_string(root().join(file)) else { continue };
         let place = VERSION_PLACES.iter().any(|(name, _)| *name == file);
         for tag in tags(&text) {
@@ -82,7 +79,7 @@ fn no_other_version_tag() {
     assert!(wrong.is_empty(), "version tags outside VERSION_PLACES, or not v{VERSION} (Cargo.toml): {wrong:?}");
 }
 
-// the top entry is this version, dated, or `## Unreleased` above the entry of this version
+// top entry: this version dated, or `## Unreleased` above this version's entry
 #[test]
 fn changelog_top_is_this_version_or_unreleased() {
     let changelog = read("CHANGELOG.md");
@@ -96,7 +93,7 @@ fn changelog_top_is_this_version_or_unreleased() {
 
 #[test]
 fn tags_are_found() {
-    // written with `V`, so this file holds no version tag itself
+    // `V` so this file holds no tag itself
     let text = "a V1.2.3, b V10.0.1-x; tag = \"V4.5.6\"; V1.2 and 1.2.3 are not".replace('V', "v");
     assert_eq!(tags(&text), ["V1.2.3", "V10.0.1", "V4.5.6", "V4.5.6"].map(|tag| tag.replace('V', "v")));
 }

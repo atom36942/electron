@@ -1,6 +1,4 @@
-// PgWeb's table grid: one page of a table's rows with paging and filters, one whole row, and the
-// three edits (change a cell, add a row, delete a row). Only tables of the public schema; every
-// name is quoted and every value is sent as a parameter.
+// PgWeb table grid: a page, a whole row, cell update, row insert, row delete. Public schema only; names quoted, values as parameters.
 
 use std::time::Instant;
 
@@ -15,9 +13,8 @@ use crate::constant::{PGWEB_CUT_BYTES, PGWEB_CUT_PREVIEW_CHARS, PGWEB_FILTER_MAX
 
 const UNDEFINED_COLUMN: &str = "42703";
 
-// One page of a table: {"cols", "rows", "after", "ms"[, "cut"][, "meta"]}, ordered by the
-// single-column primary key and paged after a cursor, never OFFSET. `is_meta` adds the grid's
-// metadata (columns, key, size); a table opened before reads it and its rows at the same time.
+// {"cols", "rows", "after", "ms"[, "cut"][, "meta"]}: ordered by the single-column PK, keyset paged, never OFFSET.
+// `is_meta` adds columns, key, size; a known table reads it and the rows concurrently.
 pub async fn rows(connection: &Connection, body: &Value) -> Result<Vec<u8>, String> {
     let table = text(body, "table");
     if table.is_empty() {
@@ -30,7 +27,7 @@ pub async fn rows(connection: &Connection, body: &Value) -> Result<Vec<u8>, Stri
         out.push(b'}');
         return Ok(out);
     }
-    // The key and direction of the first page: a table keyed by a whole-number id opens newest first.
+    // whole-number id key: first page newest first
     let plan = |known: &Table| (asked_pk.map(str::to_string).or_else(|| known.pk.clone()), if known.is_latest_first && asked_pk.is_none() { true } else { is_desc });
     let known = lock(&connection.tables).get(table).cloned();
     let guess = known.as_ref().map(plan);
@@ -45,7 +42,7 @@ pub async fn rows(connection: &Connection, body: &Value) -> Result<Vec<u8>, Stri
     lock(&connection.tables).insert(table.to_string(), actual.clone());
     let mut out = match guessed_page {
         Some(Ok(out)) if guess == Some(plan(&actual)) => out,
-        // the remembered key was out of date (or the table is new here): read the page with the real one
+        // remembered key stale (or table new here): read with the real one
         _ => {
             let (pk, is_desc) = plan(&actual);
             page(connection, body, table, pk.as_deref(), is_desc).await?
@@ -100,7 +97,7 @@ async fn meta_read(connection: &Connection, table: &str) -> Result<Meta, String>
     let pk: Option<String> = rows.first().and_then(|row| row.get(7));
     let pk_type = types.iter().find(|(name, _)| Some(name) == pk.as_ref()).map(|(_, kind)| kind.as_str()).unwrap_or_default();
     let is_latest_first = is_latest_first(pk.as_deref(), pk_type);
-    // Postgres's own estimate of the rows (kept by VACUUM and ANALYZE): instant at any size; null before the table was first analyzed
+    // planner estimate (VACUUM/ANALYZE): instant at any size; null before first analyze
     let estimated_rows = rows.first().map(|row| row.get::<_, i64>(9)).filter(|count| *count >= 0);
     let json = json!({
         "columns": columns, "pk": pk, "latest_first": is_latest_first,
@@ -110,7 +107,7 @@ async fn meta_read(connection: &Connection, table: &str) -> Result<Meta, String>
     Ok(Meta { json, pk, is_latest_first, types })
 }
 
-// The full type of a table's column ("numeric(10,2)"), or None when the table has no such column.
+// Full type ("numeric(10,2)"); None: no such column.
 async fn column_type<C: GenericClient>(client: &C, known: Option<&Vec<(String, String)>>, table: &str, column: &str) -> Result<Option<String>, String> {
     if let Some(types) = known {
         return Ok(types.iter().find(|(name, _)| name == column).map(|(_, kind)| kind.clone()));
@@ -121,7 +118,7 @@ async fn column_type<C: GenericClient>(client: &C, known: Option<&Vec<(String, S
     Ok(rows.first().map(|row| row.get(0)))
 }
 
-// One page, as JSON without its closing brace so the caller can add to it.
+// Without the closing brace so the caller can append.
 async fn page(connection: &Connection, body: &Value, table: &str, pk: Option<&str>, is_desc: bool) -> Result<Vec<u8>, String> {
     let limit = body.get("limit").and_then(Value::as_i64).filter(|limit| *limit != 0).unwrap_or(PGWEB_PAGE_ROWS).clamp(1, PGWEB_PAGE_ROWS_MAX) as usize;
     let client = connection.pool.get().await.map_err(pool_error)?;
@@ -133,9 +130,7 @@ async fn page(connection: &Connection, body: &Value, table: &str, pk: Option<&st
     page_pack(readable, &rows, &cuttable, pk, limit, ms)
 }
 
-// A page's statement before it runs: the columns read, from where (cursor, filters, order,
-// limit), its values, and which columns come as a preview measured in SQL (`cuttable`: the
-// column's place, its name, how it is measured).
+// `cuttable`: (column index, name, measure) of columns previewed in SQL.
 struct PageQuery {
     select_sql: String,
     from_sql: String,
@@ -147,7 +142,6 @@ async fn page_query(client: &deadpool_postgres::Object, body: &Value, table: &st
     let mut arguments: Vec<String> = Vec::new();
     let mut clauses: Vec<String> = Vec::new();
 
-    // the key and the cursor
     let pk_type = match pk {
         Some(pk) => Some(column_type(client, types, table, pk).await?.ok_or_else(|| format!("unknown primary key column: {pk}"))?),
         None => None,
@@ -158,7 +152,7 @@ async fn page_query(client: &deadpool_postgres::Object, body: &Value, table: &st
         clauses.push(format!("{} {} (${}::text)::{pk_type}", ident(pk)?, if is_desc { "<" } else { ">" }, arguments.len()));
     }
 
-    // the filters: all of them (and) or any of them (or)
+    // and / or
     if let Some(filters) = body.get("filters").filter(|filters| !filters.is_null()) {
         let filters = filters.as_array().filter(|filters| filters.len() <= PGWEB_FILTER_MAX).ok_or_else(|| format!("filters: a list of at most {PGWEB_FILTER_MAX} conditions"))?;
         let join = Some(text(body, "filter_join").to_lowercase()).filter(|join| !join.is_empty()).unwrap_or_else(|| "and".to_string());
@@ -199,8 +193,7 @@ async fn page_query(client: &deadpool_postgres::Object, body: &Value, table: &st
     };
     let from_sql = format!(" FROM {}{where_sql}{order_sql} LIMIT {}", regclass(table)?, limit + 1);
 
-    // With a key and known column types, a value over PGWEB_CUT_BYTES comes as a preview measured
-    // in SQL, so a page of large json or text stays small; the page reads the whole row when needed.
+    // With key and known types, values over PGWEB_CUT_BYTES come as an SQL-measured preview so a page stays small; the page fetches the whole row when needed.
     let cuttable: Vec<(usize, String, &str)> = match (types, pk) {
         (Some(types), Some(pk)) => types.iter().enumerate().filter(|(_, (name, _))| name != pk).filter_map(|(index, (name, kind))| cut_measure(kind).map(|measure| (index, name.clone(), measure))).collect(),
         _ => Vec::new(),
@@ -226,8 +219,7 @@ async fn page_query(client: &deadpool_postgres::Object, body: &Value, table: &st
     Ok(PageQuery { select_sql, from_sql, arguments, cuttable })
 }
 
-// The page's rows, stopped past PGWEB_QUERY_TIMEOUT_SEC; a table whose columns changed since its
-// types were read is read whole once, and its long values cut after reading.
+// Stopped past PGWEB_QUERY_TIMEOUT_SEC. Columns changed since types were read: read whole once, long values cut after reading.
 async fn page_read(connection: &Connection, client: &deadpool_postgres::Object, table: &str, query: PageQuery) -> Result<(Readable, Vec<Row>, Vec<(usize, String, &'static str)>), String> {
     let PageQuery { select_sql, from_sql, arguments, cuttable } = query;
     let parameters: Vec<&(dyn ToSql + Sync)> = arguments.iter().map(|argument| argument as &(dyn ToSql + Sync)).collect();
@@ -243,7 +235,6 @@ async fn page_read(connection: &Connection, client: &deadpool_postgres::Object, 
     timed(cancel, PGWEB_QUERY_TIMEOUT_SEC, async {
         match read(select_sql.clone()).await {
             Ok((readable, rows)) => Ok((readable, rows, cuttable)),
-            // a column changed since the types were read: read every column and cut after reading
             Err(error) if select_sql != "*" && error.code().map(|code| code.code()) == Some(UNDEFINED_COLUMN) => {
                 if let Some(known) = lock(&connection.tables).get_mut(table) {
                     known.types = None;
@@ -256,8 +247,7 @@ async fn page_read(connection: &Connection, client: &deadpool_postgres::Object, 
     .await
 }
 
-// The page as JSON for the grid: its columns, its rows (a long value as a preview, named in
-// `cut`), the cursor of the next page and how long the read took.
+// Long values previewed and named in `cut`; next cursor; read time.
 fn page_pack(readable: Readable, rows: &[Row], cuttable: &[(usize, String, &'static str)], pk: Option<&str>, limit: usize, ms: f64) -> Result<Vec<u8>, String> {
     let Readable { statement, writer, names } = readable;
     let shown = &rows[..rows.len().min(limit)];
@@ -275,7 +265,7 @@ fn page_pack(readable: Readable, rows: &[Row], cuttable: &[(usize, String, &'sta
             if column_index > 0 {
                 out.push(b',');
             }
-            // the preview read in SQL, or (before the types are known) a long value cut here
+            // SQL preview, or (types unknown) cut here
             let preview_column = cuttable.iter().position(|(index, _, _)| *index == column_index).map(|position| column_count + position);
             let preview = match preview_column {
                 Some(preview_column) => row.get::<_, Raw>(preview_column).0.map(|raw| raw.to_vec()),
@@ -297,7 +287,7 @@ fn page_pack(readable: Readable, rows: &[Row], cuttable: &[(usize, String, &'sta
         out.extend_from_slice(b",\"cut\":");
         out.extend_from_slice(json!(cut).to_string().as_bytes());
     }
-    // The cursor of the next page: the key of this page's last row, when one more row was read.
+    // last row's key, when one extra row was read
     let after = match (pk, rows.len() > limit) {
         (Some(pk), true) => {
             let pk_index = names.iter().position(|name| name == pk).ok_or_else(|| format!("unknown primary key column: {pk}"))?;
@@ -312,7 +302,7 @@ fn page_pack(readable: Readable, rows: &[Row], cuttable: &[(usize, String, &'sta
     Ok(out)
 }
 
-// The cursor the page sent back: the JSON text of a one-item list, or that list itself.
+// JSON text of a one-item list, or the list itself.
 fn after_read(after: Option<&Value>) -> Result<Option<String>, String> {
     let invalid = || "after does not belong to this list: start from the first page".to_string();
     let list = match after {
@@ -328,7 +318,7 @@ fn after_read(after: Option<&Value>) -> Result<Option<String>, String> {
     }
 }
 
-// text, citext, character and character varying compare with LIKE as they are.
+// These compare with LIKE as they are.
 fn is_text_type(kind: &str) -> bool {
     let base = match kind.rsplit_once('(') {
         Some((base, length)) if length.strip_suffix(')').is_some_and(|digits| !digits.is_empty() && digits.chars().all(|digit| digit.is_ascii_digit())) => base,
@@ -337,7 +327,7 @@ fn is_text_type(kind: &str) -> bool {
     ["text", "citext", "character", "character varying"].contains(&base)
 }
 
-// How a column's size is measured without reading the value; None for a column that is never cut.
+// Size measured without reading the value; None: never cut.
 fn cut_measure(kind: &str) -> Option<&'static str> {
     let kind = kind.to_lowercase();
     if kind == "text" || kind.starts_with("character varying") {
@@ -349,7 +339,7 @@ fn cut_measure(kind: &str) -> Option<&'static str> {
     }
 }
 
-// The preview of a text or json value too long for the grid, or None when it fits.
+// None: fits.
 fn long_text(row: &Row, index: usize, type_: &Type) -> Option<Vec<u8>> {
     if ![Type::TEXT, Type::VARCHAR, Type::JSON, Type::JSONB, Type::XML].contains(type_) {
         return None;
@@ -359,7 +349,6 @@ fn long_text(row: &Row, index: usize, type_: &Type) -> Option<Vec<u8>> {
     Some(text.chars().take(PGWEB_CUT_PREVIEW_CHARS).collect::<String>().into_bytes())
 }
 
-// {"cols", "rows"} of rows already read.
 fn pack(readable: &Readable, rows: &[Row]) -> Vec<u8> {
     let mut out = b"{\"cols\":".to_vec();
     out.extend_from_slice(json!(readable.names).to_string().as_bytes());
@@ -374,7 +363,7 @@ fn pack(readable: &Readable, rows: &[Row]) -> Vec<u8> {
     out
 }
 
-// The key of the row an edit is about: a number or text, never empty.
+// Number or text, never empty.
 fn pk_value_read(body: &Value) -> Result<String, String> {
     match body.get("pk_value") {
         Some(value @ (Value::String(_) | Value::Number(_))) if !value_text(value).is_empty() => Ok(value_text(value)),
@@ -382,7 +371,7 @@ fn pk_value_read(body: &Value) -> Result<String, String> {
     }
 }
 
-// One whole row, found by its key: the grid's row when some of its values came as a preview.
+// Fetched when some values came as a preview.
 pub async fn row(connection: &Connection, body: &Value) -> Result<Vec<u8>, String> {
     let (table, pk) = (text(body, "table"), text(body, "pk"));
     if table.is_empty() || pk.is_empty() {
@@ -397,7 +386,7 @@ pub async fn row(connection: &Connection, body: &Value) -> Result<Vec<u8>, Strin
     Ok(pack(&readable, &rows))
 }
 
-// What an edit needs to know about its table and column, after the checks every edit shares.
+// Shared edit checks' result.
 struct Editable {
     pk: String,
     pk_type: String,
@@ -438,9 +427,8 @@ async fn editable<C: GenericClient>(client: &C, body: &Value, table: &str, colum
     Ok(Editable { pk, pk_type, column_type })
 }
 
-// users.password as it is stored: with "hash" on (the page's default) the text typed is the
-// password and is hashed as login expects it; with it off the text must already be a hash, for
-// moving a user between databases. A plain password is never stored. `None`: store the value as it is.
+// users.password: "hash" on (page default) hashes the typed password as login expects; off: must already be a hash (moving users between databases).
+// Never a plain password. `None`: store as given.
 fn password_stored(table: &str, column: &str, value: Option<&Value>, is_hash: bool) -> Result<Option<String>, String> {
     let text = value.map(value_text).unwrap_or_default();
     if table != "users" || column != "password" || text.is_empty() {
@@ -455,8 +443,7 @@ fn password_stored(table: &str, column: &str, value: Option<&Value>, is_hash: bo
     Ok(None)
 }
 
-// A value as the page received it against what the page sent back: numbers by value, a whole
-// number beyond the browser's limit by its text.
+// Numbers by value; whole numbers past the browser's precision by text.
 fn is_same(loaded: &Value, original: &Value) -> bool {
     match (loaded, original) {
         _ if loaded == original => true,
@@ -466,16 +453,14 @@ fn is_same(loaded: &Value, original: &Value) -> bool {
     }
 }
 
-// The row as the page would have received it: {column: value}.
 fn row_loaded(readable: &Readable, row: &Row) -> Result<Value, String> {
     let mut out = Vec::new();
     readable.writer.row_object(&mut out, row, &readable.names);
     serde_json::from_slice(&out).map_err(|error| format!("the row could not be read: {error}"))
 }
 
-// Changes one cell and returns the updated row. The value is text that Postgres converts to the
-// column's type; is_null sets NULL, is_default the column's default. The row is locked and the
-// cell compared with the value the page loaded, so a change made meanwhile is never overwritten.
+// Returns the updated row. Text cast by Postgres; is_null NULL, is_default default.
+// Row locked and cell compared with what the page loaded: a concurrent change is never overwritten.
 pub async fn cell_update(connection: &Connection, body: &Value) -> Result<Vec<u8>, String> {
     let (table, column) = (text(body, "table"), text(body, "column"));
     let pk_value = pk_value_read(body)?;
@@ -510,8 +495,7 @@ pub async fn cell_update(connection: &Connection, body: &Value) -> Result<Vec<u8
     Ok(out)
 }
 
-// Adds one row and returns it. `values` is {column: text or null}: Postgres converts each text to
-// the column's type, null is NULL, and a column left out gets its default.
+// Returns the row. `values` {column: text|null}; omitted columns get defaults.
 pub async fn row_insert(connection: &Connection, body: &Value) -> Result<Vec<u8>, String> {
     if flag(body, "is_read_only") {
         return Err("read-only mode: turn it off to change data".to_string());
@@ -559,8 +543,7 @@ pub async fn row_insert(connection: &Connection, body: &Value) -> Result<Vec<u8>
     .await
 }
 
-// Deletes one row, found by its key, only if it still matches the row the page showed
-// (`original`: {column: value}). The row is locked first; a row changed meanwhile is refused.
+// Only if it still matches `original` ({column: value}); locked first; changed meanwhile: refused.
 pub async fn row_delete(connection: &Connection, body: &Value) -> Result<Vec<u8>, String> {
     let table = text(body, "table");
     let pk_value = pk_value_read(body)?;
@@ -631,13 +614,13 @@ mod tests {
 
     #[test]
     fn a_plain_password_is_never_stored() {
-        // another table, another column: stored as typed
+        // other table/column: as typed
         assert_eq!(password_stored("jobseeker", "password", Some(&json!("secret")), true), Ok(None));
         assert_eq!(password_stored("users", "name", Some(&json!("secret")), true), Ok(None));
-        // users.password with hashing on: the hash of what was typed, which login accepts
+        // hashing on: a hash login accepts
         let hash = password_stored("users", "password", Some(&json!("secret-password")), true).unwrap().expect("a hash");
         assert!(hash.starts_with("$argon2id$") && crate::function::users::password_is("secret-password", &hash));
-        // with hashing off: only a value that already is a hash
+        // hashing off: only an existing hash
         assert!(password_stored("users", "password", Some(&json!("secret")), false).is_err());
         assert_eq!(password_stored("users", "password", Some(&json!("$argon2id$v=19$abc")), false), Ok(None));
     }

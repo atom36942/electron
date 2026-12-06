@@ -3,7 +3,8 @@ Electron is a Postgres-first HTTP server in Rust: one database and one server ar
 
 | File | Holds (topic) |
 |---|---|
-| `.env` | Settings (`settings`) |
+| `.env` | Secrets only (`settings`) |
+| `settings.json` | Every other setting (`settings`) |
 | `schema.json` | Tables (`schema`) |
 | `meta.json` | Words for codes, own keys (`meta`) |
 | `api.json` | Every route's entry; `access` in it says what a route reaches (`routes`) |
@@ -12,17 +13,17 @@ Electron is a Postgres-first HTTP server in Rust: one database and one server ar
 | `Cargo.toml`, `src/` | Only with code (`code`) |
 | `tests.json` | Tests, optional (`test`) |
 
-`electron guide <topic>` prints one topic, `electron guide all` everything. Start with `start`.
+`electron guide <topic>` prints one topic, `electron guide all` everything. Start with `start`. In Electron's repo: `docs/guide/` these topics, `docs/internal/` Electron's own.
 
 Topics:
 start — what a project is, the three ways, first steps, rules
-settings — `.env`: the eight settings, the port, tunable constants
+settings — `.env` secrets, `settings.json`, limits, job schedules
 schema — `schema.json`: tables, rules, indexes, parents, own SQL
 meta — `meta.json`: words for codes, the project's own keys
 access — `access` in `api.json`: what each route reaches; the four tiers
 routes — `api.json`: the entry's keys; which kind of route to write
 sql — routes in SQL, their `:name` values, `electron_refuse`
-code — a program: routes in code, jobs, own settings, its API
+code — a program: routes in code, jobs, own settings
 inputs — `input`: what a route takes and how it is checked
 read — reading rows: columns, filters, order, paging; export
 relation — another table's rows, count or sum in each row read

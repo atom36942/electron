@@ -1,5 +1,4 @@
-// The API log: one line per request to a route whose entry has `is_log`, written to `log_api`.
-// A request never waits for it: its line goes into memory and the lines are written together.
+// API log: one `log_api` row per request to a route with `is_log`. Buffered in memory and batch-written; requests never wait.
 
 use std::collections::VecDeque;
 use std::sync::Mutex;
@@ -8,10 +7,10 @@ use std::time::{Duration, SystemTime};
 use deadpool_postgres::Pool;
 use tokio::sync::Notify;
 
-use crate::constant::{tuned, LOG_RETENTION_BATCH_ROWS, LOG_BUFFER_ROWS_MAX, LOG_ERROR_LENGTH_MAX, LOG_FLUSH_ROWS, LOG_FLUSH_SEC, LOG_METHOD, LOG_RETENTION_CHECK_SEC};
+use crate::constant::{LOG_BUFFER_ROWS_MAX, LOG_ERROR_LENGTH_MAX, LOG_FLUSH_ROWS, LOG_FLUSH_SEC, LOG_METHOD};
 use crate::App;
 
-// A request's name, as its two numbers: the text (on the answer, and in the log) is made when it is sent or written.
+// two numbers; text made only when sent or written
 #[derive(Clone, Copy)]
 pub struct RequestId {
     pub start: u64,
@@ -24,8 +23,7 @@ impl std::fmt::Display for RequestId {
     }
 }
 
-// One request. A line that holds no error takes no memory of its own beyond this, so the many
-// that wait under load cost little: the address and the name become text only as they are written.
+// Errorless line owns no heap beyond this, so many queued under load are cheap: address and name become text only when written.
 pub struct Line {
     pub created_at: SystemTime,
     pub created_by_id: Option<i64>,
@@ -38,17 +36,16 @@ pub struct Line {
     pub request_id: RequestId,
 }
 
-// The code of a method in `log_api.method` (`LOG_METHOD`); HEAD is the GET it is answered by.
+// `LOG_METHOD` code; HEAD logs as GET
 pub fn method_code(method: &str) -> i16 {
     let method = if method == "HEAD" { "GET" } else { method };
     LOG_METHOD.iter().find(|(name, _)| *name == method).map_or(0, |(_, code)| *code)
 }
 
-// The lines waiting to be written.
 pub struct Buffer {
     lines: Mutex<VecDeque<Line>>,
     full: Notify,
-    // held by the one write in progress, so the last write as the server stops comes after it
+    // held by the write in progress, so the final write at stop comes after it
     writing: tokio::sync::Mutex<()>,
 }
 
@@ -59,7 +56,7 @@ impl Buffer {
 
     pub fn add(&self, mut line: Line) {
         if let Some(error) = &mut line.error {
-            // an error may repeat the caller's own words: Postgres stores no \u0000, and one such line would refuse the whole write
+            // error may echo caller text: Postgres stores no \u0000, and one such line would fail the whole batch
             if error.contains('\0') {
                 *error = error.replace('\0', "");
             }
@@ -68,18 +65,17 @@ impl Buffer {
             }
         }
         let mut lines = self.lines.lock().expect("no code panics while holding this lock");
-        // the database has been out of reach for long: the oldest line makes room
+        // database long unreachable: drop the oldest
         if lines.len() >= LOG_BUFFER_ROWS_MAX {
             lines.pop_front();
         }
         lines.push_back(line);
-        // said once, as the number is reached: while a write keeps failing the timer alone tries again
+        // log once on reaching it; while writes fail, the timer alone retries
         if lines.len() == LOG_FLUSH_ROWS {
             self.full.notify_one();
         }
     }
 
-    // How many lines wait to be written.
     pub fn waiting(&self) -> usize {
         self.lines.lock().expect("no code panics while holding this lock").len()
     }
@@ -88,7 +84,7 @@ impl Buffer {
         std::mem::take(&mut *self.lines.lock().expect("no code panics while holding this lock")).into()
     }
 
-    // Lines that could not be written wait for the next try, in front of the newer ones.
+    // unwritten lines go before newer ones
     fn put_back(&self, failed: Vec<Line>) {
         let mut lines = self.lines.lock().expect("no code panics while holding this lock");
         let mut all = VecDeque::from(failed);
@@ -99,8 +95,7 @@ impl Buffer {
     }
 }
 
-// Writes every waiting line, LOG_FLUSH_ROWS in a statement at most: a statement is held whole in
-// memory, here and by the connection that sent it, so its size has a limit however many lines wait.
+// At most LOG_FLUSH_ROWS per statement: a statement is held whole in memory (here and by its connection), so bounded.
 pub async fn flush(pool: &Pool, buffer: &Buffer) {
     let _writing = buffer.writing.lock().await;
     let mut lines = buffer.take();
@@ -109,7 +104,7 @@ pub async fn flush(pool: &Pool, buffer: &Buffer) {
         let part = &lines[written..lines.len().min(written + LOG_FLUSH_ROWS)];
         match write(pool, part).await {
             Ok(()) => {}
-            // what Postgres refuses for what the lines hold would be refused at every try: they are let go, so the log goes on
+            // content refused would fail every retry: drop them so the log goes on
             Err((true, error)) => eprintln!("electron: log: {} lines cannot be written and are dropped: {error}", part.len()),
             Err((false, error)) => {
                 lines.drain(..written);
@@ -122,8 +117,7 @@ pub async fn flush(pool: &Pool, buffer: &Buffer) {
     }
 }
 
-// One statement for the lines, each column sent as one list. The error says whether a new try
-// would be refused the same way (true: what a line holds cannot be stored).
+// Each column sent as one array. Error bool: true = content can't be stored (retry would fail the same).
 async fn write(pool: &Pool, lines: &[Line]) -> Result<(), (bool, String)> {
     let client = pool.get().await.map_err(|error| (false, error.to_string()))?;
     const SQL: &str = "INSERT INTO log_api (created_at, created_by_id, api_id, method, status_code, response_time_ms, ip_address, error, request_id)
@@ -147,7 +141,7 @@ async fn write(pool: &Pool, lines: &[Line]) -> Result<(), (bool, String)> {
         .map_err(|error| (error.code().is_some_and(|code| code.code().starts_with("22") || code.code().starts_with("23")), crate::postgres::described(&error)))
 }
 
-// Writes the lines every LOG_FLUSH_SEC, or sooner when LOG_FLUSH_ROWS wait.
+// every LOG_FLUSH_SEC, or sooner when LOG_FLUSH_ROWS wait
 pub fn flush_start(app: App) {
     tokio::spawn(async move {
         let mut timer = tokio::time::interval(Duration::from_secs(LOG_FLUSH_SEC));
@@ -157,38 +151,6 @@ pub fn flush_start(app: App) {
                 _ = app.log.full.notified() => {}
             }
             flush(&app.pool, &app.log).await;
-        }
-    });
-}
-
-// Deletes the rows older than LOG_RETENTION_DAY, at start and then once every LOG_RETENTION_CHECK_SEC.
-pub fn retention_start(app: App) {
-    tokio::spawn(async move {
-        let mut timer = tokio::time::interval(Duration::from_secs(LOG_RETENTION_CHECK_SEC));
-        loop {
-            timer.tick().await;
-            let deleted = async {
-                let client = app.pool.get().await.map_err(|error| error.to_string())?;
-                // a day of a busy server is millions of rows: they go LOG_RETENTION_BATCH_ROWS at a
-                // time, the oldest first, each batch its own short transaction. One long delete
-                // would hold back the cleanup of every table for as long as it ran, and send a
-                // read replica all of it at once
-                let statement = crate::postgres::kept(&client, "DELETE FROM log_api WHERE id IN (SELECT id FROM log_api WHERE created_at < now() - make_interval(days => $1) ORDER BY created_at LIMIT $2)", &[]).await.map_err(|error| crate::postgres::described(&error))?;
-                let mut deleted = 0;
-                loop {
-                    let batch = client.execute(&statement, &[&tuned().log_retention_day, &LOG_RETENTION_BATCH_ROWS]).await.map_err(|error| crate::postgres::described(&error))?;
-                    deleted += batch;
-                    if batch < u64::try_from(LOG_RETENTION_BATCH_ROWS).unwrap_or(u64::MAX) {
-                        break;
-                    }
-                }
-                Ok::<u64, String>(deleted)
-            };
-            match deleted.await {
-                Ok(0) => {}
-                Ok(rows) => crate::command::say(&format!("log: {rows} rows older than {} days deleted", tuned().log_retention_day)),
-                Err(error) => eprintln!("electron: log: old rows could not be deleted: {error}"),
-            }
         }
     });
 }
@@ -224,7 +186,7 @@ mod tests {
         assert_eq!(buffer.take().len(), LOG_BUFFER_ROWS_MAX);
     }
 
-    // What Postgres cannot store is taken out of a line, so one request cannot stop the log.
+    // unstorable content removed from a line, so one request can't stop the log
     #[test]
     fn a_character_that_cannot_be_stored_is_taken_out() {
         let buffer = Buffer::new();

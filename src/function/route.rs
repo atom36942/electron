@@ -1,20 +1,6 @@
-// The routes, Electron's own and a project's, all of one kind. A route is an entry of `api.json`:
-// Electron's in the file packed inside (the repo's own `api.json`), a project's in its own. Its work is one
-// of two things, and the entry says which: `sql` names one statement that answers rows
-// (`statement.rs`), a project's a file of the folder `sql` beside the three files (`"sql":
-// "task_summary"` is `sql/task_summary.sql`) and Electron's own one packed inside (the repo's `sql`);
-// `code` names a function registered by name, Electron's own in `router/mod.rs` and a project's
-// by its program (`electron::Project::route`). `input` names the values a caller
-// may send: what each is, whether it must be sent, and where (`in`: the path, the query string
-// or the body).
-//
-// Here: the entry as it is written and checked, and the request handed to the route's work once
-// `router/input.rs` has read what the caller sent. The same for every route.
-//
-// Like every route it is checked by its entry (token, role, rate limit, log, cache) before it
-// runs. The work of a project's route is the project's, as `schema.json`'s `sql` is: Electron
-// does not look at what it reaches, so what a caller may see is decided in it
-// (`WHERE created_by_id = :caller`).
+// Routes, Electron's and a project's, one kind: an `api.json` entry (Electron's packed). Work: `sql` = one statement (`statement.rs`; project: `sql/<name>.sql`, Electron: packed) or `code` = a registered function (`router/mod.rs`, `electron::Project::route`). `input`: each value's datatype, required, `in` (path, query, body).
+// Here: the written entry and its check, and the request handed to the work after `router/input.rs`.
+// Entry checks (token, role, rate limit, log, cache) run first; a project route's work decides what a caller may see (`WHERE created_by_id = :caller`): Electron does not look.
 
 use std::collections::HashMap;
 use std::net::SocketAddr;
@@ -35,16 +21,14 @@ use crate::App;
 
 const METHOD: [&str; 4] = ["GET", "POST", "PUT", "DELETE"];
 const INPUT_KEY: [&str; 3] = ["datatype", "is_required", "in"];
-// where a value is sent, as `in` writes it
 const IN: [(&str, Place); 3] = [("path", Place::Path), ("query", Place::Query), ("body", Place::Body)];
 
-// What a route does, as its entry says it.
 pub enum Work {
     Sql { file: String, is_one_row: bool },
     Code(String),
 }
 
-// A route: its key, and what it takes. `is_core`: one of Electron's own.
+// `is_core`: Electron's own
 pub struct Route {
     pub key: String,
     pub method: Method,
@@ -54,9 +38,7 @@ pub struct Route {
 }
 
 impl Route {
-    // The largest body the route takes: a file's where its body is one (an import of Electron's,
-    // a project's file route by its tunable size), the usual one otherwise. The router reads no
-    // more, and the middleware says so when a body is larger.
+    // a file body's (Electron import, or a project's file route by its tunable), else the usual; the router reads no more, the middleware refuses larger
     pub fn body_bytes_max(&self) -> usize {
         match (self.input.body, self.is_core) {
             (Body::File, true) => IMPORT_BODY_BYTES_MAX,
@@ -66,14 +48,12 @@ impl Route {
     }
 }
 
-// A route as `api.json` writes it.
 pub struct Written {
     pub route: Route,
     pub entry: Entry,
     pub work: Work,
 }
 
-// A route ready to answer.
 pub struct Ready {
     pub route: Arc<Route>,
     work: Run,
@@ -84,7 +64,7 @@ enum Run {
     Code(Handler),
 }
 
-// A request as it reaches a route, past the middleware: who calls, and what was sent.
+// past the middleware
 pub struct Asked {
     pub user: Option<User>,
     pub path: Vec<(String, String)>,
@@ -98,14 +78,12 @@ fn name_is_valid(name: &str) -> bool {
     name.starts_with(|letter: char| letter.is_ascii_lowercase()) && name.chars().all(|letter| letter.is_ascii_lowercase() || letter.is_ascii_digit() || letter == '_')
 }
 
-// The name of a path part that is a value (`{id}`); `{*path}`, the rest of the address, is Electron's alone.
+// `{id}`; `{*path}` (rest of the address) is Electron's alone
 fn path_value(part: &str) -> Option<&str> {
     part.strip_prefix('{')?.strip_suffix('}')
 }
 
-// The entry of a route: every problem of it, named. `is_core`: a route of Electron's own, whose
-// key and id are Electron's to choose (`/`, `/openapi.json`, `/static/{*path}`, an id below
-// ROUTE_ID_MIN); a project's key and id keep their rules.
+// every problem named. `is_core`: key and id are Electron's to choose (`/`, `/openapi.json`, `/static/{*path}`, id below ROUTE_ID_MIN)
 pub fn written(key: &str, entry: Entry, is_core: bool) -> Result<Written, Vec<String>> {
     let mut errors = Vec::new();
     let (method, path) = key.split_once(' ').unwrap_or_default();
@@ -126,7 +104,7 @@ pub fn written(key: &str, entry: Entry, is_core: bool) -> Result<Written, Vec<St
     } else if !METHOD.contains(&method) || !path.starts_with('/') {
         errors.push(format!("'{key}': a route is {}, a space and a path", METHOD.join(", ")));
     }
-    // the work: one statement or one function, never both and never neither
+    // exactly one of statement or function
     let work = match (&entry.sql, &entry.code) {
         (Some(file), None) => {
             if !name_is_valid(file) {
@@ -157,8 +135,7 @@ pub fn written(key: &str, entry: Entry, is_core: bool) -> Result<Written, Vec<St
     };
     let is_code = matches!(work, Some(Work::Code(_)));
     let is_body_read = method == "POST" || method == "PUT";
-    // the values: each says where it is sent. A name in braces in the path comes from the path,
-    // and no other does; the body is read only on a POST or PUT route; a file is the whole body
+    // a braced path name comes from the path, no other does; body only on POST/PUT; a file is the whole body
     let in_path: Vec<&str> = path.split('/').filter_map(path_value).map(|name| if is_core { name.trim_start_matches('*') } else { name }).collect();
     let (mut taken, mut is_open, mut is_query_open) = (Vec::new(), false, false);
     match &entry.input {
@@ -169,8 +146,7 @@ pub fn written(key: &str, entry: Entry, is_core: bool) -> Result<Written, Vec<St
                 let is_required = value.get(INPUT_KEY[1]).and_then(Value::as_bool);
                 let place = value.get(INPUT_KEY[2]).and_then(Value::as_str).and_then(|written| IN.iter().find(|(word, _)| *word == written)).map(|(_, place)| *place);
                 let is_whole = value.as_object().is_some_and(|object| object.len() == INPUT_KEY.len());
-                // `*`: the JSON body may hold other keys than the ones named (on a route of
-                // Electron's that serves a page or a file, the query string may: it is the page's own)
+                // `*`: the JSON body may hold unnamed keys (on Electron's page/file routes, the query string: it is the page's)
                 if name == ROUTE_INPUT_OPEN {
                     match (datatype, is_required, place, is_whole) {
                         (Some("jsonb"), Some(false), Some(Place::Body), true) => is_open = true,
@@ -242,24 +218,15 @@ pub fn written(key: &str, entry: Entry, is_core: bool) -> Result<Written, Vec<St
     }
 }
 
-// Whether a route's work is the function of this name, of Electron's own or of the project's.
 fn is_work_of(route: &Written, name: &str, is_core: bool) -> bool {
     route.route.is_core == is_core && matches!(&route.work, Work::Code(named) if named == name)
 }
 
-// Whether a route of Electron's own has the statement of this name as its work.
 fn is_statement_of(route: &Written, name: &str) -> bool {
     route.route.is_core && matches!(&route.work, Work::Sql { file, .. } if file == name)
 }
 
-// What holds between the routes, and between them and the functions registered: every problem,
-// named. Two paths that differ only in how they name a value (`/task/{id}`, `/task/{task}`) are
-// one path to the server, written two ways. And the closed loop of the code, for Electron's
-// functions (`electron`) and the project's (`project`) alike: every `code` an entry names is a
-// function registered, and every function registered is named by exactly one entry. The same
-// loop for Electron's statements (`statement`: the ones packed inside, `core::statement_names`):
-// every `sql` an entry of Electron's names is packed, and each packed is named by exactly one. A
-// project's statements are files, checked where they are read (`statement::unused`, `prepare`).
+// `/task/{id}` and `/task/{task}` are one path. Closed loop for Electron's (`electron`) and project (`project`) functions: each `code` registered, each registered named once. Same for Electron's packed statements (`core::statement_names`). Project statements are files, checked where read (`statement::unused`, `prepare`).
 pub fn together(written: &[Written], electron: &[String], project: &[String], statement: &[&str]) -> Vec<String> {
     let mut errors = Vec::new();
     let shape = |path: &str| path.split('/').map(|part| if path_value(part).is_some() { "{}" } else { part }).collect::<Vec<_>>().join("/");
@@ -306,11 +273,8 @@ pub fn together(written: &[Written], electron: &[String], project: &[String], st
     errors
 }
 
-// Each route is made ready: a statement is read (a project's from its file, Electron's from the
-// ones packed inside) and prepared, so a wrong one stops the start; a route in code takes its function from the ones registered, Electron's
-// from its own and a project's from its program's.
+// statements read and prepared, so a wrong one stops the start; code takes its registered function (Electron's or the program's)
 pub async fn prepare(pool: &Pool, written: Vec<Written>, mut electron: HashMap<String, Handler>, mut project: HashMap<String, Handler>) -> Result<Vec<Ready>, Vec<String>> {
-    // a connection is taken only where a statement is to be prepared
     let mut client = None;
     let (mut routes, mut errors) = (Vec::new(), Vec::new());
     for Written { route, entry, work } in written {
@@ -332,9 +296,7 @@ pub async fn prepare(pool: &Pool, written: Vec<Written>, mut electron: HashMap<S
     if errors.is_empty() { Ok(routes) } else { Err(errors) }
 }
 
-// Answers a request to a route, Electron's or a project's: what the caller sent is read as the
-// route's `input` says, each value of its datatype, then the route's work runs: its statement is
-// sent the values as text, its function is handed them.
+// input read per `input`, typed; a statement gets values as text, a function gets them handed
 pub async fn answer(app: &App, ready: &Ready, asked: Asked) -> Result<axum::response::Response, Failure> {
     let Asked { user, path, pairs, body, head, address } = asked;
     let route = &ready.route;
@@ -381,7 +343,6 @@ mod tests {
         let in_code = written("POST /report/import", entry(&code("report_import", "{}")), false).ok().unwrap();
         assert!(matches!(&in_code.work, Work::Code(name) if name == "report_import") && (in_code.route.method.as_str(), in_code.route.path.as_str()) == ("POST", "/report/import"));
         let refused = |key: &str, work: &str| written(key, entry(work), false).err().unwrap().join("; ");
-        // the work is one of the two
         assert!(refused("GET /nothing", r#""sql": null, "code": null, "input": {}, "is_one_row": null"#).contains("'GET /nothing': is not a route of Electron's, so it is the project's own and needs its work: sql (a file of the folder 'sql') or code (a route of the project's program)"));
         assert!(refused("GET /a", r#""sql": "a", "code": "a", "input": {}, "is_one_row": true"#).contains("sql and code are both written"));
         assert!(refused("GET /a", r#""sql": "a", "code": null, "input": {}, "is_one_row": null"#).contains("is_one_row must be true or false on a route in SQL"));
@@ -389,18 +350,16 @@ mod tests {
         assert!(refused("GET /a", r#""sql": null, "code": "Not-A-Name", "input": {}, "is_one_row": null"#).contains("code names a route of the project's program"));
         assert!(refused("GET /a", r#""sql": "../a", "code": null, "input": {}, "is_one_row": true"#).contains("sql names a file of the folder 'sql'"));
         assert!(refused("GET /a", r#""sql": "a", "code": null, "input": null, "is_one_row": true"#).contains("input must be an object of the values a caller may send ({} for none)"));
-        // the key
         assert!(refused("PATCH /task", &sql("{}")).contains("is GET, POST, PUT, DELETE, a space and a path"));
         assert!(refused("GET /task/{Id}", &sql("{}")).contains("or the name of a value in braces"));
         assert!(refused("GET /page/mine", &sql("{}")).contains("a path under /page/ or /static/ is Electron's"));
         assert!(written("GET /a", serde_json::from_str(&format!("{{{}, {}}}", ENTRY.replace("1000", "5"), sql("{}"))).unwrap(), false).err().unwrap()[0].contains("id must be 1000 or more"));
-        // the values: the three keys of each, a datatype and a place there are, and never a name Electron gives
+        // each value's three keys, a real datatype and place, never a name Electron gives
         for wrong in [r#"{"x": "smallint"}"#, r#"{"x": {"datatype": "varchar", "is_required": true, "in": "query"}}"#, r#"{"x": {"datatype": "text", "in": "query"}}"#, r#"{"x": {"datatype": "text", "is_required": true}}"#, r#"{"x": {"datatype": "text", "is_required": true, "in": "header"}}"#, r#"{"x": {"datatype": "text", "is_required": true, "in": "query", "default": 1}}"#, r#"{"caller": {"datatype": "bigint", "is_required": true, "in": "query"}}"#] {
             assert!(refused("GET /a", &sql(wrong)).contains("must be a name in lowercase letters, digits and _ (not caller or role, which Electron gives) with {\"datatype\": one of the datatypes of schema.json or \"file\", \"is_required\": true or false, \"in\": \"path\", \"query\" or \"body\"}"), "{wrong}");
         }
     }
 
-    // Each value says where it is sent, and the route's key decides what it may say.
     #[test]
     fn a_value_is_in_the_path_the_query_string_or_the_body() {
         let places = |key: &str, input: &str| written(key, entry(&sql(input)), false).ok().unwrap().route.input;
@@ -408,9 +367,9 @@ mod tests {
         let id = taken("id", "bigint", true, "path");
         let photo = taken("photo", "file", true, "body");
         assert!(is(&places("GET /task/{id}", &format!("{{{id}, {}}}", taken("note", "text", false, "query"))), &[("id", Place::Path), ("note", Place::Query)], Body::None));
-        // a POST or PUT route takes values in its query string and in its body, each as written
+        // POST/PUT: query and body values, as written
         assert!(is(&places("PUT /task/{id}/close", &format!("{{{id}, {}, {}}}", taken("note", "text", false, "body"), taken("owner", "text", false, "query"))), &[("id", Place::Path), ("note", Place::Body), ("owner", Place::Query)], Body::Json));
-        // with a file as the body, every other value is in the query string or the path
+        // file body: other values in the query string or path
         assert!(is(&places("POST /task/{id}/photo", &format!("{{{id}, {}, {photo}}}", taken("note", "text", false, "query"))), &[("id", Place::Path), ("note", Place::Query), ("photo", Place::File)], Body::File));
         let refused = |key: &str, input: &str| written(key, entry(&sql(input)), false).err().unwrap().join("; ");
         assert!(refused("GET /task/{id}", &format!("{{{}}}", taken("note", "text", false, "query"))).contains("the path's '{id}' is not in the route's input"));
@@ -425,7 +384,6 @@ mod tests {
         assert_eq!(refused("POST /task/photo", &format!("{{{photo}, {}}}", taken("note", "text", false, "body"))), "'POST /task/photo': input 'note' is in the body, and the body is the file 'photo': beside a file a value is in the query string or the path");
     }
 
-    // `*`: the body of a route in code may hold other keys than the ones named.
     #[test]
     fn an_open_body_is_declared_by_its_marker() {
         const OPEN: &str = r#""*": {"datatype": "jsonb", "is_required": false, "in": "body"}"#;
@@ -438,15 +396,13 @@ mod tests {
         for wrong in [r#"{"*": {"datatype": "text", "is_required": false, "in": "body"}}"#, r#"{"*": {"datatype": "jsonb", "is_required": true, "in": "body"}}"#, r#"{"*": {"datatype": "jsonb", "is_required": false, "in": "query"}}"#, r#"{"*": true}"#] {
             assert_eq!(refused("POST /note", &code("a", wrong)), "'POST /note': input '*' is written {\"datatype\": \"jsonb\", \"is_required\": false, \"in\": \"body\"}: it says the JSON body may hold other keys than the ones named", "{wrong}");
         }
-        // Electron's own routes that serve a page or a file leave the query string to it, and
-        // their keys and ids are Electron's to choose
+        // Electron's page/file routes leave the query string to the page; their keys and ids are Electron's to choose
         let page = written("GET /static/{*path}", entry(&code("static_file", &format!(r#"{{{}, "*": {{"datatype": "jsonb", "is_required": false, "in": "query"}}}}"#, taken("path", "text", true, "path")))), true);
         assert!(page.ok().is_some_and(|page| page.route.input.is_query_open && page.route.is_core && page.route.input.has_path()));
         assert!(written("GET /", entry(&code("index", &format!("{{{}}}", taken("role", "smallint", false, "query")))), true).is_ok());
     }
 
-    // Between the routes: one path is written one way, and the code named and the code registered
-    // are the same list, each name once, for Electron's functions and the project's alike.
+    // one path one way; named and registered code the same list, each once
     #[test]
     fn the_routes_agree_with_each_other_and_with_the_code() {
         let id = |name: &str| format!("{{{}}}", taken(name, "bigint", true, "path"));
@@ -456,16 +412,15 @@ mod tests {
         let whole = [route("GET /task/{id}", &sql(&id("id"))), route("PUT /task/{id}", &sql(&id("id"))), route("GET /task/summary", &sql("{}")), route("POST /report/import", &code("report_import", "{}")), core("GET /health", "health")];
         assert!(together(&whole, &registered(&["health"]), &registered(&["report_import"]), &[]).is_empty());
         assert_eq!(together(&[route("GET /task/{id}", &sql(&id("id"))), route("PUT /task/{task}", &sql(&id("task")))], &[], &[], &[]), ["'PUT /task/{task}': its path is the path of 'GET /task/{id}' with its values named differently: write the same path the same way"]);
-        // an entry whose code no program registered: what the files-only program says of every such entry
+        // what the files-only program says of every code entry
         assert_eq!(together(&whole[..4], &[], &[], &[]), ["'POST /report/import': code 'report_import' is not a route of this program: a project with routes in code is started by its own program, which names each with .route(\"report_import\", ...) (see 'electron guide code')"]);
         assert_eq!(together(&whole[..3], &[], &registered(&["report_import"]), &[]), ["code route 'report_import' is registered by the program (.route) and no entry of api.json names it: a route is served only with its entry"]);
         assert_eq!(together(&[route("POST /a", &code("same", "{}")), route("POST /b", &code("same", "{}"))], &[], &registered(&["same"]), &[]), ["'POST /b': code 'same' is already the work of 'POST /a': one entry names it"]);
-        // the same loop for Electron's own, apart from the project's: a name of one is no name of the other
+        // Electron's loop apart from the project's: names never cross
         assert_eq!(together(&whole[4..], &[], &registered(&["health"]), &[]), ["'GET /health': code 'health' is not a function of Electron's: router/mod.rs registers each by its name", "code route 'health' is registered by the program (.route) and no entry of api.json names it: a route is served only with its entry"]);
         assert_eq!(together(&[], &registered(&["health"]), &[], &[]), ["Electron's function 'health' is registered (router/mod.rs) and no entry of its api.json names it: a route is served only with its entry"]);
         assert_eq!(together(&[core("GET /health", "health"), core("GET /info", "health"), route("GET /mine", &code("health", "{}"))], &registered(&["health"]), &registered(&["health"]), &[]), ["'GET /info': code 'health' is already the work of 'GET /health': one entry names it"]);
-        // and for Electron's statements: each `sql` its entries name is packed, and each packed
-        // is the work of exactly one entry. A project's statement of the same name is its own file
+        // Electron's statements: each named `sql` packed, each packed named once; a same-named project statement is its own file
         let in_sql = |key: &str, name: &str, is_core: bool| written(key, entry(&sql("{}").replace(r#""sql": "a""#, &format!(r#""sql": "{name}""#))), is_core).ok().unwrap();
         assert!(together(&[in_sql("GET /a", "sent", true), in_sql("GET /b", "sent", false), in_sql("GET /c", "sent", false)], &[], &[], &["sent"]).is_empty());
         assert_eq!(together(&[in_sql("GET /a", "sent", true)], &[], &[], &[]), ["'GET /a': sql 'sent' is not a statement of Electron's: core.rs packs each by its name"]);

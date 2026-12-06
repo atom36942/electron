@@ -1,10 +1,5 @@
-// Reading rows of a table: which columns, which rows (filters), in what order, a page at a time.
-// One engine for every read route: a route says which table and which of its columns may be
-// read, the caller says the rest. Nothing here knows about a particular table.
-//
-// It is built for speed: Postgres sends each row's columns as they are and the JSON is written
-// from those bytes in one pass (`encode.rs`); a read is one trip; a page is found by the values of
-// the last row (the index goes straight there), never by counting rows to skip.
+// Read engine for every read route: columns, filter, order, keyset page. Table-agnostic: the route names table and readable columns.
+// Speed: one trip, JSON written from raw column bytes (`encode.rs`), page by last row's values (index seek), never OFFSET.
 
 use std::collections::HashMap;
 
@@ -19,26 +14,21 @@ use crate::constant::{tuned, POSTGRES_NAME_LENGTH_MAX, READ_FILTER_MAX, READ_LIS
 use crate::router::input::Kind;
 use crate::router::response::Failure;
 
-// A table as a route lets it be read: its name, the columns that may be read with their
-// datatype, and the column that tells two rows apart (it ends every order, so a page is exact).
+// A readable table. `key` ends every order so a page is exact.
 pub struct Table {
     pub name: String,
     pub column: Vec<(String, String)>,
     pub key: Option<String>,
-    // the columns that are never empty (`is_not_null`, or the key): a page after one of them needs no `IS NULL`
+    // never null (`is_not_null` or key): `after` on it needs no `IS NULL`
     pub not_null: Vec<String>,
-    // a condition every row read must meet, whatever the caller asks, written with `{t}` where the
-    // table's name in the statement goes (`{t}."deactivated_at" IS NULL`); none: every row
+    // condition on every row, `{t}` = table name (`{t}."deactivated_at" IS NULL`); None: every row
     pub only: Option<&'static str>,
-    // the columns that say whose row it is, the one used by default first (the table's
-    // `owner_column` in the route's access); none: the table has no owner, and is read whole where rows are owned
+    // owner columns, default first (route access `owner_column`); empty: no owner, read whole where rows are owned
     pub owner: Vec<String>,
-    // the columns its rows are found by without reading the whole table (`schema::is_found_by`):
-    // a relation looks rows up by its `to` once per row read, so it must be one of these
+    // columns an index leads (`schema::is_found_by`); a relation's `to` must be one
     pub found_by: Vec<String>,
 }
 
-// What the caller sent, each as its text in the query string.
 #[derive(Default)]
 pub struct Request {
     pub column: Option<String>,
@@ -47,20 +37,17 @@ pub struct Request {
     pub limit: Option<String>,
     pub after: Option<String>,
     pub relation: Option<String>,
-    // not from the query string, set by a /my route: only the rows where this column is this
-    // user are read, and of a relation only the rows that user owns
+    // set by /my routes: only rows where column = user, relations too
     pub owner: Option<(String, i64)>,
-    // not from the query string, set by an export route: every row found is sent as a file, so
-    // there is no page (`after`), no relation, and `limit` may be as large as a file may be
+    // set by export routes: no `after`, no relation, `limit` up to file max
     pub is_export: bool,
 }
 
-// The statement of a read and what it is run with. Every value is sent as text and turned into
-// its column's type by Postgres, so no value is ever part of the SQL.
+// Every value sent as text, cast by Postgres: never in the SQL.
 #[derive(Debug, PartialEq)]
 struct Plan {
     sql: String,
-    // the same read as plain columns, not one JSON value a row: what an export copies out
+    // plain columns, not one JSON per row: what export COPYs
     flat: String,
     values: Vec<String>,
     limit: usize,
@@ -78,7 +65,6 @@ impl<'a> Build<'a> {
         Build { table, values: Vec::new(), conditions: 0 }
     }
 
-    // The values sent with the statement, each in its place.
     pub(super) fn values(self) -> Vec<String> {
         self.values
     }
@@ -87,13 +73,11 @@ impl<'a> Build<'a> {
         self.table.column.iter().find(|(name, _)| name == column).map(|(_, datatype)| datatype.as_str()).ok_or_else(|| format!("column '{column}' cannot be read"))
     }
 
-    // The next value's place in the SQL, as its column's type.
     pub(super) fn value(&mut self, text: String, datatype: &str) -> String {
         self.values.push(text);
         format!("(${}::text)::{datatype}", self.values.len())
     }
 
-    // A list sent as one value: Postgres opens it into an array of the column's type.
     fn list(&mut self, items: &[Value], datatype: &str, column: &str) -> Result<String, String> {
         if items.is_empty() || items.len() > READ_LIST_MAX {
             return Err(format!("filter on '{column}': a list holds 1 to {READ_LIST_MAX} values"));
@@ -103,8 +87,7 @@ impl<'a> Build<'a> {
         Ok(format!("ARRAY(SELECT jsonb_array_elements_text((${}::text)::jsonb))::{datatype}", self.values.len()))
     }
 
-    // Whose rows, where they are the caller's own: the owner column and the place of the caller's
-    // id in the SQL. The column is one of the table's owner columns, or the read is refused.
+    // Owner column + place of caller's id; a column not in the table's owners is refused.
     pub(super) fn owner<'r>(&mut self, owner: &'r Option<(String, i64)>) -> Result<Option<(&'r str, String)>, String> {
         match owner {
             None => Ok(None),
@@ -113,8 +96,7 @@ impl<'a> Build<'a> {
         }
     }
 
-    // The rows read: the table's own condition, the caller's own where rows are owned, and every
-    // entry of the filter, each of which must hold.
+    // Table's `only`, owner, and every filter entry, ANDed.
     pub(super) fn conditions(&mut self, owner: Option<&(&str, String)>, filter: Option<&str>) -> Result<Vec<String>, String> {
         let mut conditions: Vec<String> = self.table.only.iter().map(|only| only.replace("{t}", "t")).collect();
         if let Some((column, place)) = owner {
@@ -126,14 +108,12 @@ impl<'a> Build<'a> {
         Ok(conditions)
     }
 
-    // `filter` as sent: a JSON list of entries, each a condition that must hold.
     fn filter(&mut self, filter: &str) -> Result<Vec<String>, String> {
         let Ok(Value::Array(entries)) = serde_json::from_str::<Value>(filter) else { return Err("filter is a JSON list of entries".to_string()) };
         entries.iter().map(|entry| self.entry(entry)).collect()
     }
 
-    // One entry of the filter: a condition ["column", "operator", value], or a group
-    // {"or": [...]} / {"and": [...]} of entries.
+    // ["column", "operator", value] or {"or": [...]} / {"and": [...]}.
     fn entry(&mut self, entry: &Value) -> Result<String, String> {
         if let Value::Object(group) = entry {
             let (word, entries) = match (group.len(), group.get("or"), group.get("and")) {
@@ -199,11 +179,7 @@ impl<'a> Build<'a> {
     }
 }
 
-// One relation: what each row gets from another table, joined on a column of each. It becomes a
-// part of the row's own JSON, read by Postgres in the same statement, so a page with relations is
-// still one trip. `to` must lead an index of the other table: it is looked up once per row. The key
-// added is the table's name (with `_<take>` for a number) unless `as` names it: two relations to
-// one table (who made a row and who it is assigned to) need it, since one key cannot hold both.
+// Subquery in the row's JSON: still one trip. `to` must lead an index (looked up per row). Key: table name (`_<take>` for numbers) or `as` (needed for two relations to one table).
 //   {"table": "users", "from": "created_by_id", "to": "id", "take": "row"}            -> "users": {...} or null
 //   {"table": "users", "from": "assignee_id", "to": "id", "take": "row", "as": "assignee"} -> "assignee": {...} or null
 //   {"table": "comment", "from": "id", "to": "post_id", "take": "rows", "limit": 5}  -> "comment": [...]
@@ -222,27 +198,22 @@ fn relation(table: &Table, tables: &Tables, entry: &Value, owner_place: Option<&
     if datatype_of(table, from)? != datatype_of(other, to)? {
         return Err(format!("relation: '{from}' and '{other_name}.{to}' are not of the same datatype"));
     }
-    // looked up once per row read: without an index, a page of rows read the other table that
-    // many times, and a few such reads at once held every connection of the pool
+    // looked up per row: without an index each page read the other table per row and a few reads held the whole pool
     if !other.found_by.iter().any(|column| column == to) {
         return Err(format!("relation: '{other_name}.{to}' has no index that starts with it, and a relation looks it up once per row: add one to '{other_name}' in schema.json (\"index\": [{{\"method\": \"btree\", \"on\": \"{to}\", \"where\": null}}])"));
     }
     let mut only = other.only.map(|only| format!(" AND {}", only.replace("{t}", "o"))).unwrap_or_default();
-    // where rows are owned, a relation brings only the caller's own rows of the other table
+    // owned rows: a relation brings only the caller's own
     if let (Some(place), Some(column)) = (owner_place, other.owner.first()) {
         only.push_str(&format!(" AND o.\"{column}\" = {place}"));
     }
     let joined = format!("FROM \"{other_name}\" o WHERE o.\"{to}\" = t.\"{from}\"{only}");
-    // the newest first, when the other table has a key to tell (for `row` too: the newest found).
-    // The joined column leads the order though every row found has the same value in it: Postgres
-    // then looks the rows up by that column's index and sorts the few it finds, where ordering by
-    // the key alone makes it walk the whole table backwards looking for them.
+    // newest first (also for `row`). Joined column leads the order though constant: Postgres then uses its index and sorts the few found; key alone walks the whole table backwards.
     let order = match other.key.as_deref() {
         Some(key) if key == to => format!(" ORDER BY o.\"{key}\" DESC"),
         Some(key) => format!(" ORDER BY o.\"{to}\" DESC, o.\"{key}\" DESC"),
         None => String::new(),
     };
-    // the key added to the row: as named, or the table's name with what is taken
     let named = |made: String| -> Result<String, String> {
         match given.get("as") {
             None => Ok(made),
@@ -282,13 +253,12 @@ fn relation(table: &Table, tables: &Tables, entry: &Value, owner_place: Option<&
     }
 }
 
-// A key `as` names: written into the statement as a quoted name, so only these characters.
+// Quoted into the SQL, so only these characters.
 fn is_key_name(name: &str) -> bool {
     name.len() <= POSTGRES_NAME_LENGTH_MAX && name.starts_with(|first: char| first.is_ascii_lowercase()) && name.chars().all(|letter| letter.is_ascii_lowercase() || letter.is_ascii_digit() || letter == '_')
 }
 
-// Whether `take` (sum, avg, min, max) can be taken of a column of this datatype: never of a list
-// or JSON, and sum and avg only of a number.
+// Never of a list or JSON; sum/avg only of a number.
 pub(super) fn is_aggregated(datatype: &str, take: &str) -> bool {
     match Kind::of(datatype) {
         Kind::List | Kind::Json => false,
@@ -297,7 +267,7 @@ pub(super) fn is_aggregated(datatype: &str, take: &str) -> bool {
     }
 }
 
-// The rows a read takes at most: what was sent, from 1 to `max`; not sent, `default`.
+// Sent: 1..=max; not sent: default.
 pub(super) fn limit_of(text: Option<&str>, default: usize, max: usize) -> Result<usize, String> {
     match text {
         None => Ok(default),
@@ -305,12 +275,10 @@ pub(super) fn limit_of(text: Option<&str>, default: usize, max: usize) -> Result
     }
 }
 
-// The WHERE of a statement: every condition, or nothing when there is none.
 pub(super) fn where_of(conditions: &[String]) -> String {
     if conditions.is_empty() { String::new() } else { format!(" WHERE {}", conditions.join(" AND ")) }
 }
 
-// A single value as the text Postgres reads: a text, a number, true or false.
 fn scalar(value: &Value, column: &str) -> Result<String, String> {
     match value {
         Value::String(text) => Ok(text.clone()),
@@ -321,15 +289,14 @@ fn scalar(value: &Value, column: &str) -> Result<String, String> {
     }
 }
 
-// `column=*`: every column that may be read, the same as not sending `column`.
 pub const COLUMN_ALL: &str = "*";
 
 fn plan(table: &Table, tables: &Tables, request: &Request) -> Result<Plan, String> {
     let mut build = Build::new(table);
-    // whose rows: the place of the owner's id in the SQL, used by the rows and by every relation
+    // owner's id place, shared by rows and relations
     let owner = build.owner(&request.owner)?;
 
-    // 1. the columns: the ones named, or every one that may be read
+    // 1. columns
     let columns: Vec<&str> = match request.column.as_deref() {
         None | Some(COLUMN_ALL) => table.column.iter().map(|(name, _)| name.as_str()).collect(),
         Some(named) => named.split(',').map(str::trim).collect(),
@@ -342,8 +309,7 @@ fn plan(table: &Table, tables: &Tables, request: &Request) -> Result<Plan, Strin
     }
     let mut selected: Vec<String> = columns.iter().map(|column| format!("t.\"{column}\"")).collect();
 
-    // 1b. the relations: each adds one key to every row, which must not be a key the row has (an
-    // export's entry takes no relation, and no `after`: it sends every row found, as plain columns)
+    // 1b. relations: each key must not clash with a row key (export: no relation, no `after`, plain columns)
     if let Some(relations) = request.relation.as_deref() {
         let Ok(Value::Array(entries)) = serde_json::from_str::<Value>(relations) else { return Err("relation is a JSON list of relations".to_string()) };
         if entries.len() > READ_RELATION_MAX {
@@ -360,10 +326,10 @@ fn plan(table: &Table, tables: &Tables, request: &Request) -> Result<Plan, Strin
         }
     }
 
-    // 2. the rows
+    // 2. rows
     let mut conditions = build.conditions(owner.as_ref(), request.filter.as_deref())?;
 
-    // 3. the order, always ended by the table's key so that no two rows are equal in it
+    // 3. order, ended by the key so no ties
     let mut keys: Vec<(String, bool, String)> = Vec::new();
     for part in request.order.as_deref().unwrap_or_default().split(',').map(str::trim).filter(|part| !part.is_empty()) {
         let (column, is_descending) = match part.split_whitespace().collect::<Vec<_>>().as_slice() {
@@ -389,14 +355,11 @@ fn plan(table: &Table, tables: &Tables, request: &Request) -> Result<Plan, Strin
         _ => {}
     }
 
-    // 4. the page: the rows that come after the last row of the page before. Postgres puts an
-    // empty value last when ascending and first when descending, and so does this.
+    // 4. page: rows after the last of the previous page. Nulls last ascending, first descending, as Postgres.
     if let Some(after) = request.after.as_deref() {
         let lost = "after does not belong to this list: start from the first page";
         let last: Vec<Option<String>> = URL_SAFE_NO_PAD.decode(after).ok().and_then(|bytes| serde_json::from_slice(&bytes).ok()).filter(|last: &Vec<Option<String>>| last.len() == keys.len()).ok_or(lost)?;
-        // where the page begins in the first column of the order, said alone so an index on that
-        // column starts there: the rest of the condition is an OR, which no index starts from, and
-        // without this a page costs as many rows as came before it
+        // first order column's bound alone so its index starts there: the OR below is unindexable, else a page costs all rows before it
         if let ((column, is_descending, datatype), Some(value), true) = (&keys[0], &last[0], keys.len() > 1) {
             if *is_descending {
                 conditions.push(format!("t.\"{column}\" <= {}", build.value(value.clone(), datatype)));
@@ -414,7 +377,6 @@ fn plan(table: &Table, tables: &Tables, request: &Request) -> Result<Plan, Strin
                 });
             }
             step.push(match (&last[position], is_descending) {
-                // (a column that is never empty has no empty values to come last)
                 (Some(value), false) if table.not_null.contains(column) => format!("t.\"{column}\" > {}", build.value(value.clone(), datatype)),
                 (Some(value), false) => format!("(t.\"{column}\" > {} OR t.\"{column}\" IS NULL)", build.value(value.clone(), datatype)),
                 (Some(value), true) => format!("t.\"{column}\" < {}", build.value(value.clone(), datatype)),
@@ -426,7 +388,7 @@ fn plan(table: &Table, tables: &Tables, request: &Request) -> Result<Plan, Strin
         conditions.push(format!("({})", steps.join(" OR ")));
     }
 
-    // 5. the limit: one row more is read, to know whether another page follows
+    // 5. limit: one extra row tells whether another page follows
     let (limit_default, limit_max) = if request.is_export { (tuned().export_row_max, tuned().export_row_max) } else { (tuned().read_limit_default, tuned().read_limit_max) };
     let limit = limit_of(request.limit.as_deref(), limit_default, limit_max)?;
     let place = build.value((if request.is_export { limit } else { limit + 1 }).to_string(), "bigint");
@@ -435,22 +397,18 @@ fn plan(table: &Table, tables: &Tables, request: &Request) -> Result<Plan, Strin
     let key_texts: String = keys.iter().map(|(column, _, _)| format!(", t.\"{column}\"::text")).collect();
     let filter = where_of(&conditions);
     let flat = format!("SELECT {} FROM \"{}\" t{filter} ORDER BY {} LIMIT {place}", selected.join(", "), table.name, order.join(", "));
-    // the columns as they are, then each key as text for `after`: the rows become JSON here (`encode`), not in Postgres
+    // raw columns, then each key as text for `after`; JSON built in `encode`, not Postgres
     let sql = format!("SELECT {}{key_texts} FROM \"{}\" t{filter} ORDER BY {} LIMIT {place}", selected.join(", "), table.name, order.join(", "));
     Ok(Plan { sql, flat, values: build.values, limit, keys: keys.len() })
 }
 
-// The statement that copies a read out as CSV, its first line the columns' names. `COPY` takes no
-// values beside it, so each is written into the statement as a quoted text, which Postgres then
-// turns into its column's type exactly as it does for a read.
+// COPY takes no parameters: values inlined as quoted text, cast as in a read.
 pub fn export_sql(table: &Table, tables: &Tables, request: &Request) -> Result<String, String> {
     let plan = plan(table, tables, request)?;
     Ok(format!("COPY ({}) TO STDOUT WITH (FORMAT csv, HEADER true)", inlined(&plan.flat, &plan.values)?))
 }
 
-// The statement with each value's place (`($3::text)`) replaced by the value as a quoted text.
-// One pass over the statement as the engine wrote it: what a value holds is written out and never
-// read again, so a value that looks like a place is only text.
+// One pass: inlined values are never rescanned, so a value that looks like a place stays text.
 fn inlined(sql: &str, values: &[String]) -> Result<String, String> {
     if values.iter().any(|value| value.contains('\0')) {
         return Err("a value holds a character that cannot be stored (\\u0000)".to_string());
@@ -464,13 +422,12 @@ fn inlined(sql: &str, values: &[String]) -> Result<String, String> {
         match value {
             Some(value) => {
                 out.push_str(&rest[..start]);
-                // E'...': a backslash and a quote are both written twice, whatever the server's settings
+                // E'...': backslash and quote doubled, independent of server settings
                 out.push_str("(E'");
                 out.push_str(&value.replace('\\', "\\\\").replace('\'', "''"));
                 out.push_str("'::text)");
                 rest = &after[digits + "::text)".len()..];
             }
-            // not a place: passed on as it is
             None => {
                 out.push_str(&rest[..start + 2]);
                 rest = after;
@@ -481,27 +438,26 @@ fn inlined(sql: &str, values: &[String]) -> Result<String, String> {
     Ok(out)
 }
 
-// The rows asked for, as the JSON the route answers: {"rows": [...], "after": "..." or null}.
-// `after` is what the caller sends back to get the next page; null on the last one.
+// {"rows": [...], "after": "..."
+// null}; `after` null on the last page.
 pub async fn rows(shared: &std::sync::Arc<crate::postgres::Shared>, tables: &Tables, table: &Table, request: &Request) -> Result<Vec<u8>, Failure> {
     let plan = plan(table, tables, request).map_err(|message| Failure::new(StatusCode::BAD_REQUEST, message))?;
-    // every value is text, said so up front; the statement is kept on the connection (`postgres::kept`)
+    // all values text; statement kept on the connection (`postgres::kept`)
     let values: Vec<(&(dyn ToSql + Sync), Type)> = plan.values.iter().map(|value| (value as &(dyn ToSql + Sync), Type::TEXT)).collect();
     let unreachable = |error: String| Failure::unreachable("read", error);
     let mut asked = crate::postgres::rows(&*shared.read(&plan.sql).await.map_err(unreachable)?, &plan.sql, &values).await;
-    // the connection went away under the read (the database restarted, or changed over to its
-    // standby): a read changes nothing, so it is asked once more, on another connection
+    // connection closed (restart/failover): a read is safe to retry once on another
     if asked.as_ref().is_err_and(tokio_postgres::Error::is_closed) {
         asked = crate::postgres::rows(&*shared.read(&plan.sql).await.map_err(unreachable)?, &plan.sql, &values).await;
     }
-    // (a value Postgres cannot turn into the column's type: its own words say which and why)
+    // cast failure: Postgres's message says why
     let found = asked.map_err(|error| crate::router::response::refused("read", &error))?;
 
     let page = &found[..found.len().min(plan.limit)];
     let mut answer = Vec::with_capacity(page.len() * 256 + 64);
     answer.extend_from_slice(b"{\"rows\":[");
     if let Some(first) = page.first() {
-        // what the read selected, without the keys that follow it
+        // selected columns, without the trailing keys
         let columns = &first.columns()[..first.len() - plan.keys];
         let keys = Writer::keys(&columns.iter().map(|column| column.name().to_string()).collect::<Vec<_>>());
         let writer = Writer::new(columns, Style::Api).ok_or_else(|| {
@@ -528,20 +484,19 @@ pub async fn rows(shared: &std::sync::Arc<crate::postgres::Shared>, tables: &Tab
     Ok(answer)
 }
 
-// The tables that may be read, by name, each made once at startup.
 pub type Tables = HashMap<String, Table>;
 
 #[cfg(test)]
 pub(super) mod tests {
     use super::*;
 
-    // a table that may be read, with a column of each kind (also `group.rs`'s)
+    // one column of each kind (also used by `group.rs`)
     pub(in crate::function) fn table() -> Table {
         let column = [("id", "bigint"), ("name", "text"), ("role", "smallint"), ("created_at", "timestamptz"), ("tags", "text[]"), ("data", "jsonb")];
         Table { name: "item".to_string(), column: column.iter().map(|(name, datatype)| (name.to_string(), datatype.to_string())).collect(), key: Some("id".to_string()), not_null: vec!["id".to_string()], only: None, owner: vec!["created_by_id".to_string()], found_by: vec!["id".to_string(), "role".to_string()] }
     }
 
-    // the tables a relation may reach: `item` itself, and `note`, whose rows belong to an item
+    // `note` rows belong to an `item`
     fn tables() -> Tables {
         let note = [("id", "bigint"), ("item_id", "bigint"), ("text", "text"), ("score", "integer"), ("data", "jsonb")];
         let mut tables = Tables::new();
@@ -559,8 +514,7 @@ pub(super) mod tests {
         plan(&table(), &tables(), &request).expect_err("the read is refused")
     }
 
-    // Where rows are owned: the rows, and the rows a relation brings, are the caller's only; the
-    // owner's id is one value, used by both.
+    // Owned rows: rows and relation rows are the caller's; one value serves both.
     #[test]
     fn a_read_of_owned_rows_takes_the_owners_only() {
         let owned = Request { owner: Some(("created_by_id".to_string(), 7)), relation: Some(r#"[{"table": "note", "from": "id", "to": "item_id", "take": "count"}]"#.to_string()), column: Some("id".to_string()), ..Request::default() };
@@ -571,8 +525,7 @@ pub(super) mod tests {
         assert_eq!(super::plan(&table(), &tables(), &other).unwrap_err(), "table 'item' has no owner column 'user_id'");
     }
 
-    // An export is the same read as plain columns in one COPY, its values written into it as
-    // quoted texts: a quote or a backslash in one stays inside its text.
+    // Export: plain columns in one COPY; quote or backslash stays inside its text.
     #[test]
     fn an_export_is_the_read_copied_out_with_its_values_quoted() {
         let export = |filter: &str, more: Request| export_sql(&table(), &tables(), &Request { filter: Some(filter.to_string()), column: Some("id,name".to_string()), is_export: true, ..more });
@@ -580,10 +533,10 @@ pub(super) mod tests {
             export(r#"[["name","=","O'Neil \\ x"],["role","in",[2,3]]]"#, Request { owner: Some(("created_by_id".to_string(), 7)), limit: Some("500".to_string()), ..Request::default() }).unwrap(),
             r#"COPY (SELECT t."id", t."name" FROM "item" t WHERE t."created_by_id" = (E'7'::text)::bigint AND t."name" = (E'O''Neil \\ x'::text)::text AND t."role" = ANY(ARRAY(SELECT jsonb_array_elements_text((E'["2","3"]'::text)::jsonb))::smallint[]) ORDER BY t."id" DESC LIMIT (E'500'::text)::bigint) TO STDOUT WITH (FORMAT csv, HEADER true)"#
         );
-        // every row found, up to what a file may hold; no page and no relation
+        // no page, no relation; limit = file max
         assert!(export("[]", Request::default()).unwrap().contains(&format!("LIMIT (E'{}'::text)::bigint", tuned().export_row_max)));
         assert_eq!(export("[]", Request { limit: Some((tuned().export_row_max + 1).to_string()), ..Request::default() }).unwrap_err(), format!("limit is a number from 1 to {}", tuned().export_row_max));
-        // a value 1 and a value 10 each go to their own place
+        // $1 vs $10 do not collide
         let many = format!("[{}]", (1..=11).map(|number| format!(r#"["id","!=",{number}]"#)).collect::<Vec<_>>().join(","));
         let sql = export(&many, Request::default()).unwrap();
         assert!(sql.contains(r#"t."id" <> (E'1'::text)::bigint AND t."id" <> (E'2'::text)::bigint"#) && sql.contains(r#"t."id" <> (E'10'::text)::bigint AND t."id" <> (E'11'::text)::bigint"#) && !sql.contains('$'), "{sql}");
@@ -598,7 +551,7 @@ pub(super) mod tests {
 
     #[test]
     fn a_value_that_looks_like_a_place_stays_text() {
-        // each place is filled once, from the statement as written: what a value holds is never read as a place
+        // each place filled once from the written SQL: a value is never read as a place
         let values = ["7".to_string(), "x'; DROP TABLE t; --".to_string(), "($2::text)".to_string(), "($1::text) \\ ($9::text)".to_string()];
         assert_eq!(
             inlined("a = ($1::text)::bigint AND b <> ($2::text) AND c <> ($3::text) AND d = ($4::text) LIMIT ($1::text) ($ ($x::text) ($12::text)", &values).unwrap(),
@@ -628,22 +581,19 @@ pub(super) mod tests {
     fn the_next_page_starts_after_the_last_row() {
         let after = |last: &[Option<&str>]| URL_SAFE_NO_PAD.encode(serde_json::to_vec(last).unwrap());
         let plan_of = |order: &str, last: &[Option<&str>]| plan(&table(), &tables(), &request(Some("id"), None, Some(order), None, Some(&after(last)))).unwrap();
-        // descending: the rows before the last one; the key breaks a tie. Where the page begins in
-        // the first column is said alone, in front, so an index on it starts there
+        // descending; key breaks ties; first column's bound in front for the index
         let plan = plan_of("role desc", &[Some("2"), Some("9")]);
         assert!(plan.sql.contains(r#"WHERE t."role" <= ($1::text)::smallint AND ((t."role" < ($2::text)::smallint) OR (t."role" = ($3::text)::smallint AND t."id" < ($4::text)::bigint)) ORDER BY t."role" DESC, t."id" DESC"#), "{}", plan.sql);
         assert_eq!(plan.values[..4], ["2", "2", "2", "9"]);
-        // ascending: an empty value comes last, so after a value come the greater ones and the
-        // empty ones; the key is never empty, so nothing is said of that
+        // ascending: nulls last, so greater or null; key never null
         let plan = plan_of("name", &[Some("ravi"), Some("9")]);
         assert!(plan.sql.contains(r#"WHERE (((t."name" > ($1::text)::text OR t."name" IS NULL)) OR (t."name" = ($2::text)::text AND t."id" > ($3::text)::bigint))"#), "{}", plan.sql);
-        // the key alone, ascending: one comparison an index starts from
+        // key alone: one indexable comparison
         let plan = plan_of("id", &[Some("9")]);
         assert!(plan.sql.contains(r#"WHERE ((t."id" > ($1::text)::bigint)) ORDER BY t."id" LIMIT"#), "{}", plan.sql);
-        // after an empty value, ascending, only its ties are left
+        // after null ascending: only its ties remain
         let plan = plan_of("name", &[None, Some("9")]);
         assert!(plan.sql.contains(r#"WHERE ((FALSE) OR (t."name" IS NULL AND t."id" > ($1::text)::bigint))"#), "{}", plan.sql);
-        // a cursor of another list, or not a cursor at all
         assert_eq!(refused(request(None, None, Some("role"), None, Some(&after(&[Some("1")])))), "after does not belong to this list: start from the first page");
         assert_eq!(refused(request(None, None, None, None, Some("not a cursor"))), "after does not belong to this list: start from the first page");
     }
@@ -693,7 +643,7 @@ pub(super) mod tests {
         assert_eq!(refused(r#"[{"table": "secret", "from": "id", "to": "id", "take": "row"}]"#), "relation: table 'secret' cannot be read");
         assert_eq!(refused(r#"[{"table": "note", "from": "id", "to": "password", "take": "count"}]"#), "relation: column 'password' of 'note' cannot be read");
         assert_eq!(refused(r#"[{"table": "note", "from": "name", "to": "item_id", "take": "count"}]"#), "relation: 'name' and 'note.item_id' are not of the same datatype");
-        // a `to` no index starts with is refused, whatever is taken: it would be read whole for every row
+        // `to` not leading an index: refused for every take
         for take in [r#""take": "row""#, r#""take": "rows""#, r#""take": "count""#, r#""take": "max", "of": "id""#] {
             assert_eq!(refused(&format!(r#"[{{"table": "note", "from": "name", "to": "text", {take}}}]"#)), r#"relation: 'note.text' has no index that starts with it, and a relation looks it up once per row: add one to 'note' in schema.json ("index": [{"method": "btree", "on": "text", "where": null}])"#);
         }
@@ -702,7 +652,6 @@ pub(super) mod tests {
         assert_eq!(refused(r#"[{"table": "note", "from": "id", "to": "item_id", "take": "rows", "limit": 0}]"#), format!("relation: limit is a number from 1 to {READ_RELATION_ROWS_MAX}"));
         assert_eq!(refused(r#"[{"table": "note", "from": "id", "to": "item_id", "take": "all"}]"#), "relation: take 'all' is not one of row, rows, count, sum, avg, min, max");
         assert_eq!(refused(r#"[{"table": "note", "from": "id", "to": "item_id", "take": "count"}, {"table": "note", "from": "id", "to": "item_id", "take": "count"}]"#), r#"relation: the row already has 'note_count': name this relation's key with "as""#);
-        // two relations to one table, each its key named; a name `as` cannot be is refused
         let named = with(r#"[{"table": "item", "from": "id", "to": "id", "take": "row", "column": "name", "as": "same"}, {"table": "note", "from": "id", "to": "item_id", "take": "count", "as": "notes"}, {"table": "note", "from": "id", "to": "item_id", "take": "count"}]"#).unwrap().sql;
         assert!(named.contains(r#"(SELECT row_to_json(x) FROM (SELECT o."name" FROM "item" o WHERE o."id" = t."id" ORDER BY o."id" DESC LIMIT 1) x) AS "same", "#) && named.contains(r#" AS "notes", "#) && named.contains(r#" AS "note_count", "#), "{named}");
         for name in [r#""Note""#, r#""1st""#, r#""a\"b""#, "5", &format!(r#""{}""#, "a".repeat(POSTGRES_NAME_LENGTH_MAX + 1))] {

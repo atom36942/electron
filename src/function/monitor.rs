@@ -1,9 +1,5 @@
-// What the server has been doing, read from the API log (`log_api`) and from the server itself.
-// `GET /my/api-usage`: the caller's own calls, counted by route. `GET /admin/monitor`: one view
-// a call (`view`: users, log_api, database, memory, app), each a tab of the monitor page
-// (`monitor.html`), so a tab reads only what it shows. Both only read, and both are stopped past
-// MONITOR_TIMEOUT_SEC. The log is written every LOG_FLUSH_SEC, so the newest calls show a few
-// seconds late.
+// Server activity from `log_api` and the process. `GET /my/api-usage`: caller's calls by route. `GET /admin/monitor`: one `view` per call (users, log_api, database, memory, app), one tab of `monitor.html` each, so a tab reads only what it shows.
+// Read-only, stopped past MONITOR_TIMEOUT_SEC. Log flushed every LOG_FLUSH_SEC: newest calls show seconds late.
 
 use axum::http::StatusCode;
 use serde_json::{json, Value};
@@ -21,7 +17,7 @@ use crate::AppState;
 pub const PAGE_NAME: &str = "monitor";
 pub const PAGE: &str = include_str!("../../static/monitor.html");
 
-// A number of the query string from 1 to `max`; not sent, `default`.
+// 1 to `max`; absent: `default`
 fn number(given: Option<i64>, key: &str, default: i32, max: i32) -> Result<i32, Failure> {
     match given {
         None => Ok(default),
@@ -29,10 +25,7 @@ fn number(given: Option<i64>, key: &str, default: i32, max: i32) -> Result<i32, 
     }
 }
 
-// Every statement inside one read-only transaction that is stopped past its time; answers the
-// one JSON text each gives. All of it goes to Postgres in one trip: the statements are kept on the
-// connection (`postgres::kept`), and the start, the time limit, the statements and the end are
-// sent together and answered in turn, so a database far away costs one wait, not one a statement.
+// one read-only transaction with a timeout, one JSON text per statement. One trip: statements kept (`postgres::kept`); begin, timeout, statements, end sent together, so a far database costs one wait
 async fn texts(app: &AppState, statements: &[(&str, &[&(dyn ToSql + Sync)])]) -> Result<Vec<String>, Failure> {
     let failed = |error: tokio_postgres::Error| match error.as_db_error() {
         Some(database) if database.code() == &tokio_postgres::error::SqlState::QUERY_CANCELED => Failure::new(StatusCode::GATEWAY_TIMEOUT, format!("the read was stopped after {MONITOR_TIMEOUT_SEC} seconds: ask for a shorter time")),
@@ -44,8 +37,7 @@ async fn texts(app: &AppState, statements: &[(&str, &[&(dyn ToSql + Sync)])]) ->
     let client = app.pool.get().await.map_err(|error| Failure::unreachable("monitor", error))?;
     let kept = futures_util::future::try_join_all(statements.iter().map(|(sql, _)| crate::postgres::kept(&client, sql, &[]))).await.map_err(failed)?;
     let start = format!("BEGIN READ ONLY; SET LOCAL statement_timeout = {}", MONITOR_TIMEOUT_SEC * 1000);
-    // sent in this order as they are first asked for, all before the first answer is read; the
-    // end is sent whatever a statement answers, so the connection never goes back inside a transaction
+    // all sent before the first answer is read; end always sent, so the connection never stays in a transaction
     let (started, found, ended) = tokio::join!(
         client.batch_execute(&start),
         futures_util::future::join_all(kept.iter().zip(statements).map(|(statement, (_, values))| client.query_one(statement, values))),
@@ -57,20 +49,20 @@ async fn texts(app: &AppState, statements: &[(&str, &[&(dyn ToSql + Sync)])]) ->
     Ok(found.iter().map(|row| row.get(0)).collect())
 }
 
-// The routes by their id, as two lists a statement joins the log to: a line holds only the id.
+// two lists a statement joins the log to (a line holds only the id)
 fn routes(app: &AppState) -> (Vec<i16>, Vec<&str>) {
     app.api.iter().filter_map(|(key, entry)| Some((i16::try_from(entry.id).ok()?, key.as_str()))).unzip()
 }
 
-// A route's name for the id of a log line (`l.api_id`); an id no route has any more stays a number.
+// a removed route's id stays a number
 const ROUTE_JOIN: &str = "LEFT JOIN unnest($2::smallint[], $3::text[]) AS a(id, key) ON a.id = l.api_id";
 
-// The days a user's usage covers when none is named: never more than the log keeps.
+// never more than the log keeps
 pub fn usage_day_default() -> i32 {
     USAGE_DAY_DEFAULT.min(tuned().log_retention_day)
 }
 
-// `GET /my/api-usage`: the caller's calls of the last `day` days, by route, the most called first.
+// most called first
 pub async fn usage(app: &AppState, caller: i64, day: Option<i64>) -> Result<Vec<u8>, Failure> {
     let day = number(day, "day", usage_day_default(), tuned().log_retention_day)?;
     let (ids, keys) = routes(app);
@@ -82,7 +74,6 @@ pub async fn usage(app: &AppState, caller: i64, day: Option<i64>) -> Result<Vec<
     Ok(texts(app, &[(&sql, &[&day, &ids, &keys, &caller])]).await?.remove(0).into_bytes())
 }
 
-// `GET /admin/monitor`: the view named, as JSON.
 pub async fn report(app: &AppState, view: &str, group: Option<&str>) -> Result<Vec<u8>, Failure> {
     if group.is_some() && view != "users" {
         return Err(Failure::bad_request("'group' is only for view users"));
@@ -97,12 +88,11 @@ pub async fn report(app: &AppState, view: &str, group: Option<&str>) -> Result<V
     }
 }
 
-// The users: how many, by role, by permission, and how many were created and last active over
-// time, by day, week or month (`group`), each step of the time there with or without users.
+// counts by role and permission; created and last active per `group` step (day, week, month), empty steps included
 async fn users(app: &AppState, group: &str) -> Result<Vec<u8>, Failure> {
     let (unit, back, step) = MONITOR_GROUP.iter().find(|(unit, _, _)| *unit == group).ok_or_else(|| Failure::bad_request(format!("group is one of {}", MONITOR_GROUP.map(|(unit, _, _)| unit).join(", "))))?;
     let (ids, keys): (Vec<i32>, Vec<&str>) = app.api.iter().filter(|(_, entry)| entry.is_permission).filter_map(|(key, entry)| Some((i32::try_from(entry.id).ok()?, key.as_str()))).unzip();
-    // a column of `users` by the time's steps, in UTC so a step is the same day for every reader
+    // UTC, so a step is the same day for every reader
     let over_time = |column: &str| format!(
         "(SELECT coalesce(json_agg(json_build_object('bucket', to_char(s.bucket, 'YYYY-MM-DD'), 'users', coalesce(c.users, 0)) ORDER BY s.bucket), '[]') \
          FROM generate_series(date_trunc($1, now() AT TIME ZONE 'UTC') - $2::text::interval, date_trunc($1, now() AT TIME ZONE 'UTC'), $3::text::interval) AS s(bucket) \
@@ -122,15 +112,14 @@ async fn users(app: &AppState, group: &str) -> Result<Vec<u8>, Failure> {
     Ok(texts(app, &[(&sql, &[unit, back, step, &ids, &keys])]).await?.remove(0).into_bytes())
 }
 
-// What a group of log lines comes to.
 const COUNTED: &str = "'requests', g.requests, 'errors', g.errors, 'avg_ms', g.avg_ms, 'p95_ms', g.p95_ms, 'max_ms', g.max_ms";
 
-// The traffic of the last MONITOR_LOG_HOUR hours, and its requests by day over MONITOR_TIMELINE_DAY.
+// last MONITOR_LOG_HOUR hours; requests per day over MONITOR_TIMELINE_DAY
 async fn log_api(app: &AppState) -> Result<Vec<u8>, Failure> {
     let (ids, keys) = routes(app);
     let by_api = ROUTE_JOIN.replace("l.api_id", "g.api_id");
     let method = LOG_METHOD.iter().map(|(name, code)| format!("WHEN {code} THEN '{name}'")).collect::<Vec<_>>().join(" ");
-    // the day's lines are read once: counted as a whole, by route, by status, by method, and by route and status together
+    // read once: total, by route, status, method, route+status
     let counted = format!(
         "WITH g AS (SELECT grouping(l.api_id, l.status_code, l.method) AS part, l.api_id, l.status_code, l.method, count(*) AS requests, count(*) FILTER (WHERE l.status_code >= 400) AS errors, \
          count(*) FILTER (WHERE l.status_code BETWEEN 400 AND 499) AS errors_4xx, count(*) FILTER (WHERE l.status_code >= 500) AS errors_5xx, \
@@ -144,7 +133,7 @@ async fn log_api(app: &AppState) -> Result<Vec<u8>, Failure> {
          'slowest', (SELECT coalesce(json_agg(x), '[]') FROM (SELECT json_build_object('api', coalesce(a.key, g.api_id::text), {COUNTED}) AS x FROM g {by_api} WHERE g.part = 3 ORDER BY g.p95_ms DESC, g.avg_ms DESC, g.api_id LIMIT {MONITOR_ROWS}) top), \
          'failing', (SELECT coalesce(json_agg(x), '[]') FROM (SELECT json_build_object('api', coalesce(a.key, g.api_id::text), 'status_code', g.status_code, 'requests', g.requests, 'last_at', g.last_at) AS x FROM g {by_api} WHERE g.part = 1 AND g.status_code >= 400 ORDER BY g.requests DESC, g.api_id LIMIT {MONITOR_ROWS}) top))::text"
     );
-    // who called: how many users, and the ones that called most, each with their login name
+    // user count, top callers with username
     let callers = format!(
         "WITH t AS (SELECT created_by_id, count(*) AS requests, count(*) FILTER (WHERE status_code >= 400) AS errors, max(created_at) AS last_at FROM log_api WHERE created_at >= now() - make_interval(hours => $1) AND created_by_id IS NOT NULL GROUP BY created_by_id) \
          SELECT json_build_object('count', (SELECT count(*) FROM t), 'top', (SELECT coalesce(json_agg(x), '[]') FROM (SELECT json_build_object('user_id', t.created_by_id, 'username', u.username, 'requests', t.requests, 'errors', t.errors, 'last_at', t.last_at) AS x \
@@ -163,8 +152,7 @@ async fn log_api(app: &AppState) -> Result<Vec<u8>, Failure> {
     Ok(format!(r#"{{"hours":{MONITOR_LOG_HOUR},"unit":"day","counted":{},"callers":{},"timeline":{},"latest":{}}}"#, next(), next(), next(), next()).into_bytes())
 }
 
-// The database: its size, connections, how much it reads from memory, what waits, the queries
-// running long, the biggest tables, and the statements that cost most where the database counts them.
+// size, connections, cache hits, waits, long queries, biggest tables, costliest statements (where counted)
 async fn database(app: &AppState) -> Result<Vec<u8>, Failure> {
     const INFO: &str = "SELECT json_build_object('version', current_setting('server_version'), 'database', current_database(), 'size_bytes', pg_database_size(current_database()), \
          'connections', (SELECT count(*) FROM pg_stat_activity WHERE backend_type = 'client backend'), 'max_connections', current_setting('max_connections')::integer, \
@@ -182,19 +170,17 @@ async fn database(app: &AppState) -> Result<Vec<u8>, Failure> {
     let long_sec = MONITOR_LONG_QUERY_SEC as f64;
     let mut found = texts(app, &[(INFO, &[]), (LONG, &[&long_sec, &rows]), (TABLES, &[&rows])]).await?.into_iter();
     let (info, long, tables) = (found.next().unwrap_or_default(), found.next().unwrap_or_default(), found.next().unwrap_or_default());
-    // the statements are asked only where the database counts them: the view is not there otherwise
+    // only where the database counts statements (the view exists only then)
     let statements = if info.contains(r#""is_statements_counted" : true"#) { texts(app, &[(STATEMENTS, &[&rows])]).await.map_or_else(|_| "[]".to_string(), |mut found| found.remove(0)) } else { "[]".to_string() };
     Ok(format!(r#"{{"info":{info},"pool":{},"long_seconds":{MONITOR_LONG_QUERY_SEC},"long_queries":{long},"tables":{tables},"statements":{statements}}}"#, pool(app)).into_bytes())
 }
 
-// The server's connections to the database: how many it holds, how many are free, who waits.
 fn pool(app: &AppState) -> Value {
     let pool = app.pool.status();
     json!({"size": pool.size, "max": pool.max_size, "idle": pool.available, "waiting": pool.waiting})
 }
 
-// The memory the server holds and what it keeps in it. The system says how much only in /proc
-// (Linux); elsewhere those numbers are null and no history is kept.
+// size only in /proc (Linux); elsewhere null, no history
 fn memory(app: &AppState) -> Vec<u8> {
     let (cache_count, cache_bytes) = app.cache.held();
     let kept: usize = app.openapi.bytes() + app.page.values().chain(app.file.values()).map(crate::router::response::Kept::bytes).sum::<usize>();
@@ -218,18 +204,17 @@ fn memory(app: &AppState) -> Vec<u8> {
     .into_bytes()
 }
 
-// Lines of a /proc file that say a size in kB, as bytes, in the order asked; none where the file
-// or a line is not there.
+// kB lines as bytes, in order asked; None if file or line is missing
 fn proc_values(path: &str, names: &[&str]) -> Option<Vec<u64>> {
     let text = std::fs::read_to_string(path).ok()?;
     names.iter().map(|name| text.lines().find_map(|line| line.strip_prefix(name))?.trim().strip_suffix("kB")?.trim().parse::<u64>().ok().map(|kilobytes| kilobytes * 1024)).collect()
 }
 
-// The memory held, written down every MEMORY_SAMPLE_SEC for the last MEMORY_HISTORY_MAX times.
+// every MEMORY_SAMPLE_SEC, last MEMORY_HISTORY_MAX
 pub type MemoryHistory = Mutex<VecDeque<(u64, u64)>>;
 
 pub fn memory_sample_start(app: App) {
-    // where the system does not say, there is nothing to write down
+    // no /proc: nothing to record
     if proc_values("/proc/self/status", &["VmRSS:"]).is_none() {
         return;
     }
@@ -249,24 +234,22 @@ pub fn memory_sample_start(app: App) {
     });
 }
 
-// The server itself: what it runs, the work it does outside requests, its routes as `api.json`
-// sets them, and its settings (a secret only as set or not).
+// version, background work, routes as `api.json` sets them, settings (secrets only as set or not)
 fn server(app: &AppState) -> Vec<u8> {
-    let is_logging = !app.config.config_is_read_only && app.api.values().any(|entry| entry.is_log);
+    let is_logging = !app.config.is_read_only && app.api.values().any(|entry| entry.is_log);
     let status = |is_running: bool| if is_running { "running" } else { "off" };
     let routes: Vec<Value> = app.api.iter().map(|(key, entry)| json!({"id": entry.id, "api": key, "is_active": entry.is_active, "is_token": entry.is_token, "role": entry.role, "is_permission": entry.is_permission, "rate_limit": entry.rate_limit.map(|limit| json!({"limit": limit.limit, "window_sec": limit.window_sec})), "is_log": entry.is_log, "cache": entry.cache})).collect();
     let set = |value: &str| if value.is_empty() { "not set" } else { "set" };
     let (cache_count, cache_bytes) = app.cache.held();
     let mut tasks = vec![
         json!({"name": "Log write", "status": status(is_logging)}),
-        json!({"name": "Log cleanup", "status": status(is_logging)}),
         json!({"name": "Rate limit and cache cleanup", "status": status(true)}),
         json!({"name": "Memory history", "status": status(proc_values("/proc/self/status", &["VmRSS:"]).is_some())}),
     ];
-    // the project's jobs, which run only where the database can be written
-    tasks.extend(app.job.iter().map(|name| json!({"name": format!("Job {name}"), "status": status(!app.config.config_is_read_only)})));
+    // jobs run only on a writable database
+    tasks.extend(app.job.job.iter().map(|registered| json!({"name": format!("Job {} ({})", registered.name, registered.schedule_text), "status": status(!app.config.is_read_only && registered.schedule != crate::function::job::Schedule::Off)})));
     json!({
-        "server": {"version": env!("CARGO_PKG_VERSION"), "uptime_sec": app.started.elapsed().as_secs(), "is_read_only": app.config.config_is_read_only, "routes": app.api.len(), "routes_active": app.api.values().filter(|entry| entry.is_active).count()},
+        "server": {"version": env!("CARGO_PKG_VERSION"), "uptime_sec": app.started.elapsed().as_secs(), "is_read_only": app.config.is_read_only, "routes": app.api.len(), "routes_active": app.api.values().filter(|entry| entry.is_active).count()},
         "pool": pool(app),
         "cache": {"entries": cache_count, "bytes": cache_bytes, "bytes_max": crate::constant::CACHE_BYTES_MAX},
         "tasks": tasks,
@@ -275,10 +258,10 @@ fn server(app: &AppState) -> Vec<u8> {
             {"name": "config_postgres_url", "value": set(&app.config.config_postgres_url)},
             {"name": "config_token_secret_key", "value": set(&app.config.config_token_secret_key)},
             {"name": "config_root_user_password", "value": set(&app.config.config_root_user_password)},
-            {"name": "config_is_read_only", "value": app.config.config_is_read_only},
-            {"name": "config_signup_role", "value": app.config.config_signup_role},
-            {"name": "config_is_behind_proxy", "value": app.config.config_is_behind_proxy},
-            {"name": "config_cors_origin", "value": app.config.config_cors_origin},
+            {"name": "is_read_only", "value": app.config.is_read_only},
+            {"name": "signup_role", "value": app.config.signup_role},
+            {"name": "is_behind_proxy", "value": app.config.is_behind_proxy},
+            {"name": "cors_origin", "value": app.config.cors_origin},
         ],
     })
     .to_string()
@@ -287,8 +270,7 @@ fn server(app: &AppState) -> Vec<u8> {
 
 #[cfg(test)]
 mod tests {
-    // The parts every page shares (the look, the account menu, its dialogs and its code) are the
-    // API page's, copied: a change there is made here too.
+    // shared page parts (look, account menu, dialogs, code) are copied from the API page: change both
     #[test]
     fn the_shared_parts_of_the_page_are_the_api_pages() {
         let part = |page: &str, start: &str, end: &str| -> String {

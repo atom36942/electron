@@ -1,64 +1,272 @@
-// A project's jobs: work its program registered (`electron::Project::job`) to run by itself, when
-// the server listens and then every so many seconds. Each job is one task that runs it and then
-// waits, so a server never runs the same job twice at once; a run that takes longer than its
-// pause only delays the next. Of several servers on one database one runs a job at a time: a run
-// first takes the job's lock in Postgres, without waiting for it, and a server that does not get
-// it skips that run. A run that fails or crashes is printed, and the next still happens.
-// Jobs do not run on a read replica: they are started only where the database can be written.
+// Jobs (`electron guide code`): Electron's own (`src/job/`) and a project's (`Project::job`), each run as `settings.json`'s
+// `job_<name>` says in `job_timezone`, by hand through POST /admin/job-run, never on a read-only database.
+// A run: the job's advisory lock (one run at a time, any server), then a job_run row; a scheduled run's row is unique by
+// (job, slot), so of several servers waking on one minute only the first runs it. Ok or error recorded on that row.
 
-use std::time::Duration;
+use std::sync::Mutex;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use futures_util::FutureExt;
 use tokio::sync::watch;
 use tokio::task::JoinHandle;
 use tokio::time::Instant;
 
-use crate::constant::JOB_LOCK_CLASS;
+use crate::constant::{JOB_READ_RUNS, JOB_RUN_TABLE, JOB_EVERY_HOUR, JOB_EVERY_MINUTE, JOB_LOCK_CLASS, JOB_MESSAGE_LENGTH_MAX, JOB_MONTH_DAY_MAX, JOB_SCHEDULE_OFF, JOB_STARTED_BY_MANUAL, JOB_STARTED_BY_SCHEDULE, JOB_STATUS_ERROR, JOB_STATUS_OK, JOB_STATUS_RUNNING, JOB_WEEKDAY};
 use crate::project::{Job, JobHandler};
+use crate::router::response::Failure;
+use axum::http::StatusCode;
 use crate::App;
 
-// The jobs that run, to be stopped with the server.
-pub struct Jobs {
-    asked: watch::Sender<bool>,
-    running: Vec<(String, JoinHandle<()>)>,
+#[derive(Clone, Debug, PartialEq)]
+pub enum Schedule {
+    Off,
+    EveryMinute(u32),
+    EveryHour(u32),
+    Daily(u32, u32),
+    // ISO weekdays 1 (mon) to 7 (sun)
+    Weekly(Vec<u32>, u32, u32),
+    Monthly(u32, u32, u32),
 }
 
-pub fn start(app: &App, jobs: Vec<(String, u64, JobHandler)>) -> Jobs {
-    let (asked, _) = watch::channel(false);
-    let running = jobs
-        .into_iter()
-        .map(|(name, every_sec, handler)| {
-            let (app, mut stop, job) = (app.clone(), asked.subscribe(), name.clone());
-            let task = tokio::spawn(async move {
-                let mut timer = tokio::time::interval(Duration::from_secs(every_sec));
-                timer.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
-                // the server was asked to stop: no new run starts (the one in progress has ended)
-                while !*stop.borrow() {
-                    tokio::select! {
-                        _ = timer.tick() => {
-                            if let Err(error) = run(&app, &job, &handler).await {
-                                eprintln!("electron: job {job}: {error}");
-                            }
-                        }
-                        _ = stop.changed() => {}
-                    }
-                }
-            });
-            (name, task)
-        })
-        .collect();
-    Jobs { asked, running }
+// the local time of one minute in `job_timezone`
+pub struct Local {
+    pub day: u32,
+    pub weekday: u32,
+    pub hour: u32,
+    pub minute: u32,
+}
+
+pub const SCHEDULE_FORMS: &str = "off, every <1|2|3|4|5|6|10|12|15|20|30>m, every <1|2|3|4|6|8|12>h, daily HH:MM, weekly <mon,...,sun> HH:MM, monthly <1-28> HH:MM";
+
+impl Schedule {
+    pub fn read(text: &str) -> Result<Schedule, String> {
+        let refused = || format!("'{text}' is no schedule: {SCHEDULE_FORMS}");
+        let words: Vec<&str> = text.split(' ').collect();
+        let time = |word: &str| -> Option<(u32, u32)> {
+            let (hour, minute) = word.split_once(':')?;
+            (hour.len() == 2 && minute.len() == 2).then_some(())?;
+            let (hour, minute) = (hour.parse::<u32>().ok()?, minute.parse::<u32>().ok()?);
+            (hour < 24 && minute < 60).then_some((hour, minute))
+        };
+        let number = |word: &str| word.parse::<u32>().ok().filter(|value| value.to_string() == word);
+        let schedule = match words.as_slice() {
+            [off] if *off == JOB_SCHEDULE_OFF => Some(Schedule::Off),
+            ["every", every] => match every.split_at(every.len().saturating_sub(1)) {
+                (count, "m") => number(count).filter(|count| JOB_EVERY_MINUTE.contains(count)).map(Schedule::EveryMinute),
+                (count, "h") => number(count).filter(|count| JOB_EVERY_HOUR.contains(count)).map(Schedule::EveryHour),
+                _ => None,
+            },
+            ["daily", at] => time(at).map(|(hour, minute)| Schedule::Daily(hour, minute)),
+            ["weekly", days, at] => {
+                let days: Option<Vec<u32>> = days.split(',').map(|day| JOB_WEEKDAY.iter().position(|known| known == &day).map(|index| index as u32 + 1)).collect();
+                let days = days.filter(|days| days.iter().enumerate().all(|(position, day)| !days[..position].contains(day)));
+                days.zip(time(at)).map(|(days, (hour, minute))| Schedule::Weekly(days, hour, minute))
+            }
+            ["monthly", day, at] => number(day).filter(|day| (1..=JOB_MONTH_DAY_MAX).contains(day)).zip(time(at)).map(|(day, (hour, minute))| Schedule::Monthly(day, hour, minute)),
+            _ => None,
+        };
+        schedule.ok_or_else(refused)
+    }
+
+    pub fn is_due(&self, at: &Local) -> bool {
+        match self {
+            Schedule::Off => false,
+            Schedule::EveryMinute(count) => at.minute.is_multiple_of(*count),
+            Schedule::EveryHour(count) => at.minute == 0 && at.hour.is_multiple_of(*count),
+            Schedule::Daily(hour, minute) => (at.hour, at.minute) == (*hour, *minute),
+            Schedule::Weekly(days, hour, minute) => days.contains(&at.weekday) && (at.hour, at.minute) == (*hour, *minute),
+            Schedule::Monthly(day, hour, minute) => (at.day, at.hour, at.minute) == (*day, *hour, *minute),
+        }
+    }
+}
+
+pub struct Registered {
+    pub name: String,
+    // as written in settings.json
+    pub schedule_text: String,
+    pub schedule: Schedule,
+    pub handler: JobHandler,
+}
+
+// every job of this server; runs spawned here (scheduled and by hand), for the stop to wait on
+pub struct Registry {
+    pub timezone: String,
+    pub job: Vec<Registered>,
+    running: Mutex<Vec<(String, JoinHandle<()>)>>,
+}
+
+impl Registry {
+    pub fn new(timezone: String, job: Vec<Registered>) -> Registry {
+        Registry { timezone, job, running: Mutex::new(Vec::new()) }
+    }
+
+    fn is_running(&self, name: &str) -> bool {
+        let mut running = self.running.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        running.retain(|(_, task)| !task.is_finished());
+        running.iter().any(|(running, _)| running == name)
+    }
+
+    fn add(&self, name: &str, task: JoinHandle<()>) {
+        self.running.lock().unwrap_or_else(std::sync::PoisonError::into_inner).push((name.to_string(), task));
+    }
+
+    fn take(&self) -> Vec<(String, JoinHandle<()>)> {
+        std::mem::take(&mut *self.running.lock().unwrap_or_else(std::sync::PoisonError::into_inner))
+    }
+}
+
+// the job's lock held on its own connection, and its job_run row
+pub struct Begun {
+    lock: deadpool_postgres::Object,
+    pub id: i64,
+}
+
+// None: it runs now (here or on another server), or another server took this slot
+pub async fn begin(app: &App, name: &str, slot: Option<f64>, by: Option<i64>) -> Result<Option<Begun>, String> {
+    let lock = app.pool.get().await.map_err(|error| format!("postgres cannot be reached: {error}"))?;
+    let is_held: bool = lock.query_one("SELECT pg_try_advisory_lock($1, hashtext($2))", &[&JOB_LOCK_CLASS, &name]).await.map_err(|error| crate::postgres::described(&error))?.get(0);
+    if !is_held {
+        return Ok(None);
+    }
+    let started_by = if slot.is_some() { JOB_STARTED_BY_SCHEDULE } else { JOB_STARTED_BY_MANUAL };
+    // server: this server's address as Postgres sees it
+    let row = lock.query_opt(&format!("INSERT INTO {JOB_RUN_TABLE} (created_by_id, job, slot, started_by, server, status) VALUES ($1, $2, to_timestamp($3), $4, host(inet_client_addr()), $5) ON CONFLICT (job, slot) DO NOTHING RETURNING id"), &[&by, &name, &slot, &started_by, &JOB_STATUS_RUNNING]).await;
+    match row {
+        Ok(Some(row)) => Ok(Some(Begun { lock, id: row.get(0) })),
+        Ok(None) => {
+            unlock(lock, name).await;
+            Ok(None)
+        }
+        Err(error) => {
+            unlock(lock, name).await;
+            Err(crate::postgres::described(&error))
+        }
+    }
+}
+
+// can't unlock: close the connection, which releases it; back in the pool still holding it, no server would run the job again
+async fn unlock(lock: deadpool_postgres::Object, name: &str) {
+    if lock.query_one("SELECT pg_advisory_unlock($1, hashtext($2))", &[&JOB_LOCK_CLASS, &name]).await.is_err() {
+        drop(deadpool_postgres::Object::take(lock));
+    }
+}
+
+// runs it in its own task, recorded on its row; the stop waits on it
+pub fn finish(app: &App, name: &str, handler: JobHandler, begun: Begun) {
+    let (app_run, job) = (app.clone(), name.to_string());
+    let task = tokio::spawn(async move {
+        let Begun { lock, id } = begun;
+        let run = Job { app: app_run.clone(), name: job.clone() };
+        // Rust prints a panic with file and line
+        let done = std::panic::AssertUnwindSafe(async { handler(run).await }).catch_unwind().await.unwrap_or_else(|_| Err("the run crashed".to_string()));
+        let (status, message) = match &done {
+            Ok(message) => (JOB_STATUS_OK, message.clone()),
+            Err(error) => {
+                eprintln!("electron: job {job}: {error}");
+                (JOB_STATUS_ERROR, error.clone())
+            }
+        };
+        let message: String = message.chars().take(JOB_MESSAGE_LENGTH_MAX).collect();
+        if let Err(error) = lock.execute(&format!("UPDATE {JOB_RUN_TABLE} SET finished_at = now(), status = $2, message = NULLIF($3, '') WHERE id = $1"), &[&id, &status, &message]).await {
+            eprintln!("electron: job {job}: run {id} could not be recorded: {}", crate::postgres::described(&error));
+        }
+        unlock(lock, &job).await;
+    });
+    app.job.add(name, task);
+}
+
+// POST /admin/job-run: begun now, by the caller; the answer does not wait for the run (its row says how it went)
+pub async fn run_now(app: &App, name: &str, by: i64) -> Result<i64, Failure> {
+    if app.config.is_read_only {
+        return Err(crate::router::response::read_only());
+    }
+    let Some(registered) = app.job.job.iter().find(|registered| registered.name == name) else {
+        return Err(Failure::new(StatusCode::BAD_REQUEST, format!("'{name}' is no job: {}", app.job.job.iter().map(|registered| registered.name.as_str()).collect::<Vec<_>>().join(", "))));
+    };
+    match begin(app, name, None, Some(by)).await.map_err(|error| Failure::new(StatusCode::INTERNAL_SERVER_ERROR, error))? {
+        Some(begun) => {
+            let id = begun.id;
+            finish(app, name, registered.handler.clone(), begun);
+            Ok(id)
+        }
+        None => Err(Failure::new(StatusCode::CONFLICT, format!("job '{name}' is running: one run at a time"))),
+    }
+}
+
+// GET /admin/job-read: the zone, each job's schedule and its last runs, newest first
+pub async fn read(app: &App) -> Result<serde_json::Value, Failure> {
+    let client = app.pool.get().await.map_err(|error| Failure::new(StatusCode::SERVICE_UNAVAILABLE, format!("postgres cannot be reached: {error}")))?;
+    let names: Vec<&str> = app.job.job.iter().map(|registered| registered.name.as_str()).collect();
+    let statement = format!("SELECT job, jsonb_agg(to_jsonb(r) - 'job' - 'n' ORDER BY r.id DESC)::text FROM (SELECT *, row_number() OVER (PARTITION BY job ORDER BY id DESC) AS n FROM {JOB_RUN_TABLE} WHERE job = ANY($1)) r WHERE n <= {JOB_READ_RUNS} GROUP BY job");
+    let rows = client.query(&statement, &[&names]).await.map_err(|error| crate::router::response::refused("job runs", &error))?;
+    let job: Vec<serde_json::Value> = app.job.job.iter().map(|registered| {
+        let runs: serde_json::Value = rows.iter().find(|row| row.get::<_, &str>(0) == registered.name).and_then(|row| serde_json::from_str(row.get(1)).ok()).unwrap_or_else(|| serde_json::json!([]));
+        serde_json::json!({"name": registered.name, "schedule": registered.schedule_text, "run": runs})
+    }).collect();
+    Ok(serde_json::json!({"timezone": app.job.timezone, "is_on": !app.config.is_read_only, "job": job}))
+}
+
+pub struct Jobs {
+    asked: watch::Sender<bool>,
+    scheduler: Option<JoinHandle<()>>,
+}
+
+// the scheduler: once a minute, just after it starts (this server's clock), each job due in that minute
+pub fn start(app: &App, is_on: bool) -> Jobs {
+    let (asked, mut stop) = watch::channel(false);
+    if !is_on || app.job.job.iter().all(|registered| registered.schedule == Schedule::Off) {
+        return Jobs { asked, scheduler: None };
+    }
+    let app = app.clone();
+    let scheduler = tokio::spawn(async move {
+        while !*stop.borrow() {
+            let now = SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default();
+            let slot = now.as_secs() / 60 * 60 + 60;
+            tokio::select! {
+                _ = tokio::time::sleep(Duration::from_secs(slot) - now) => due(&app, slot).await,
+                _ = stop.changed() => {}
+            }
+        }
+    });
+    Jobs { asked, scheduler: Some(scheduler) }
+}
+
+async fn due(app: &App, slot: u64) {
+    let slot = slot as f64;
+    let local = async {
+        let client = app.pool.get().await.map_err(|error| error.to_string())?;
+        let row = client.query_one("SELECT extract(day FROM t)::int, extract(isodow FROM t)::int, extract(hour FROM t)::int, extract(minute FROM t)::int FROM (SELECT to_timestamp($1) AT TIME ZONE $2 AS t) local", &[&slot, &app.job.timezone]).await.map_err(|error| crate::postgres::described(&error))?;
+        let part = |index: usize| u32::try_from(row.get::<_, i32>(index)).unwrap_or_default();
+        Ok::<Local, String>(Local { day: part(0), weekday: part(1), hour: part(2), minute: part(3) })
+    };
+    let local = match local.await {
+        Ok(local) => local,
+        Err(error) => return eprintln!("electron: jobs: the time could not be read: {error}"),
+    };
+    for registered in app.job.job.iter().filter(|registered| registered.schedule.is_due(&local)) {
+        // still running here from an earlier minute: this one is skipped, as on any server holding the lock
+        if app.job.is_running(&registered.name) {
+            continue;
+        }
+        match begin(app, &registered.name, Some(slot), None).await {
+            Ok(Some(begun)) => finish(app, &registered.name, registered.handler.clone(), begun),
+            Ok(None) => {}
+            Err(error) => eprintln!("electron: job {}: {error}", registered.name),
+        }
+    }
 }
 
 impl Jobs {
-    // The server was asked to stop: no job starts a new run.
     pub fn stop(&self) {
         let _ = self.asked.send(true);
     }
 
-    // A run in progress may finish until `until`; one that still runs then ends with the process.
-    pub async fn finish(self, until: Instant) {
-        for (name, mut task) in self.running {
+    // runs may finish until `until`; still running then, they end with the process
+    pub async fn finish(self, app: &App, until: Instant) {
+        if let Some(scheduler) = self.scheduler {
+            let _ = scheduler.await;
+        }
+        for (name, mut task) in app.job.take() {
             if tokio::time::timeout_at(until, &mut task).await.is_err() {
                 eprintln!("electron: job {name}: still running as the server stops, and ended with it");
             }
@@ -66,22 +274,31 @@ impl Jobs {
     }
 }
 
-// One run. The lock is the session's, so it is held and released on one connection, kept for
-// the run; the job's own work takes its connections as a route does.
-async fn run(app: &App, name: &str, handler: &JobHandler) -> Result<(), String> {
-    let lock = app.pool.get().await.map_err(|error| format!("postgres cannot be reached: {error}"))?;
-    let is_held: bool = lock.query_one("SELECT pg_try_advisory_lock($1, hashtext($2))", &[&JOB_LOCK_CLASS, &name]).await.map_err(|error| error.to_string())?.get(0);
-    // another server is running it
-    if !is_held {
-        return Ok(());
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_schedule_is_one_of_its_forms() {
+        assert_eq!(Schedule::read("off"), Ok(Schedule::Off));
+        assert_eq!(Schedule::read("every 15m"), Ok(Schedule::EveryMinute(15)));
+        assert_eq!(Schedule::read("every 6h"), Ok(Schedule::EveryHour(6)));
+        assert_eq!(Schedule::read("daily 02:00"), Ok(Schedule::Daily(2, 0)));
+        assert_eq!(Schedule::read("weekly mon,thu 23:59"), Ok(Schedule::Weekly(vec![1, 4], 23, 59)));
+        assert_eq!(Schedule::read("monthly 28 00:30"), Ok(Schedule::Monthly(28, 0, 30)));
+        for wrong in ["", "Off", "every 7m", "every 5h", "every 0m", "every 015m", "every 15", "daily 2:00", "daily 24:00", "daily 02:60", "weekly mon,mon 02:00", "weekly monday 02:00", "monthly 29 02:00", "monthly 0 02:00", "daily  02:00", "daily 02:00 ", "hourly"] {
+            assert_eq!(Schedule::read(wrong), Err(format!("'{wrong}' is no schedule: {SCHEDULE_FORMS}")), "{wrong}");
+        }
     }
-    let job = Job { app: app.clone(), name: name.to_string() };
-    let done = std::panic::AssertUnwindSafe(async { handler(job).await }).catch_unwind().await;
-    // a connection that cannot give the lock back is closed, which gives it back too: returned
-    // to the pool still holding it, no server would run the job again
-    if lock.query_one("SELECT pg_advisory_unlock($1, hashtext($2))", &[&JOB_LOCK_CLASS, &name]).await.is_err() {
-        drop(deadpool_postgres::Object::take(lock));
+
+    #[test]
+    fn a_schedule_is_due_on_its_minutes() {
+        let at = |day, weekday, hour, minute| Local { day, weekday, hour, minute };
+        assert!(Schedule::EveryMinute(15).is_due(&at(1, 1, 7, 45)) && !Schedule::EveryMinute(15).is_due(&at(1, 1, 7, 46)));
+        assert!(Schedule::EveryHour(6).is_due(&at(1, 1, 18, 0)) && !Schedule::EveryHour(6).is_due(&at(1, 1, 18, 1)) && !Schedule::EveryHour(6).is_due(&at(1, 1, 19, 0)));
+        assert!(Schedule::Daily(2, 0).is_due(&at(9, 3, 2, 0)) && !Schedule::Daily(2, 0).is_due(&at(9, 3, 14, 0)));
+        assert!(Schedule::Weekly(vec![1, 4], 2, 0).is_due(&at(9, 4, 2, 0)) && !Schedule::Weekly(vec![1, 4], 2, 0).is_due(&at(9, 5, 2, 0)));
+        assert!(Schedule::Monthly(1, 2, 0).is_due(&at(1, 6, 2, 0)) && !Schedule::Monthly(1, 2, 0).is_due(&at(2, 6, 2, 0)));
+        assert!(!Schedule::Off.is_due(&at(1, 1, 0, 0)));
     }
-    // a crash is printed by Rust, with its file and line
-    done.unwrap_or_else(|_| Err("the run crashed".to_string()))
 }

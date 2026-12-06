@@ -1,0 +1,21 @@
+{
+  "is_behind_proxy": false,
+  "cors_origin": "none",
+  "is_read_only": false,
+  "signup_role": "none",
+  "root_page": "none",
+  "log_retention_day": 30,
+  "access_token_expire_sec": 3600,
+  "refresh_token_expire_sec": 2592000,
+  "read_limit_default": 100,
+  "read_limit_max": 1000,
+  "export_row_max": 1000000,
+  "object_buffer_flush_sec": 5,
+  "static_mb_max": 64,
+  "postgres_pool_size_max": 32,
+  "route_file_mb_max": 10,
+  "job_timezone": "UTC",
+  "job_log_cleanup": "daily 02:00",
+  "job_note_count": "every 15m",
+  "app_note_source": "example"
+}

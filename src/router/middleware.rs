@@ -1,6 +1,5 @@
-// The one middleware: every request to a route is checked against the route's entry in
-// `api.json` before the route runs. Nothing else decides whether a request may proceed.
-// A route that passed a token check finds the caller in the request (`User`, among its extensions).
+// The one middleware: each request checked against its `api.json` entry before the route runs; nothing else decides.
+// A token route finds the caller in the request extensions (`User`).
 
 use std::collections::{BTreeMap, HashMap};
 use std::net::{IpAddr, SocketAddr};
@@ -22,7 +21,7 @@ use crate::function::route::Route;
 use crate::function::token;
 use crate::App;
 
-// `api.json`: one entry per route, keyed "METHOD /path". Every key is mandatory on every entry.
+// Keyed "METHOD /path"; every key mandatory.
 pub type Api = BTreeMap<String, Entry>;
 
 #[derive(Debug, Clone, Deserialize)]
@@ -41,9 +40,7 @@ pub struct Entry {
     pub is_log: bool,
     #[serde(deserialize_with = "written")]
     pub cache: Option<Cache>,
-    // the route's work: one statement (`sql`) or a function registered by name (`code`:
-    // Electron's own in `router/mod.rs`, a project's by its program), with what a caller may
-    // send (`function/route.rs` reads them)
+    // one statement (`sql`) or a registered function (`code`: Electron's in `router/mod.rs`, a project's by its program); `function/route.rs` reads them
     #[serde(deserialize_with = "written")]
     pub sql: Option<String>,
     #[serde(deserialize_with = "written")]
@@ -54,27 +51,24 @@ pub struct Entry {
     pub is_one_row: Option<bool>,
 }
 
-// A GET route's 200 answer, kept in memory and served again until its time ends.
+// A GET route's 200 answer, kept in memory until its time ends.
 #[derive(Debug, Clone, Copy, PartialEq, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct Cache {
     pub ttl_sec: u64,
-    // true: each user has their own answer; false: one answer for every caller
     pub is_per_user: bool,
 }
 
-// Where a token route takes the caller's role and permissions from, and whether a deactivated
-// user is stopped at once.
+// Where a token route takes role and permissions from, and whether a deactivated user is stopped at once.
 #[derive(Debug, Clone, Copy, PartialEq, Deserialize, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum UserCheckMode {
-    // from the token: no read; a change reaches the user at their next token (login or refresh)
+    // no read; a change applies at the next token (login or refresh)
     Token,
-    // from the `users` row, read on every request: a change applies at once
+    // `users` row read per request: a change applies at once
     Postgres,
 }
 
-// The caller of a token route.
 #[derive(Debug, Clone)]
 pub struct User {
     pub id: i64,
@@ -82,22 +76,21 @@ pub struct User {
     pub permissions: Vec<i32>,
 }
 
-// The id of every route that asks for a permission: what the root user is given at each start.
+// Every route id asking for a permission: given to the root user at each start.
 pub fn permission_ids(api: &Api) -> Vec<i32> {
     let mut ids: Vec<i32> = api.values().filter(|entry| entry.is_permission).filter_map(|entry| i32::try_from(entry.id).ok()).collect();
     ids.sort_unstable();
     ids
 }
 
-// The permissions there are, for `/info`: the id of every route that asks for one, with the
-// route, by id. A page that hands permissions out shows what each number lets a user do.
+// For `/info`: permission id -> route, so a page granting permissions shows what each number allows.
 pub fn permission_names(api: &Api) -> serde_json::Value {
     let mut named: Vec<(u32, &String)> = api.iter().filter(|(_, entry)| entry.is_permission).map(|(route, entry)| (entry.id, route)).collect();
     named.sort_unstable();
     named.into_iter().map(|(id, route)| (id.to_string(), serde_json::Value::String(route.clone()))).collect::<serde_json::Map<_, _>>().into()
 }
 
-// The token of a request: "Authorization: Bearer <token>".
+// "Authorization: Bearer <token>".
 pub fn bearer(headers: &HeaderMap) -> Result<&str, Failure> {
     headers.get(header::AUTHORIZATION).and_then(|value| value.to_str().ok()).and_then(|value| value.strip_prefix("Bearer ")).filter(|token| !token.is_empty()).ok_or_else(|| Failure::new(StatusCode::UNAUTHORIZED, "token missing"))
 }
@@ -109,9 +102,7 @@ pub struct RateLimit {
     pub window_sec: u64,
 }
 
-// Which pages on another address may call from a browser (`config_cors_origin`). A browser asks
-// before it sends a request from such a page, and refuses to hand the answer to the page unless
-// the answer names the page's origin; a caller that is not a browser is not concerned.
+// `cors_origin`. Browsers only; non-browser callers unaffected.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Cors {
     None,
@@ -138,7 +129,7 @@ impl Cors {
         Ok(Cors::Only(origins))
     }
 
-    // What the answer says to the browser for a request from this origin; nothing: not allowed.
+    // None: not allowed.
     fn allow(&self, origin: Option<&str>) -> Option<header::HeaderValue> {
         match (self, origin?) {
             (Cors::None, _) => None,
@@ -148,36 +139,31 @@ impl Cors {
     }
 }
 
-// Around every request, before a route is looked for: the browser's question is answered here
-// (it comes as OPTIONS, which is no route's method), and every answer to an allowed origin names it.
+// Before route lookup: preflight (OPTIONS, no route's method) answered here; every answer to an allowed origin names it.
 pub async fn cors(State(app): State<App>, request: Request, next: Next) -> Response {
     if app.cors == Cors::None {
         return next.run(request).await;
     }
     let allowed = app.cors.allow(request.headers().get(header::ORIGIN).and_then(|origin| origin.to_str().ok()));
-    // the question a browser asks before a request from another origin: answered here, no route runs
     let is_question = request.method() == Method::OPTIONS && request.headers().contains_key(header::ACCESS_CONTROL_REQUEST_METHOD);
     let mut response = match (is_question, &allowed) {
         (true, Some(_)) => (StatusCode::NO_CONTENT, [(header::ACCESS_CONTROL_ALLOW_METHODS, API_METHOD.join(", ")), (header::ACCESS_CONTROL_ALLOW_HEADERS, CORS_ALLOW_HEADER.to_string()), (header::ACCESS_CONTROL_MAX_AGE, CORS_MAX_AGE_SEC.to_string())]).into_response(),
-        (true, None) => Failure::new(StatusCode::FORBIDDEN, "origin not allowed (config_cors_origin)").into_response(),
+        (true, None) => Failure::new(StatusCode::FORBIDDEN, "origin not allowed (cors_origin)").into_response(),
         (false, _) => next.run(request).await,
     };
     if let Some(allowed) = allowed {
         response.headers_mut().insert(header::ACCESS_CONTROL_ALLOW_ORIGIN, allowed);
         response.headers_mut().insert(header::ACCESS_CONTROL_EXPOSE_HEADERS, header::HeaderValue::from_static(CORS_EXPOSE_HEADER));
     }
-    // the answer differs by who asks, so nothing between keeps one origin's for another
+    // answer varies by origin: Vary so no cache serves one origin's to another
     if app.cors != Cors::Any {
         response.headers_mut().append(header::VARY, header::HeaderValue::from_static("origin"));
     }
     response
 }
 
-// Around everything, the answers for no route and no method too. Every answer tells a browser
-// not to guess its type, not to show it inside another site's page and not to pass its address
-// on; a page also says what it may load (`PAGE_CONTENT_POLICY`). A JSON answer of
-// COMPRESS_BYTES_MIN or more is sent compressed to a caller that reads gzip; a file (an export)
-// and an answer already compressed are passed on as they are.
+// Around everything, incl. no-route/no-method answers: nosniff, no framing, no referrer; pages get `PAGE_CONTENT_POLICY`.
+// JSON >= COMPRESS_BYTES_MIN gzipped for gzip callers; files (exports) and already-compressed answers passed through.
 pub async fn outer(request: Request, next: Next) -> Response {
     let is_gzip_read = crate::router::response::accepts_gzip(request.headers());
     let mut response = next.run(request).await;
@@ -192,7 +178,6 @@ pub async fn outer(request: Request, next: Next) -> Response {
     if !content_type.starts_with(JSON) {
         return response;
     }
-    // what is sent depends on what the caller reads, which anything keeping the answer must know
     if !headers.get_all(header::VARY).iter().any(|value| value == ACCEPT_ENCODING) {
         headers.append(header::VARY, header::HeaderValue::from_static(ACCEPT_ENCODING));
     }
@@ -212,16 +197,13 @@ pub async fn outer(request: Request, next: Next) -> Response {
 const JSON: &str = "application/json";
 const ACCEPT_ENCODING: &str = "accept-encoding";
 
-// An answer whose body is sent compressed.
 fn encoded(mut parts: axum::http::response::Parts, compressed: axum::body::Bytes) -> Response {
     parts.headers.remove(header::CONTENT_LENGTH);
     parts.headers.insert(header::CONTENT_ENCODING, header::HeaderValue::from_static(crate::router::response::COMPRESSION));
     Response::from_parts(parts, axum::body::Body::from(compressed))
 }
 
-// A name for one request, unlike any other's: when this server started (to the second, with its
-// process) and the request's number since. It is on the answer (`REQUEST_ID_HEADER`) and in the
-// request's log line, so a call someone reports is found in the log.
+// Unique per request: server start (second, pid) + request number. In `REQUEST_ID_HEADER` and the log line, to find a reported call.
 fn request_id() -> log::RequestId {
     static START: std::sync::OnceLock<u64> = std::sync::OnceLock::new();
     static NUMBER: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
@@ -229,28 +211,27 @@ fn request_id() -> log::RequestId {
     log::RequestId { start, number: NUMBER.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1 }
 }
 
-// Around each route, which it is handed (a HEAD request is answered by its GET route).
+// Around each route (HEAD is answered by its GET route).
 pub async fn check(State((app, route)): State<(App, Arc<Route>)>, ConnectInfo(address): ConnectInfo<SocketAddr>, request: Request, next: Next) -> Response {
     let (created_at, started) = (SystemTime::now(), Instant::now());
     let request_id = request_id();
-    // 1. the entry
+    // 1. entry
     let entry = &app.api[&route.key];
-    let address = caller(app.config.config_is_behind_proxy, address.ip(), request.headers());
+    let address = caller(app.config.is_behind_proxy, address.ip(), request.headers());
 
-    // 2 to 5. the checks, the cache and the route
+    // 2-5. checks, cache, route
     let mut user_id = None;
     let response = match tokio::time::timeout(Duration::from_secs(REQUEST_TIMEOUT_SEC), answer(&app, entry, address, request, next, &mut user_id)).await {
         Ok(response) => response,
         Err(_) => Failure::new(StatusCode::REQUEST_TIMEOUT, format!("the request took longer than {REQUEST_TIMEOUT_SEC} seconds")).into_response(),
     };
-    // a body over the limit is refused before the route reads it: answered in Electron's shape,
-    // with the largest body the route takes
+    // body over limit: refused before the route reads it, Electron's shape, with the route's max
     let mut response = if response.status() == StatusCode::PAYLOAD_TOO_LARGE {
         Failure::new(StatusCode::PAYLOAD_TOO_LARGE, format!("the body is larger than {} bytes", route.body_bytes_max())).into_response()
     } else {
         response
     };
-    // a request refused before its route ran (a query string or a body that cannot be read) is answered in Electron's shape too
+    // refused before the route ran (unreadable query or body): Electron's shape too
     if response.status().is_client_error() && response.extensions().get::<FailureMessage>().is_none() && response.headers().get(header::CONTENT_TYPE).is_some_and(|kind| kind.as_bytes().starts_with(b"text/plain")) {
         let status = response.status();
         let words = axum::body::to_bytes(response.into_body(), REFUSAL_BYTES_MAX).await.ok().and_then(|bytes| String::from_utf8(bytes.to_vec()).ok()).filter(|words| !words.is_empty()).unwrap_or_else(|| "the request cannot be read".to_string());
@@ -260,8 +241,8 @@ pub async fn check(State((app, route)): State<(App, Arc<Route>)>, ConnectInfo(ad
         response.headers_mut().insert(REQUEST_ID_HEADER, value);
     }
 
-    // 6. the log: never on a read replica, where nothing can be written
-    if entry.is_log && !app.config.config_is_read_only {
+    // 6. log: never on a read replica
+    if entry.is_log && !app.config.is_read_only {
         app.log.add(log::Line {
             created_at,
             created_by_id: user_id,
@@ -282,7 +263,7 @@ async fn answer(app: &App, entry: &Entry, address: IpAddr, mut request: Request,
         return route_off().into_response();
     }
 
-    // 2. the token, then who the caller is, their role and their permission
+    // 2. token, then caller, role, permission
     let mut counted = Counted::Address(network(address));
     if entry.is_token {
         match user_check(app, entry, request.headers()).await {
@@ -294,7 +275,7 @@ async fn answer(app: &App, entry: &Entry, address: IpAddr, mut request: Request,
         }
     }
 
-    // 3. the rate limit: per user on a route with a token, per address on one without
+    // 3. rate limit: per user with a token, per address without
     if let Some(rate_limit) = entry.rate_limit {
         if let Err(retry_sec) = app.rate_limit_counters.hit(entry.id, counted, rate_limit, Instant::now()) {
             let failure = Failure::new(StatusCode::TOO_MANY_REQUESTS, format!("rate limit reached: try again in {retry_sec} seconds"));
@@ -302,7 +283,7 @@ async fn answer(app: &App, entry: &Entry, address: IpAddr, mut request: Request,
         }
     }
 
-    // 4. the cache: an answer kept for this request is sent, and the route does not run
+    // 4. cache hit: route does not run
     let Some(cache) = entry.cache else { return caught(next.run(request)).await };
     let who = user_id.filter(|_| cache.is_per_user).map(|id| id.to_string()).unwrap_or_default();
     let key = format!("{}|{who}|{}", entry.id, request.uri().path_and_query().map_or("", |uri| uri.as_str()));
@@ -324,19 +305,14 @@ async fn answer(app: &App, entry: &Entry, address: IpAddr, mut request: Request,
     if let Some(kept) = app.cache.get(&key, Instant::now()) {
         return kept_answer(kept);
     }
-    // not kept (never asked, or its time ended): one request makes the answer, and the others
-    // that ask for the same meanwhile wait for it and are sent it. Without this, the moment a
-    // costly answer ends, every caller of it would run the route at once
+    // miss: one request makes the answer, concurrent ones wait for it; else an expiring costly answer is made by every caller at once
     let _making = app.cache.making(&key).await;
     if let Some(kept) = app.cache.get(&key, Instant::now()) {
         return kept_answer(kept);
     }
 
-    // 5. the route; its answer is kept when it is a plain 200 (one the route compressed itself
-    // fits only the callers that asked for it, so it is not kept; nor is a download, an export or
-    // a file a project's code names: only a body and its type are kept, so it would be served
-    // again without its file name, and an export is passed on as it arrives, never held). A JSON
-    // answer is compressed here, once, and kept so (`cache::Stored`)
+    // 5. route; kept only if a plain 200: not self-compressed (fits only gzip callers), not a download/export/named file (only body and type are kept, the file name would be lost; exports stream).
+    // JSON compressed here once and kept so (`cache::Stored`)
     let response = caught(next.run(request)).await;
     if !is_kept(&response) {
         return response;
@@ -356,15 +332,11 @@ async fn answer(app: &App, entry: &Entry, address: IpAddr, mut request: Request,
     }
 }
 
-// Whether a route's answer may be kept by the cache: a plain 200 that is not a download.
 fn is_kept(response: &Response) -> bool {
     response.status() == StatusCode::OK && !response.headers().contains_key(header::CONTENT_ENCODING) && !response.headers().contains_key(header::CONTENT_DISPOSITION)
 }
 
-// The address of whoever made the request. Directly reached, it is the connecting address, and
-// the proxy header is ignored: anyone could write one. Behind a proxy every request connects from
-// the proxy, which adds the address it received the request from as the last entry of its header
-// (Azure writes it with its port); earlier entries are what the caller claimed, so are not trusted.
+// Direct: the connecting address; the proxy header is ignored (forgeable). Behind a proxy: the last header entry (Azure adds a port); earlier entries are caller claims, untrusted.
 fn caller(is_behind_proxy: bool, connecting: IpAddr, headers: &HeaderMap) -> IpAddr {
     let forwarded = || {
         let last = headers.get(PROXY_ADDRESS_HEADER)?.to_str().ok()?.rsplit(',').next()?.trim();
@@ -373,8 +345,7 @@ fn caller(is_behind_proxy: bool, connecting: IpAddr, headers: &HeaderMap) -> IpA
     is_behind_proxy.then(forwarded).flatten().unwrap_or(connecting).to_canonical()
 }
 
-// Who a call is counted as, for a limit a route keeps itself (an export's, `export::csv`): the user
-// of a token route, else the address as the rate limit sees it.
+// For a limit a route keeps itself (`export::csv`): the token user, else the address as the rate limit sees it.
 pub fn counted(is_behind_proxy: bool, user: Option<&User>, connecting: SocketAddr, headers: &HeaderMap) -> Counted {
     match user {
         Some(user) => Counted::User(user.id),
@@ -382,8 +353,7 @@ pub fn counted(is_behind_proxy: bool, user: Option<&User>, connecting: SocketAdd
     }
 }
 
-// Who an address is counted as: itself, or for IPv6 its network (the first 64 bits), since one
-// caller there holds a whole network of addresses and could take a new one for every call.
+// IPv6: the /64 network, since one caller holds a whole network and could take a new address per call.
 fn network(address: IpAddr) -> IpAddr {
     match address {
         IpAddr::V4(_) => address,
@@ -391,8 +361,7 @@ fn network(address: IpAddr) -> IpAddr {
     }
 }
 
-// A route that crashes answers 500 in the usual shape instead of closing the connection. The
-// crash itself is printed by Rust, with its file and line.
+// A crashing route answers 500 in the usual shape, not a closed connection; Rust prints the panic.
 async fn caught(route: impl std::future::Future<Output = Response>) -> Response {
     match std::panic::AssertUnwindSafe(route).catch_unwind().await {
         Ok(response) => response,
@@ -400,26 +369,24 @@ async fn caught(route: impl std::future::Future<Output = Response>) -> Response 
     }
 }
 
-// Every user is checked the same way; nobody skips a check.
 async fn user_check(app: &App, entry: &Entry, headers: &HeaderMap) -> Result<User, Failure> {
     let claims = token::decode(&app.config.config_token_secret_key, bearer(headers)?, token::Kind::Access, token::now_sec()).map_err(|message| Failure::new(StatusCode::UNAUTHORIZED, message))?;
     let made_at = claims.iat;
     let mut user = User { id: claims.id, role: claims.role, permissions: claims.permissions };
-    // only the token is read: one made before this server ended the user's tokens is not trusted
+    // token mode: a token made before the server ended the user's tokens is refused
     if entry.user_check_mode == Some(UserCheckMode::Token) && app.ended.is_ended(user.id, made_at) {
         return Err(Failure::new(StatusCode::UNAUTHORIZED, "token ended: renew it"));
     }
     if entry.user_check_mode == Some(UserCheckMode::Postgres) {
         let failed = |error: String| Failure::unreachable("user check", error);
         let client = app.shared.get(crate::postgres::Lane::Keyed).await.map_err(failed)?;
-        // (the statement is the same for every request: its text is made once)
         static USER_SQL: std::sync::LazyLock<String> = std::sync::LazyLock::new(|| format!("SELECT role, permissions, deactivated_at IS NOT NULL, {} FROM users WHERE id = $1", token::ENDED_SQL));
         let found = crate::postgres::rows(&client, &USER_SQL, &[(&user.id, tokio_postgres::types::Type::INT8)]).await.map_err(|error| failed(crate::postgres::described(&error)))?;
         let row = found.first().ok_or_else(|| Failure::new(StatusCode::UNAUTHORIZED, "token invalid"))?;
         if row.get::<_, bool>(2) {
             return Err(Failure::new(StatusCode::FORBIDDEN, "account deactivated"));
         }
-        // the row is read anyway, so a token ended by a password change or a logout stops here at once
+        // row read anyway: a token ended by password change or logout stops here at once
         if let Some(message) = token::ended(made_at, row.get(3), row.get(4)) {
             return Err(Failure::new(StatusCode::UNAUTHORIZED, message));
         }
@@ -434,12 +401,10 @@ async fn user_check(app: &App, entry: &Entry, headers: &HeaderMap) -> Result<Use
     Ok(user)
 }
 
-// How many calls each caller has made to each route in its current window, in memory.
-// A window starts at a caller's first call and lasts `window_sec`.
+// Calls per caller per route in the current window, in memory; a window starts at the first call and lasts `window_sec`.
 pub struct RateLimitCounters(Mutex<HashMap<(u32, Counted), Window>>);
 
-// Who a call is counted for: the user of the token, so each person has their own count wherever
-// they are; without a token, the address the call came from.
+// Token user (one count wherever they are), else the address.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Counted {
     User(i64),
@@ -456,7 +421,7 @@ impl RateLimitCounters {
         RateLimitCounters(Mutex::new(HashMap::new()))
     }
 
-    // Counts one call. Over the limit: the seconds until the window ends.
+    // Over the limit: Err(seconds until the window ends).
     fn hit(&self, id: u32, caller: Counted, rate_limit: RateLimit, now: Instant) -> Result<(), u64> {
         let mut windows = self.0.lock().expect("no code panics while holding this lock");
         let window = windows.entry((id, caller)).or_insert(Window { count: 0, end: now });
@@ -470,7 +435,6 @@ impl RateLimitCounters {
         Ok(())
     }
 
-    // How many callers are being counted.
     pub fn len(&self) -> usize {
         self.0.lock().expect("no code panics while holding this lock").len()
     }
@@ -480,9 +444,7 @@ impl RateLimitCounters {
     }
 }
 
-// What has ended is removed on a timer: rate-limit windows, so callers that never return take no
-// memory, kept answers whose time is over (`cache::Store::cleanup`), and ended users whose tokens
-// made before have all run out (`token::Ended::cleanup`).
+// Timer removing ended things: rate-limit windows (so callers that never return take no memory), expired cache (`cache::Store::cleanup`), ended users past token life (`token::Ended::cleanup`).
 pub fn ended_cleanup_start(app: App) {
     tokio::spawn(async move {
         let mut timer = tokio::time::interval(Duration::from_secs(RATE_LIMIT_CLEANUP_SEC));
@@ -499,7 +461,6 @@ pub fn ended_cleanup_start(app: App) {
 mod tests {
     use super::*;
 
-    // An IPv6 caller is counted by its network, so a new address of the same network is the same caller.
     #[test]
     fn an_ipv6_caller_is_counted_by_its_network() {
         let of = |text: &str| network(text.parse().unwrap()).to_string();
@@ -538,7 +499,7 @@ mod tests {
         let counters = RateLimitCounters::new();
         let now = Instant::now();
         let one_per_minute = RateLimit { limit: 1, window_sec: 60 };
-        // two users from one address each have their own count; the address has its own too
+        // two users on one address: separate counts, and the address its own
         assert_eq!(counters.hit(1, Counted::User(7), one_per_minute, now), Ok(()));
         assert_eq!(counters.hit(1, Counted::User(8), one_per_minute, now), Ok(()));
         assert_eq!(counters.hit(1, Counted::Address(caller(1)), one_per_minute, now), Ok(()));
@@ -577,13 +538,13 @@ mod tests {
             headers
         };
         let from = |is_behind_proxy, headers: &HeaderMap| super::caller(is_behind_proxy, connecting, headers);
-        // reached directly: the header is ignored, whatever it says
+        // direct: header ignored
         assert_eq!(from(false, &with("1.2.3.4")), connecting);
-        // behind a proxy: the last entry, with or without a port; what the caller claimed before it is not trusted
+        // behind a proxy: last entry, with or without port; earlier claims untrusted
         assert_eq!(from(true, &with("1.2.3.4")), IpAddr::from([1, 2, 3, 4]));
         assert_eq!(from(true, &with("9.9.9.9, 1.2.3.4:5678")), IpAddr::from([1, 2, 3, 4]));
         assert_eq!(from(true, &with("2001:db8::1")), "2001:db8::1".parse::<IpAddr>().unwrap());
-        // no header, or one that is not an address: the connecting address
+        // no header or not an address: the connecting address
         assert_eq!(from(true, &HeaderMap::new()), connecting);
         assert_eq!(from(true, &with("unknown")), connecting);
     }
@@ -596,8 +557,7 @@ mod tests {
         assert_eq!(crashed.status(), StatusCode::INTERNAL_SERVER_ERROR);
     }
 
-    // The cache keeps a body and its type only, so an answer that is more than that is not kept:
-    // a download (its file name is a header), one already compressed, one that failed.
+    // Cache keeps body and type only: a download (file name header), compressed, or failed answer is not kept.
     #[test]
     fn a_download_is_never_kept_by_the_cache() {
         let plain = ([(header::CONTENT_TYPE, "text/csv; charset=utf-8")], "id\n1\n").into_response();

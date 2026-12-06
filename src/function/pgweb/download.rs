@@ -1,5 +1,4 @@
-// PgWeb's downloads: every row of one query sent as a file, as the rows arrive, never held in
-// memory: CSV, a SQL dump (COPY or INSERT) another Postgres loads, or JSON Lines.
+// PgWeb downloads, streamed, never held in memory: CSV, SQL dump (COPY or INSERT), or JSON Lines.
 
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -19,14 +18,11 @@ use crate::constant::{PGWEB_CHUNK_BYTES, PGWEB_STREAM_QUEUE_CHUNKS, PGWEB_INSERT
 
 const BPCHAR_OID: u32 = 1042;
 const NO_PARAMETERS: [&(dyn ToSql + Sync); 0] = [];
-// file format -> (media type, file extension)
+// format -> (media type, extension)
 const STREAM_FORMAT: [(&str, &str, &str); 4] = [("csv", "text/csv", "csv"), ("copy", "application/sql", "sql"), ("insert", "application/sql", "sql"), ("jsonl", "application/x-ndjson", "jsonl")];
 
-// Sends every row of one query as a file, without holding the result in memory; an error found
-// before the first rows is answered as an error, not as a broken download.
-// csv: SQL that reads rows goes through COPY, written by Postgres itself; other row-returning SQL
-// (SHOW, EXPLAIN) is read as text. copy, insert, jsonl: files another Postgres loads (SQL that
-// reads rows only).
+// Errors before the first rows answered as errors, not a broken download.
+// csv: row-reading SQL via COPY; other row-returning SQL (SHOW, EXPLAIN) read as text. copy, insert, jsonl: row-reading SQL only.
 pub async fn stream(connection: &Connection, body: &Value) -> Result<Response, String> {
     let (sql, is_read_only) = (text(body, "sql").to_string(), flag(body, "is_read_only"));
     write_check(&sql, flag(body, "is_confirmed"), is_read_only)?;
@@ -40,7 +36,7 @@ pub async fn stream(connection: &Connection, body: &Value) -> Result<Response, S
     let is_create = flag_or(body, "is_create", true);
     let client = if is_read_only { &connection.pool_read } else { &connection.pool }.get().await.map_err(pool_error)?;
 
-    // The rows are written by a task that owns the connection; a small queue keeps a slow download from buffering the result.
+    // task owns the connection; small queue so a slow download doesn't buffer the result
     let (sender, mut receiver) = mpsc::channel::<Result<Bytes, String>>(PGWEB_STREAM_QUEUE_CHUNKS);
     tokio::spawn(async move {
         let cancel = client.cancel_token();
@@ -75,8 +71,7 @@ async fn send(sender: &Sender, chunk: impl Into<Bytes>) -> Result<(), String> {
     sender.send(Ok(chunk.into())).await.map_err(|_| "the download was closed".to_string())
 }
 
-// COPY's own output, written by Postgres. It arrives one row at a time; the rows are passed on in
-// chunks of about PGWEB_CHUNK_BYTES, so a large download is a few thousand sends, not millions.
+// COPY output arrives per row; resent in ~PGWEB_CHUNK_BYTES chunks: thousands of sends, not millions.
 async fn copy_send(client: &tokio_postgres::Client, copy_sql: &str, sender: &Sender) -> Result<(), tokio_postgres::Error> {
     let mut rows = std::pin::pin!(client.copy_out(copy_sql).await?);
     let mut chunk = Vec::with_capacity(PGWEB_CHUNK_BYTES + 4096);
@@ -91,7 +86,7 @@ async fn copy_send(client: &tokio_postgres::Client, copy_sql: &str, sender: &Sen
 }
 
 async fn csv_send(client: &tokio_postgres::Client, sql: &str, select: Option<&str>, sender: &Sender) -> Result<(), String> {
-    // SQL that reads rows, then any other statement COPY accepts (INSERT ... RETURNING)
+    // row-reading SQL, then anything else COPY accepts (INSERT ... RETURNING)
     let typed = sql.trim().trim_end_matches(|character: char| character == ';' || character.is_whitespace());
     for body in select.into_iter().chain([typed]) {
         match copy_send(client, &format!("COPY ({body}\n) TO STDOUT WITH (FORMAT csv, HEADER true)"), sender).await {
@@ -100,7 +95,7 @@ async fn csv_send(client: &tokio_postgres::Client, sql: &str, select: Option<&st
             Err(error) => return Err(query_error(error)),
         }
     }
-    // SHOW, EXPLAIN: read as text and written as CSV here
+    // SHOW, EXPLAIN: read as text, CSV written here
     let messages = client.simple_query(sql).await.map_err(|error| if query_error_text(&error).contains("multiple commands") { "stream supports one row-returning statement".to_string() } else { query_error(error) })?;
     let mut out = String::new();
     let mut has_header = false;
@@ -138,7 +133,7 @@ fn csv_line<'a>(out: &mut String, values: impl Iterator<Item = Option<&'a str>>)
     out.push_str("\r\n");
 }
 
-// One JSON object a line, built by Postgres (row_to_json).
+// one JSON object per line, via row_to_json
 async fn jsonl_send(client: &tokio_postgres::Client, select: &str, sender: &Sender) -> Result<(), String> {
     let rows = client.query_raw(&format!("SELECT row_to_json(pgweb_query)::text FROM ({select}\n) AS pgweb_query"), NO_PARAMETERS).await.map_err(query_error)?;
     let mut rows = std::pin::pin!(rows);
@@ -153,8 +148,7 @@ async fn jsonl_send(client: &tokio_postgres::Client, select: &str, sender: &Send
     send(sender, out).await
 }
 
-// The table a SQL dump loads into, quoted: schema.table when typed so (plain names on both sides),
-// else one name; query_result when empty.
+// Quoted target: schema.table when typed so (plain names both sides), else one name; empty -> query_result.
 fn dump_target(table_name: &str) -> Result<String, String> {
     let name = Some(table_name.trim()).filter(|name| !name.is_empty()).unwrap_or("query_result");
     let is_plain = |part: &str| !part.is_empty() && part.chars().all(|character| character.is_ascii_alphanumeric() || character == '_') && !part.starts_with(|first: char| first.is_ascii_digit());
@@ -164,10 +158,8 @@ fn dump_target(table_name: &str) -> Result<String, String> {
     }
 }
 
-// A query's rows as a file another Postgres loads. copy: a psql script as pg_dump writes it
-// (optional CREATE TABLE, COPY ... FROM stdin, the rows in COPY's text format, \.). insert: the
-// same with multi-row INSERT statements, which any SQL client runs. Columns keep the query's
-// names (a repeated name gets _2, _3) and types, without length, so every value fits.
+// copy: psql script like pg_dump (optional CREATE TABLE, COPY ... FROM stdin, text-format rows, \.). insert: multi-row INSERTs, any client.
+// Columns keep query names (repeats get _2, _3) and types without length, so every value fits.
 async fn dump_send(client: &tokio_postgres::Client, select: &str, file_format: &str, table_name: &str, is_create: bool, sender: &Sender) -> Result<(), String> {
     let statement = client.prepare(&format!("SELECT * FROM ({select}\n) AS pgweb_query")).await.map_err(query_error)?;
     if statement.columns().is_empty() {
@@ -185,7 +177,7 @@ async fn dump_send(client: &tokio_postgres::Client, select: &str, file_format: &
         names.push(name);
     }
     let oids: Vec<u32> = statement.columns().iter().map(|column| column.type_().oid()).collect();
-    // no length on char(n) / bit(n) means 1: unbounded instead; unknown and record as text
+    // char(n)/bit(n) without length means 1: use unbounded; unknown and record as text
     let type_rows = client
         .query(
             "SELECT CASE o WHEN 1042 THEN 'bpchar' WHEN 1014 THEN 'bpchar[]' WHEN 1560 THEN 'bit varying' WHEN 1561 THEN 'bit varying[]' WHEN 705 THEN 'text' WHEN 2249 THEN 'text'
@@ -209,7 +201,7 @@ async fn dump_send(client: &tokio_postgres::Client, select: &str, file_format: &
         return send(sender, "\\.\n").await;
     }
     send(sender, head).await?;
-    // every value as Postgres writes it as text, by position; char(n) keeps its padding (::text trims it)
+    // each value as Postgres's text by position; char(n) keeps padding (::text trims it)
     let aliases: Vec<String> = (0..names.len()).map(|index| format!("\"c{index}\"")).collect();
     let values: Vec<String> = aliases.iter().zip(&oids).map(|(alias, oid)| if *oid == BPCHAR_OID { format!("CASE WHEN {alias} IS NULL THEN NULL ELSE concat({alias}) END") } else { format!("{alias}::text") }).collect();
     let rows = client.query_raw(&format!("SELECT {} FROM ({select}\n) AS pgweb_query({})", values.join(", "), aliases.join(", ")), NO_PARAMETERS).await.map_err(query_error)?;

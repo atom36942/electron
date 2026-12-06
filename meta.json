@@ -1,6 +1,7 @@
 {
   "label": {
     "users": {"role": {"1": "Admin"}},
-    "test": {"status": {"1": "Active", "2": "Closed"}}
+    "test": {"status": {"1": "Active", "2": "Closed"}},
+    "job_run": {"started_by": {"1": "Schedule", "2": "Manual"}, "status": {"1": "Running", "2": "Ok", "3": "Error"}}
   }
 }

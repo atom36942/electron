@@ -1,3 +1,3 @@
-// The routes in code, one file a subject.
+// Code routes, one file per subject.
 
 pub mod note;

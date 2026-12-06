@@ -1,7 +1,6 @@
-// PgWeb's catalog and detail queries: what it lists of a database, and the details of one table.
-// PgWeb's alone (no project inherits them); each value is sent in the type the query casts it to.
+// PgWeb's catalog and table-detail queries; PgWeb only. Values sent in the type each query casts to.
 
-// A value a catalog query takes, as `$1`.
+// `$1` of a catalog query
 pub enum Argument {
     Text(&'static str),
     Texts(&'static [&'static str]),
@@ -9,22 +8,21 @@ pub enum Argument {
     Null,
 }
 
-// One list of the public schema: its name (`kind`), its query and what the query takes.
+// one public-schema list: `kind`, query, argument
 pub struct Catalog {
     pub kind: &'static str,
     pub sql: &'static str,
     pub argument: Option<Argument>,
 }
 
-// One part of a table's details: its name (`part`), its query, and whether the query takes the
-// schema and table by name (`$1`, `$2` text) rather than the table as `$1::text::regclass`.
+// `part`, query, and whether it takes schema and table as text (`$1`, `$2`) instead of `$1::text::regclass`
 pub struct Detail {
     pub part: &'static str,
     pub sql: &'static str,
     pub is_by_name: bool,
 }
 
-// Catalog: one query per list (some lists share one, told apart by its argument).
+// one query per list (some share one, told apart by argument)
 pub const CATALOG_TABLES: &str = r#"SELECT n.nspname AS schema, c.relname AS name, $1::text AS type, pg_get_userbyid(c.relowner) AS owner, (SELECT count(*) FROM pg_attribute a WHERE a.attrelid=c.oid AND a.attnum>0 AND NOT a.attisdropped) AS columns,
 (SELECT count(*) FROM pg_index i WHERE i.indrelid=c.oid) AS indexes,
 (SELECT count(*) FROM pg_constraint con WHERE con.conrelid=c.oid) AS constraints,
@@ -155,7 +153,7 @@ pub const CATALOG: [Catalog; 18] = [
     Catalog { kind: "extension_routines", sql: CATALOG_EXTENSION_ROUTINES, argument: None },
 ];
 
-// Detail: one query per part of a table's details.
+// one query per detail part
 pub const DETAIL_OVERVIEW: &str = r#"SELECT n.nspname AS schema, pg_get_userbyid(c.relowner) AS owner,
 CASE c.relkind WHEN 'r' THEN 'Table' WHEN 'p' THEN 'Partitioned table'
 WHEN 'v' THEN 'View' WHEN 'm' THEN 'Materialized view' WHEN 'f' THEN 'Foreign table'

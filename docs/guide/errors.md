@@ -10,7 +10,7 @@ Every answer is `{"status": 1, "message": ...}`, or `{"status": 0, "message": "<
 | 400 | Postgres's words | Value not of its column's datatype; a `RAISE` |
 | 400, 403, 404, 409 | The statement's words | `electron_refuse` (`electron guide sql`) |
 | 401 | `token missing`, `token invalid`, `token expired`, `token ended: renew it` | Renew with `POST /token-refresh`, or log in |
-| 403 | `role not allowed`, `permission missing`, `account deactivated`, `nothing is written here (config_is_read_only)` | |
+| 403 | `role not allowed`, `permission missing`, `account deactivated`, `nothing is written here (is_read_only)` | |
 | 404 | `row not found`, `route is switched off`, `route not found` | Another user's row looks missing |
 | 405 | `method not allowed` | |
 | 408 | `the request took longer than 330 seconds` | |

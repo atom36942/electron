@@ -1,22 +1,14 @@
-// Rows a create was asked to write later (`mode=buffer`): the caller is answered at once and the
-// rows are written together. For rows that arrive in great number and are each worth little
-// (events, readings): many small writes become a few large ones. The price is the caller's to
-// take, and is why a table is written later only where a route's `access` says so (`buffer_rows`): the
-// answer holds no row and no id, and a row the table refuses when it is written (a check, a
-// unique rule, a parent, a value Postgres cannot read) is said in the server's output, not to its
-// caller. What can be known as the row arrives is refused then (`object::create`: a column that
-// holds no null left empty).
-//
-// The rows are kept as safe as rows in memory can be:
-// - a worker writes them when a table's `buffer_rows` wait, and every
-//   OBJECT_BUFFER_FLUSH_SEC whatever their number, so none waits longer than that;
-// - rows that could not be written (Postgres out of reach) go back in front and are tried again;
-// - one write runs at a time, so when the server is asked to stop, the write in progress ends
-//   first and then every row left is written, tried OBJECT_BUFFER_STOP_TRIES times;
-// - when OBJECT_BUFFER_ROWS_MAX wait, a create is refused, never dropped;
-// - a row the table itself refuses is left out alone, and takes no other with it.
-// Only a server that is killed, or loses its machine, loses the rows that wait: at most those of
-// the last OBJECT_BUFFER_FLUSH_SEC.
+// Deferred creates (`mode=buffer`): caller answered at once, rows written in batches. For many low-value rows (events, readings).
+// Opt-in per table via `access` `buffer_rows`, because the answer has no row/id and table refusals at write time
+// (check, unique, parent, bad value) go to server output, not the caller. Knowable-on-arrival errors refused at once
+// (`object::create`: not-null column left empty).
+// Safety:
+// - worker writes when `buffer_rows` wait, and every object_buffer_flush_sec regardless;
+// - rows unwritten (Postgres unreachable) go back in front, retried;
+// - one write at a time; on stop, the running write ends, then all left are written, OBJECT_BUFFER_STOP_TRIES tries;
+// - at OBJECT_BUFFER_ROWS_MAX waiting, creates are refused, never dropped;
+// - a row the table refuses is dropped alone, not its batch.
+// Only kill or machine loss loses rows: at most the last object_buffer_flush_sec.
 
 use std::collections::HashMap;
 use std::sync::Mutex;
@@ -30,7 +22,7 @@ use crate::constant::{tuned, OBJECT_BUFFER_ROWS_MAX, OBJECT_BUFFER_STATEMENT_ROW
 use crate::router::response::Failure;
 use crate::App;
 
-// The rows that are written by one statement: of one table, naming the same columns.
+// one statement's rows: same table, same columns
 #[derive(Clone, PartialEq, Eq, Hash)]
 struct Group {
     table: String,
@@ -47,7 +39,7 @@ struct Waiting {
 pub struct Buffer {
     waiting: Mutex<Waiting>,
     full: Notify,
-    // held by the one write in progress: the worker's, or the last one as the server stops
+    // held by the single write in progress (worker's, or the last at stop)
     writing: tokio::sync::Mutex<()>,
 }
 
@@ -56,9 +48,7 @@ impl Buffer {
         Buffer { waiting: Mutex::new(Waiting::default()), full: Notify::new(), writing: tokio::sync::Mutex::new(()) }
     }
 
-    // Rows of a table, each a JSON object of `columns`. Refused whole when the rows that wait
-    // would pass OBJECT_BUFFER_ROWS_MAX: the database has been out of reach, and a row is never
-    // dropped without its caller being told. `rows_wanted`: the table's `buffer_rows`.
+    // Refused whole past OBJECT_BUFFER_ROWS_MAX (database long unreachable): never drop a row silently. `rows_wanted`: `buffer_rows`.
     pub fn add(&self, table: &str, columns: Vec<String>, rows: Vec<String>, rows_wanted: usize) -> Result<(), Failure> {
         let mut waiting = self.waiting.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
         if waiting.count + rows.len() > OBJECT_BUFFER_ROWS_MAX {
@@ -68,14 +58,13 @@ impl Buffer {
         let group = waiting.rows.entry(Group { table: table.to_string(), columns }).or_default();
         let before = group.len();
         group.extend(rows);
-        // said once, as the number is reached: while a write keeps failing the timer alone tries again
+        // log once on reaching it; while writes fail, the timer alone retries
         if before < rows_wanted && group.len() >= rows_wanted {
             self.full.notify_one();
         }
         Ok(())
     }
 
-    // How many rows wait to be written.
     pub fn waiting(&self) -> usize {
         self.waiting.lock().unwrap_or_else(std::sync::PoisonError::into_inner).count
     }
@@ -86,7 +75,7 @@ impl Buffer {
         std::mem::take(&mut waiting.rows)
     }
 
-    // Rows that could not be written wait for the next try, in front of the newer ones.
+    // unwritten rows go before newer ones
     fn put_back(&self, group: Group, mut rows: Vec<String>) {
         let mut waiting = self.waiting.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
         waiting.count += rows.len();
@@ -96,10 +85,8 @@ impl Buffer {
     }
 }
 
-// Writes every row that waits, OBJECT_BUFFER_STATEMENT_ROWS a statement at most; one write at a
-// time. When Postgres cannot be reached, the rows not written yet go back and wait for the next
-// try. When it refuses a statement for what a row holds, the rows of that statement are written
-// one by one, so a row the table refuses takes no other with it: it alone is left out, and said.
+// At most OBJECT_BUFFER_STATEMENT_ROWS per statement, one write at a time. Unreachable: rest go back.
+// Statement refused for row content: retry row by row, so only the bad row is dropped, logged.
 pub async fn flush(pool: &Pool, buffer: &Buffer) {
     let _writing = buffer.writing.lock().await;
     let mut groups = buffer.take().into_iter();
@@ -119,7 +106,7 @@ pub async fn flush(pool: &Pool, buffer: &Buffer) {
                         match write(pool, &sql, std::slice::from_ref(row)).await {
                             Ok(()) => {}
                             Err((true, error)) => eprintln!("electron: buffer: a row of '{}' cannot be written and is left out: {error}", group.table),
-                            // out of reach in the middle: the rows before this one are written or left out, the rest wait
+                            // unreachable midway: earlier rows written or dropped, rest wait
                             Err((false, error)) => {
                                 written += position;
                                 unreachable = Some(error);
@@ -133,7 +120,7 @@ pub async fn flush(pool: &Pool, buffer: &Buffer) {
             if let Some(error) = unreachable.take() {
                 eprintln!("electron: buffer: {} rows of '{}' wait for the next try: {error}", rows.len() - written, group.table);
                 buffer.put_back(group, rows[written..].to_vec());
-                // and so do the tables not reached yet
+                // and the tables not reached yet
                 for (group, rows) in groups {
                     buffer.put_back(group, rows);
                 }
@@ -144,8 +131,7 @@ pub async fn flush(pool: &Pool, buffer: &Buffer) {
     }
 }
 
-// The last write, as the server stops: after the one in progress, every row left, tried
-// OBJECT_BUFFER_STOP_TRIES times. What still waits then is lost with the process, and said.
+// At stop: after the running write, all left, OBJECT_BUFFER_STOP_TRIES tries; what remains is lost, logged.
 pub async fn flush_last(pool: &Pool, buffer: &Buffer) {
     for attempt in 0..OBJECT_BUFFER_STOP_TRIES {
         if attempt > 0 {
@@ -159,8 +145,7 @@ pub async fn flush_last(pool: &Pool, buffer: &Buffer) {
     eprintln!("electron: buffer: {} rows could not be written before the server stopped, and are lost", buffer.waiting());
 }
 
-// One statement for the rows. The error says whether a new try would be refused the same way
-// (true: what a row holds is refused by the table).
+// Error bool: true = row content refused (retrying would fail the same).
 async fn write(pool: &Pool, sql: &str, rows: &[String]) -> Result<(), (bool, String)> {
     let client = pool.get().await.map_err(|error| (false, error.to_string()))?;
     let statement = crate::postgres::kept(&client, sql, &[]).await.map_err(|error| (error.as_db_error().is_some(), error.to_string()))?;
@@ -168,7 +153,7 @@ async fn write(pool: &Pool, sql: &str, rows: &[String]) -> Result<(), (bool, Str
     client.execute(&statement, &[&body]).await.map(|_| ()).map_err(|error| (error.as_db_error().is_some(), error.as_db_error().map_or(error.to_string(), |database| database.message().to_string())))
 }
 
-// The worker: writes the rows every OBJECT_BUFFER_FLUSH_SEC, or sooner when a table's `buffer_rows` wait.
+// every object_buffer_flush_sec, or sooner when `buffer_rows` wait
 pub fn flush_start(app: App) {
     tokio::spawn(async move {
         let mut timer = tokio::time::interval(Duration::from_secs(tuned().object_buffer_flush_sec));
@@ -200,7 +185,7 @@ mod tests {
         assert_eq!(buffer.waiting(), 6);
         let taken = buffer.take();
         assert_eq!((taken.len(), buffer.waiting()), (3, 0));
-        // not written: back in front of what came meanwhile
+        // unwritten: back in front of newer rows
         let group = Group { table: "event".to_string(), columns: title() };
         assert!(buffer.add("event", title(), vec!["new".to_string()], 10).is_ok());
         buffer.put_back(group.clone(), taken[&group].clone());

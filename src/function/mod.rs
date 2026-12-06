@@ -1,4 +1,4 @@
-// The work behind the routes: what each route asks of the database and how its answer is made.
+// Route work: the database calls and the answers.
 
 pub mod access;
 pub mod buffer;

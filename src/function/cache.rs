@@ -1,7 +1,5 @@
-// Answers kept in memory for a while, so a route that is read often does not ask the database
-// each time. A route is cached when its `api.json` entry says so (`cache`); the middleware keeps
-// and serves the answers, and no route knows. An answer ends only by its time; when the answers
-// together pass the limit, the ones used longest ago go first.
+// In-memory answer cache for routes whose `api.json` entry has `cache`; the middleware stores and serves, routes don't know.
+// Expiry by TTL only; over the size limit, least recently used go first.
 
 use std::collections::{BTreeMap, HashMap};
 use std::sync::Mutex;
@@ -12,9 +10,7 @@ use axum::http::HeaderValue;
 
 use crate::constant::CACHE_ITEM_BYTES;
 
-// An answer as it is kept, once: gzip when it is JSON that compresses (most answers; compressed
-// once however often it is read), else as the route made it. A caller that does not read gzip is
-// sent it decompressed, which few callers need, so memory holds one copy rather than two.
+// Stored once: gzip if compressible JSON (compressed once), else as made. Non-gzip callers get it decompressed (rare), so one copy in memory.
 #[derive(Clone)]
 pub struct Stored {
     pub content_type: Option<HeaderValue>,
@@ -23,12 +19,10 @@ pub struct Stored {
 }
 
 impl Stored {
-    // The body for a caller that reads gzip, when it is kept so.
     pub fn gzip(&self) -> Option<Bytes> {
         self.is_gzip.then(|| self.body.clone())
     }
 
-    // The body as the route made it.
     pub fn plain(&self) -> std::io::Result<Bytes> {
         if !self.is_gzip {
             return Ok(self.body.clone());
@@ -42,14 +36,14 @@ impl Stored {
 struct Item {
     answer: Stored,
     expires: Instant,
-    // when it was last used, as a place in the order below
+    // last use, a position in `order`
     used: u64,
 }
 
 #[derive(Default)]
 struct Inner {
     items: HashMap<String, Item>,
-    // every key by when it was last used, the longest ago first
+    // keys by last use, oldest first
     order: BTreeMap<u64, String>,
     bytes: usize,
     clock: u64,
@@ -64,12 +58,12 @@ impl Inner {
     }
 }
 
-// What an answer takes of the limit: its one kept body, its key and a little for what holds them.
+// its one body, key, and a little overhead
 fn size(key: &str, answer: &Stored) -> usize {
     answer.body.len() + key.len() + CACHE_ITEM_BYTES
 }
 
-// One request's turn to make an answer (`Store::making`).
+// one request's turn to build an answer (`Store::making`)
 pub struct Making<'a> {
     store: &'a Store,
     key: String,
@@ -78,14 +72,14 @@ pub struct Making<'a> {
 
 impl Drop for Making<'_> {
     fn drop(&mut self) {
-        // the requests already waiting keep the turn they hold; one that comes later finds the answer kept
+        // waiters keep their turn; later requests find the answer cached
         self.store.making.lock().unwrap_or_else(std::sync::PoisonError::into_inner).remove(&self.key);
     }
 }
 
 pub struct Store {
     inner: Mutex<Inner>,
-    // the answers being made now, each with the turn the requests for it take
+    // answers being built, each with its turn lock
     making: Mutex<HashMap<String, std::sync::Arc<tokio::sync::Mutex<()>>>>,
     bytes_max: usize,
     answer_bytes_max: usize,
@@ -96,14 +90,13 @@ impl Store {
         Store { inner: Mutex::new(Inner::default()), making: Mutex::default(), bytes_max, answer_bytes_max }
     }
 
-    // The turn to make the answer of a key: held by one request at a time, so the ones that wait
-    // find the answer kept when their turn comes. Given back when dropped, whatever happened.
+    // One request builds a key at a time, so waiters find it cached. Released on drop, whatever happened.
     pub async fn making(&self, key: &str) -> Making<'_> {
         let turn = self.making.lock().unwrap_or_else(std::sync::PoisonError::into_inner).entry(key.to_string()).or_default().clone();
         Making { store: self, key: key.to_string(), _turn: turn.lock_owned().await }
     }
 
-    // The answer kept under the key, while its time has not ended.
+    // only while unexpired
     pub fn get(&self, key: &str, now: Instant) -> Option<Stored> {
         let mut inner = self.inner.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
         if inner.items.get(key).is_some_and(|item| item.expires <= now) {
@@ -118,9 +111,7 @@ impl Store {
         Some(found)
     }
 
-    // A route's answer, kept and handed back as kept. `answer_bytes_max` limits the body as the
-    // route made it (before gzip), so whether an answer is kept does not depend on how well it
-    // compresses; one larger is handed back plain and not kept, and the call is answered all the same.
+    // `answer_bytes_max` limits the pre-gzip body, so caching doesn't depend on compressibility; larger: returned plain, not cached, still answered.
     pub fn put(&self, key: String, content_type: Option<HeaderValue>, body: Bytes, is_json: bool, ttl_sec: u64, now: Instant) -> Stored {
         if body.len() > self.answer_bytes_max {
             return Stored { content_type, body, is_gzip: false };
@@ -144,8 +135,7 @@ impl Store {
         kept
     }
 
-    // The answers whose time has ended are dropped, so one never asked for again does not stay.
-    // How many answers are kept, and what they take of the limit.
+    // Drops expired answers first (unrequested ones don't linger). Returns (count, bytes).
     pub fn held(&self) -> (usize, usize) {
         let inner = self.inner.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
         (inner.items.len(), inner.bytes)
@@ -183,15 +173,14 @@ mod tests {
         assert_eq!(body(&store, "a", start + Duration::from_secs(59)), Some("one".to_string()));
         assert_eq!(body(&store, "a", start + Duration::from_secs(60)), None);
         assert_eq!(body(&store, "other", start), None);
-        // kept again under the same key, it is the new one
+        // re-put under same key replaces
         put(&store, "a", b"two", 60, start);
         put(&store, "a", b"three", 60, start);
         assert_eq!(body(&store, "a", start), Some("three".to_string()));
         assert_eq!(store.held().1, size("a", &plain(b"three")));
     }
 
-    // A JSON answer that compresses is kept once, as gzip: a caller that reads gzip is sent it as
-    // kept, any other the same body decompressed, and only the gzip counts against the limit.
+    // Compressible JSON kept once as gzip: gzip callers get it as is, others decompressed; only gzip counts toward the limit.
     #[test]
     fn a_json_answer_is_kept_once_as_gzip() {
         let (store, start) = (Store::new(CACHE_TEST_BYTES_MAX, CACHE_TEST_BYTES_MAX), Instant::now());
@@ -205,11 +194,11 @@ mod tests {
         assert!(read == json && kept.plain().unwrap() == json && made.gzip() == Some(gzip.clone()) && kept.content_type == content_type);
         assert_eq!(store.held().1, gzip.len() + "a".len() + CACHE_ITEM_BYTES);
         assert!(gzip.len() < json.len());
-        // not JSON, or too small to compress: kept as made
+        // not JSON or too small: kept as made
         store.put("b".to_string(), None, json.clone(), false, 60, start);
         store.put("c".to_string(), content_type, Bytes::from_static(b"{}"), true, 60, start);
         assert!(store.get("b", start).unwrap().gzip().is_none() && store.get("c", start).unwrap().plain().unwrap() == Bytes::from_static(b"{}"));
-        // the limit of one answer is its size as made: past it, handed back plain and not kept
+        // per-answer limit is on size as made: over it, returned plain, not cached
         let small = Store::new(CACHE_TEST_BYTES_MAX, json.len() - 1);
         let handed = small.put("a".to_string(), None, json.clone(), true, 60, start);
         assert!(handed.gzip().is_none() && handed.plain().unwrap() == json && small.get("a", start).is_none());
@@ -224,11 +213,11 @@ mod tests {
         for key in ["a", "b"] {
             put(&store, key, b"xxxx", 60, start);
         }
-        // `a` is used, so `b` is the one used longest ago when a third comes
+        // `a` used, so `b` is LRU when a third comes
         assert!(body(&store, "a", start).is_some());
         put(&store, "c", b"xxxx", 60, start);
         assert_eq!((body(&store, "a", start).is_some(), body(&store, "b", start).is_some(), body(&store, "c", start).is_some()), (true, false, true));
-        // an answer larger than one may be is not kept
+        // over per-answer size: not cached
         put(&store, "d", b"xxxxx", 60, start);
         assert_eq!(body(&store, "d", start), None);
     }

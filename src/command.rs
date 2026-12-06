@@ -1,13 +1,10 @@
-// The words a program is started with, and how it answers on the command line: as text for a
-// person, or with `--json` as one JSON object on stdout for an agent (`electron guide errors`).
-// A problem is a line of text wherever it is raised; with `--json` it is sent with what the line
-// already says of where it is (file, key, topic), read here from the line's own wording.
+// Command words and CLI output: text, or `--json` = one JSON object on stdout for an agent (`electron guide errors`).
+// Problems are text lines everywhere; `--json` adds the place (file, key, topic) parsed here from the line's wording.
 
 use serde_json::{json, Value};
 
-use crate::constant::{ACCESS_KEY, COMMAND_CORE, COMMAND_FORMAT, COMMAND_FORMAT_CHECK, COMMAND_GUIDE, COMMAND_JSON, COMMAND_NEW, COMMAND_NEW_POSTGRES_URL, COMMAND_SCHEMA_PLAN, COMMAND_TEST, ENV_APP_KEY_PREFIX, ENV_CONSTANT_KEY_PREFIX, ENV_FILE, ENV_KEY_PREFIX, API_FILE, API_METHOD};
+use crate::constant::{ACCESS_KEY, COMMAND_CORE, COMMAND_FORMAT, COMMAND_FORMAT_CHECK, COMMAND_GUIDE, COMMAND_JSON, COMMAND_NEW, COMMAND_NEW_POSTGRES_URL, COMMAND_SCHEMA_PLAN, COMMAND_TEST, APP_KEY_PREFIX, ENV_FILE, ENV_KEY_PREFIX, JOB_KEY_PREFIX, SETTINGS_FILE, TUNABLE, API_FILE, API_METHOD};
 
-// What a start was asked to do.
 pub enum Word {
     Serve,
     SchemaPlan,
@@ -18,17 +15,16 @@ pub enum Word {
     New { folder: String, postgres_url: Option<String> },
 }
 
-// The words after the program's name, `--json` left out (it may stand anywhere).
+// `--json` dropped (it may stand anywhere)
 fn words() -> Vec<String> {
     std::env::args().skip(1).filter(|word| word != COMMAND_JSON).collect()
 }
 
-// Whether the answer is one JSON object on stdout.
 pub fn is_json() -> bool {
     std::env::args().skip(1).any(|word| word == COMMAND_JSON)
 }
 
-// The words read, or why they are refused. Each command takes exactly the words it names.
+// each command takes exactly the words it names
 pub fn read() -> Result<Word, String> {
     let words = words();
     let is_json = is_json();
@@ -41,7 +37,7 @@ pub fn read() -> Result<Word, String> {
         Some(COMMAND_FORMAT) => match words.get(1).map(String::as_str) {
             None => (Word::Format { is_check: false }, None),
             Some(COMMAND_FORMAT_CHECK) => (Word::Format { is_check: true }, more(COMMAND_FORMAT, 2, "it takes one word at most")),
-            Some(other) => return Err(format!("'{other}' is not a word of '{COMMAND_FORMAT}': none to lay out the three files, or '{COMMAND_FORMAT_CHECK}' to change nothing and fail when one is not in layout")),
+            Some(other) => return Err(format!("'{other}' is not a word of '{COMMAND_FORMAT}': none to lay out the JSON files, or '{COMMAND_FORMAT_CHECK}' to change nothing and fail when one is not in layout")),
         },
         Some(COMMAND_TEST) => (Word::Test, more(COMMAND_TEST, 1, "it takes none")),
         Some(COMMAND_NEW) => {
@@ -56,7 +52,7 @@ pub fn read() -> Result<Word, String> {
                 Some(_) => (Word::New { folder: folder.clone(), postgres_url: None }, more(COMMAND_NEW, 2, &usage)),
             }
         }
-        Some(other) => return Err(format!("'{other}' is not a command: start with no word to serve, with '{COMMAND_SCHEMA_PLAN}' to see what a start would change in the database, with '{COMMAND_CORE}' to see what every project inherits, with '{COMMAND_GUIDE}' to read how a project is built, with '{COMMAND_FORMAT}' to lay out the three JSON files, with '{COMMAND_TEST}' to run the project's tests.json, or with '{COMMAND_NEW} <folder>' to make a project")),
+        Some(other) => return Err(format!("'{other}' is not a command: start with no word to serve, with '{COMMAND_SCHEMA_PLAN}' to see what a start would change in the database, with '{COMMAND_CORE}' to see what every project inherits, with '{COMMAND_GUIDE}' to read how a project is built, with '{COMMAND_FORMAT}' to lay out the JSON files, with '{COMMAND_TEST}' to run the project's tests.json, or with '{COMMAND_NEW} <folder>' to make a project")),
     };
     if let Some(extra) = extra {
         return Err(extra);
@@ -67,10 +63,7 @@ pub fn read() -> Result<Word, String> {
     Ok(word)
 }
 
-// What `electron core` prints: with no word, Electron's three files and statements whole; with
-// `routes`, one line per route (key, id, who may call, its work, `off` when switched off); with a
-// route's key, its entry (its `access` in it) and its statement; with a table's name, the table and
-// the `access` of each route that names it. Or why the word is none of these.
+// no word: Electron's three files and statements whole; `routes`: one line per route (key, id, who, work, `off`); a route key: its entry (with `access`) and statement; a table: it and each naming route's `access`
 pub fn core(word: Option<&str>) -> Result<String, String> {
     use crate::constant::{META_FILE, ROUTE_FOLDER, SCHEMA_FILE};
     use crate::core::{API, META, SCHEMA, STATEMENT};
@@ -82,7 +75,7 @@ pub fn core(word: Option<&str>) -> Result<String, String> {
     let line = |key: &str, value: &Value| format!("{}: {}", Value::from(key), compact(value));
     let Some(word) = word else {
         let mut parts: Vec<String> = [(SCHEMA_FILE, SCHEMA), (API_FILE, API), (META_FILE, META)].iter().map(|(name, text)| format!("# {name}: what Electron {version} holds, which every project inherits\n{}\n", text.trim_end())).collect();
-        // and the statements of its routes in SQL, each under the name its entry gives as `sql`
+        // each under its entry's `sql` name
         parts.extend(STATEMENT.iter().map(|(name, text)| format!("# {name}.sql: the statement of the route of Electron's whose entry names it\n{}\n", text.trim_end())));
         return Ok(parts.join("\n"));
     };
@@ -118,9 +111,7 @@ pub fn core(word: Option<&str>) -> Result<String, String> {
 
 const CORE_ROUTES: &str = "routes";
 
-// The first line of every command but `guide` (whose output is the guide itself), on stderr in
-// every form, so `--json` keeps stdout for its object: the version that runs, and where the rules
-// of a project are, for an agent meeting a project it did not make.
+// on stderr always (keeps stdout for `--json`): running version and where a project's rules are. Not for `guide` (its output is the guide)
 pub fn introduce() {
     if words().first().is_some_and(|word| word == COMMAND_GUIDE) {
         return;
@@ -128,8 +119,7 @@ pub fn introduce() {
     eprintln!("electron {}: this project's rules are in 'electron {COMMAND_GUIDE}'", env!("CARGO_PKG_VERSION"));
 }
 
-// A line the program says as it goes: on stdout, or on stderr when stdout is kept for the JSON
-// answer; never under `electron test`, whose output is its results.
+// stdout, or stderr when stdout is kept for JSON; silent under `electron test` (its output is its results)
 pub fn say(line: &str) {
     if words().first().is_some_and(|word| word == COMMAND_TEST) {
         return;
@@ -141,17 +131,15 @@ pub fn say(line: &str) {
     }
 }
 
-// The JSON answer, printed on stdout as one line.
 pub fn answer(value: &Value) {
     println!("{value}");
 }
 
-// Prints every problem, one per line (with `--json`, one object), and ends the process.
+// one per line (`--json`: one object), then exit
 pub fn stop(messages: &[String]) -> ! {
     stop_with(messages, STOP_EXIT_CODE)
 }
 
-// The same, ending with this exit code.
 pub fn stop_with(messages: &[String], code: i32) -> ! {
     if is_json() {
         answer(&refused(&messages.iter().map(|message| Problem::read(message)).collect::<Vec<_>>()));
@@ -163,18 +151,13 @@ pub fn stop_with(messages: &[String], code: i32) -> ! {
     std::process::exit(code)
 }
 
-// what a refused command ends with
 const STOP_EXIT_CODE: i32 = 1;
 
-// What a refused command answers with `--json`.
 pub fn refused(problems: &[Problem]) -> Value {
     json!({"ok": false, "problems": problems.iter().map(Problem::json).collect::<Vec<_>>()})
 }
 
-// One problem with what its line says of its place: the file (`'api.json': ...`, `.env line 3: ...`),
-// the key in it (`'GET /x': ...`, `table 'task' ...`, a setting), and the guide's topic (`see
-// 'electron guide code'`, an entry's `access`, else the file's). What is not said is null; the message keeps every
-// word but the file and key it starts with.
+// file (`'api.json': ...`, `.env line 3: ...`), key (`'GET /x': ...`, `table 'task' ...`, a setting), guide topic (`see 'electron guide code'`, `access`, else the file's). Unsaid: null; message keeps every word but the leading file and key
 pub struct Problem {
     pub file: Option<String>,
     pub key: Option<String>,
@@ -184,16 +167,16 @@ pub struct Problem {
 
 const TOPIC_POINTER: &str = "see 'electron guide ";
 const KEY_TABLE: &str = "table '";
-// a problem of an entry's `access` (`access.rs`), said after the route's key
+// said after the route key (`access.rs`)
 const KEY_ACCESS: &str = "'access': ";
-// a setting's problem said without its file: by the key it names
+// setting problems name no file, only the key
 const SETTING_WORDING: [&str; 3] = ["missing key '", "unknown key '", "key '"];
 
 impl Problem {
     pub fn read(line: &str) -> Problem {
         let mut rest = line;
         let mut file = None;
-        // a file first, quoted or not, followed by `: ` (or by ` ` for `.env line 3`)
+        // file first, quoted or not, then `: ` (or ` ` for `.env line 3`)
         let (first, after) = match rest.strip_prefix('\'') {
             Some(quoted) => quoted.split_once('\'').unwrap_or(("", rest)),
             None => rest.find([' ', ':']).map(|at| (&rest[..at], &rest[at..])).unwrap_or(("", rest)),
@@ -213,18 +196,22 @@ impl Problem {
         } else if let Some(table) = rest.strip_prefix(KEY_TABLE).and_then(|table| table.split_once('\'')) {
             key = Some(table.0.to_string());
         }
-        if file.is_none() {
-            // a setting: its key named first, or the first quoted word one of the setting prefixes
-            let quoted = SETTING_WORDING.iter().find_map(|wording| rest.strip_prefix(wording)).or_else(|| rest.strip_prefix('\'').filter(|word| [ENV_KEY_PREFIX, ENV_CONSTANT_KEY_PREFIX, ENV_APP_KEY_PREFIX].iter().any(|prefix| word.starts_with(prefix))));
-            if let Some((setting, _)) = quoted.and_then(|word| word.split_once('\'')) {
-                file = Some(ENV_FILE.to_string());
-                key = Some(setting.to_string());
-            } else if key.as_deref().is_some_and(is_route) {
-                // a route's problem found after its file was read (its work made ready)
-                file = Some(API_FILE.to_string());
-            }
+        let is_settings = file.as_deref().is_none_or(|file| [ENV_FILE, SETTINGS_FILE].contains(&file));
+        // setting: named after a wording (`missing key '…'`), or quoted first
+        let quoted = SETTING_WORDING.iter().find_map(|wording| rest.strip_prefix(wording)).or_else(|| rest.strip_prefix('\'').filter(|word| word.split_once('\'').is_some_and(|(word, _)| is_setting(word))));
+        if let Some((setting, _)) = quoted.filter(|_| is_settings).and_then(|word| word.split_once('\'')) {
+            // unnamed: a secret's file, else settings.json (an `app_` key may be in either: settings.json, where most are)
+            file.get_or_insert_with(|| if setting.starts_with(ENV_KEY_PREFIX) { ENV_FILE } else { SETTINGS_FILE }.to_string());
+            key = Some(setting.to_string());
+        } else if file.is_none() {
+            // a setting named before its problem (`'job_x': 'hourly' is no schedule`), or a route problem found after reading (work made ready)
+            file = match key.as_deref() {
+                Some(named) if is_setting(named) => Some(if named.starts_with(ENV_KEY_PREFIX) { ENV_FILE } else { SETTINGS_FILE }.to_string()),
+                Some(named) if is_route(named) => Some(API_FILE.to_string()),
+                _ => None,
+            };
         }
-        // an entry's `access` is a topic of its own within its file
+        // an entry's `access` is its own topic
         let topic = match line.split_once(TOPIC_POINTER).and_then(|(_, after)| after.split_once('\'')) {
             Some((topic, _)) => Some(topic.to_string()),
             None if rest.starts_with(KEY_ACCESS) => Some(ACCESS_KEY.to_string()),
@@ -238,7 +225,10 @@ impl Problem {
     }
 }
 
-// `METHOD /path`, as an entry's key is written
+fn is_setting(key: &str) -> bool {
+    [ENV_KEY_PREFIX, APP_KEY_PREFIX, JOB_KEY_PREFIX].iter().any(|prefix| key.starts_with(prefix)) || crate::load::SERVER.contains(&key) || TUNABLE.iter().any(|tunable| tunable.name == key)
+}
+
 fn is_route(key: &str) -> bool {
     key.split_once(' ').is_some_and(|(method, path)| API_METHOD.contains(&method) && path.starts_with('/'))
 }
@@ -251,7 +241,6 @@ mod tests {
         Problem::read(line).json()
     }
 
-    // `electron core <word>`: an index of the routes, one route, one table, or the kinds of word
     #[test]
     fn core_answers_one_route_one_table_or_the_index() {
         let index = core(Some(CORE_ROUTES)).unwrap();
@@ -263,19 +252,23 @@ mod tests {
         assert!(core(Some("GET /my/profile")).unwrap().lines().nth(1).is_some_and(|line| line.starts_with(r#""GET /my/profile": {"id": 9,"#) && line.ends_with(r#", "access": {"users": {"blocked_column": ["password"]}}}"#)));
         let table = core(Some("users")).unwrap();
         assert!(table.starts_with("# schema.json: table users\n{\n  \"users\": {") && table.contains("\n# api.json: the routes whose access reaches it (5)\n\"GET /private/user-read\": {\"access\": {\"users\": "), "{table}");
-        assert_eq!(core(Some("nope")).unwrap_err(), "'nope' is no word of 'core': 'routes' (one line per route), a route's key in quotes (\"GET /my/profile\"), or a table (users, log_api, message, test)");
+        assert_eq!(core(Some("nope")).unwrap_err(), "'nope' is no word of 'core': 'routes' (one line per route), a route's key in quotes (\"GET /my/profile\"), or a table (users, log_api, job_run, message, test)");
         assert!(core(None).unwrap().starts_with("# schema.json: what Electron "));
     }
 
-    // what a problem line says of its place becomes its fields, and no word is lost
+    // place becomes fields, no word lost
     #[test]
     fn a_problem_line_is_read_into_its_place() {
         assert_eq!(read("'api.json': 'GET /x': input must be an object of the values a caller may send ({} for none)"), json!({"file": "api.json", "key": "GET /x", "message": "input must be an object of the values a caller may send ({} for none)", "topic": "routes"}));
         assert_eq!(read("'api.json': 'GET /x': code 'y' is not a route of this program (see 'electron guide code')"), json!({"file": "api.json", "key": "GET /x", "message": "code 'y' is not a route of this program (see 'electron guide code')", "topic": "code"}));
         assert_eq!(read("'schema.json': table 'task' has no column"), json!({"file": "schema.json", "key": "task", "message": "table 'task' has no column", "topic": "schema"}));
         assert_eq!(read("'api.json': 'GET /my/profile': 'access': table 'users' has no column 'x'"), json!({"file": "api.json", "key": "GET /my/profile", "message": "'access': table 'users' has no column 'x'", "topic": "access"}));
-        assert_eq!(read("missing key 'config_postgres_url'"), json!({"file": ".env", "key": "config_postgres_url", "message": "missing key 'config_postgres_url'", "topic": "settings"}));
-        assert_eq!(read("'constant_read_limit_max' must be a whole number from 1 to 10000 (rows), got '0'"), json!({"file": ".env", "key": "constant_read_limit_max", "message": "'constant_read_limit_max' must be a whole number from 1 to 10000 (rows), got '0'", "topic": "settings"}));
+        assert_eq!(read(".env: missing key 'config_postgres_url'"), json!({"file": ".env", "key": "config_postgres_url", "message": "missing key 'config_postgres_url'", "topic": "settings"}));
+        assert_eq!(read("'config_token_secret_key' must be at least 32 characters, got 5"), json!({"file": ".env", "key": "config_token_secret_key", "message": "'config_token_secret_key' must be at least 32 characters, got 5", "topic": "settings"}));
+        assert_eq!(read("'read_limit_max' must be a whole number from 1 to 10000 (rows), got 0"), json!({"file": "settings.json", "key": "read_limit_max", "message": "'read_limit_max' must be a whole number from 1 to 10000 (rows), got 0", "topic": "settings"}));
+        assert_eq!(read("settings.json: unknown key 'read_limit_mx': Electron's are"), json!({"file": "settings.json", "key": "read_limit_mx", "message": "unknown key 'read_limit_mx': Electron's are", "topic": "settings"}));
+        assert_eq!(read("'job_sales_sync': 'hourly' is no schedule"), json!({"file": "settings.json", "key": "job_sales_sync", "message": "'hourly' is no schedule", "topic": "settings"}));
+        assert_eq!(read("'app_storage_key' is written in both .env and settings.json"), json!({"file": "settings.json", "key": "app_storage_key", "message": "'app_storage_key' is written in both .env and settings.json", "topic": "settings"}));
         assert_eq!(read(".env line 3: expected key=value"), json!({"file": ".env", "key": null, "message": "line 3: expected key=value", "topic": "settings"}));
         assert_eq!(read("'sql/old.sql' is used by no route"), json!({"file": "sql/old.sql", "key": null, "message": "'sql/old.sql' is used by no route", "topic": "sql"}));
         assert_eq!(read("meta.json: not a valid JSON object: EOF while parsing"), json!({"file": "meta.json", "key": null, "message": "not a valid JSON object: EOF while parsing", "topic": "meta"}));

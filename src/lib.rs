@@ -1,7 +1,5 @@
-// Electron as a library: the server, started by a program. The program `electron` (`main.rs`)
-// starts it with no code of a project, for a project that is files only; a project with routes
-// in code or jobs is a program of its own that declares them and starts the same server. What
-// such a program may use is `project.rs`, public here at the root, and nothing else is.
+// Electron as a library. `electron` (`main.rs`) starts it for files-only projects; a project with code is its own program
+// starting the same server. Its only public surface is `project.rs`, re-exported here.
 
 mod command;
 mod config;
@@ -10,6 +8,7 @@ mod core;
 mod format;
 mod function;
 mod guide;
+mod job;
 mod load;
 mod new;
 mod postgres;
@@ -21,7 +20,7 @@ mod start;
 mod test;
 
 pub use project::{Answer, Call, Failure, Job, Postgres, Project, StatusCode, User};
-// what a project's code touches of these two is the version Electron itself is built with
+// re-exported so project code uses Electron's exact versions
 pub use serde_json;
 pub use tokio_postgres;
 
@@ -32,15 +31,15 @@ use std::sync::Arc;
 
 use deadpool_postgres::Pool;
 
-// What every request shares.
+// shared by every request
 pub(crate) struct AppState {
     pub config: config::Config,
-    // the project's own settings, by their key (`app_...`): read by its code, never sent or printed
+    // `app_...` settings: read by project code, never sent or printed
     pub setting: std::collections::HashMap<String, String>,
-    // the names of the project's jobs, for the monitor
-    pub job: Vec<String>,
+    // jobs, their schedules and the runs going (`function/job.rs`)
+    pub job: function::job::Registry,
     pub pool: Pool,
-    // what `GET /health` asks Postgres on, apart from `pool` (POSTGRES_HEALTH_POOL_SIZE)
+    // `GET /health` pool, separate from `pool` (POSTGRES_HEALTH_POOL_SIZE)
     pub health: Pool,
     pub buffer: buffer::Buffer,
     pub shared: Arc<postgres::Shared>,
@@ -48,25 +47,25 @@ pub(crate) struct AppState {
     pub api: middleware::Api,
     pub signup_role: Vec<i16>,
     pub openapi: response::Kept,
-    // what `GET /info` answers: the same for every caller until the next start
+    // `GET /info` answer: fixed until next start
     pub info: response::Kept,
-    // every page by its name, and every static file by its path (`function/page.rs`)
+    // pages by name, static files by path (`function/page.rs`)
     pub page: std::collections::HashMap<String, response::Kept>,
     pub file: std::collections::HashMap<String, response::Kept>,
     pub rate_limit_counters: middleware::RateLimitCounters,
-    // when this server last ended each user's tokens (`token::Ended`)
+    // per-user token cutoff (`token::Ended`)
     pub ended: function::token::Ended,
     pub log: log::Buffer,
-    // the tables each read route may reach, by the route's key
+    // tables each read route may reach, by route key
     pub read: std::collections::HashMap<&'static str, read::Tables>,
     pub users: access::Users,
-    // the tables each object write route takes, by the route's key
+    // tables each object write route takes, by route key
     pub write: object::Writables,
     pub cache: cache::Store,
     pub cors: middleware::Cors,
-    // when the server started, for the monitor
+    // for the monitor
     pub started: std::time::Instant,
-    // the memory held over time, where the system says it
+    // memory over time, where the OS reports it
     pub memory: monitor::MemoryHistory,
 }
 

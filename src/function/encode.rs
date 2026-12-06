@@ -1,17 +1,13 @@
-// Writes Postgres values straight from the bytes the server sent into JSON bytes: no value is
-// built in between, so a page of rows costs one pass over the data, and Postgres does not spend
-// its time making JSON. Two styles:
-// - `Style::Api`, what a route answers: the JSON Postgres itself would write for the row
-//   (`row_to_json`): every number a number, json and jsonb as they are, a time in UTC.
-// - `Style::Page`, what PgWeb's page shows: whole numbers as text beyond what a browser keeps
-//   exactly, numeric as text, json as its text.
+// Postgres binary values -> JSON bytes in one pass, no intermediate values; Postgres builds no JSON.
+// `Style::Api` (routes): as `row_to_json` writes it: numbers as numbers, json/jsonb as is, times in UTC.
+// `Style::Page` (PgWeb): integers beyond browser precision, and numeric, as text; json as its text.
 
 use std::io::Write;
 
 use tokio_postgres::types::{FromSql, Kind, Type};
 use tokio_postgres::Row;
 
-// 2^53 - 1: the largest whole number a browser's JSON.parse keeps exactly.
+// 2^53 - 1: largest integer JSON.parse keeps exactly.
 const INT_SAFE_MAX: i64 = 9_007_199_254_740_991;
 const DAYS_FROM_1970_TO_2000: i64 = 10_957;
 const MICROS_PER_DAY: i64 = 86_400_000_000;
@@ -20,7 +16,7 @@ const NUMERIC_NAN: u16 = 0xC000;
 const NUMERIC_INFINITY: u16 = 0xD000;
 const NUMERIC_NEGATIVE_INFINITY: u16 = 0xF000;
 
-// Any column's value as the bytes the server sent, or None for NULL.
+// None: NULL.
 pub struct Raw<'a>(pub Option<&'a [u8]>);
 
 impl<'a> FromSql<'a> for Raw<'a> {
@@ -101,7 +97,7 @@ fn shape(type_: &Type) -> Option<Shape> {
     })
 }
 
-// A type this file can write; any other is cast to text in SQL before it gets here.
+// Any other type is cast to text in SQL before it gets here.
 pub fn is_known(type_: &Type) -> bool {
     column(type_).is_some()
 }
@@ -113,14 +109,14 @@ fn column(type_: &Type) -> Option<Column> {
     }
 }
 
-// The columns of one result, worked out once; then every row is written with no lookup.
+// Per-result column setup done once; rows written with no lookup.
 pub struct Writer {
     columns: Vec<Column>,
     style: Style,
 }
 
 impl Writer {
-    // None when a column has a type this file cannot write.
+    // None: a column type it cannot write.
     pub fn new(columns: &[tokio_postgres::Column], style: Style) -> Option<Writer> {
         columns.iter().map(|one| column(one.type_())).collect::<Option<Vec<Column>>>().map(|columns| Writer { columns, style })
     }
@@ -133,7 +129,6 @@ impl Writer {
         }
     }
 
-    // The first `count` columns of the row as a JSON array.
     pub fn row_array(&self, out: &mut Vec<u8>, row: &Row, count: usize) {
         out.push(b'[');
         for index in 0..count {
@@ -145,7 +140,7 @@ impl Writer {
         out.push(b']');
     }
 
-    // Each name as an object's key (`"name":`), made once for every row of a result.
+    // `"name":` built once per result.
     pub fn keys(names: &[String]) -> Vec<Vec<u8>> {
         names
             .iter()
@@ -158,7 +153,6 @@ impl Writer {
             .collect()
     }
 
-    // The row as a JSON object, with the keys `keys` made.
     pub fn row_keyed(&self, out: &mut Vec<u8>, row: &Row, keys: &[Vec<u8>]) {
         out.push(b'{');
         for (index, key) in keys.iter().enumerate() {
@@ -171,7 +165,6 @@ impl Writer {
         out.push(b'}');
     }
 
-    // The row as a JSON object, keyed by `names`.
     pub fn row_object(&self, out: &mut Vec<u8>, row: &Row, names: &[String]) {
         out.push(b'{');
         for (index, name) in names.iter().enumerate() {
@@ -198,7 +191,7 @@ fn one(out: &mut Vec<u8>, style: Style, shape: Shape, raw: &[u8]) {
         Shape::Numeric => numeric(out, style, raw),
         Shape::Text => string(out, raw),
         Shape::Char => string(out, &raw[..1]),
-        // jsonb arrives as a version byte and then its text; an answer holds it as it is, the page shows its text
+        // jsonb: a version byte then text; Api passes it as is, Page shows the text
         Shape::Json if style == Style::Api => out.extend_from_slice(raw),
         Shape::Jsonb if style == Style::Api => out.extend_from_slice(&raw[1..]),
         Shape::Json => string(out, raw),
@@ -271,8 +264,7 @@ fn whole(out: &mut Vec<u8>, style: Style, value: i64) {
     }
 }
 
-// The fewest digits that read back as the same value. A very large or very small one is written
-// with an exponent (1e20, not twenty-one digits), which every JSON reader takes.
+// Shortest round-trip digits; exponent for very large/small (1e20), which every JSON reader takes.
 fn shortest<T: std::fmt::Display + std::fmt::LowerExp>(value: T, size: f64) -> String {
     if size == 0.0 || (1e-5..1e16).contains(&size.abs()) {
         value.to_string()
@@ -281,7 +273,7 @@ fn shortest<T: std::fmt::Display + std::fmt::LowerExp>(value: T, size: f64) -> S
     }
 }
 
-// JSON has no NaN or infinity: the page shows null, an answer names them as Postgres does.
+// No NaN/infinity in JSON: Page null, Api names them as Postgres does.
 fn float(out: &mut Vec<u8>, style: Style, value: f64, text: String) {
     if value.is_finite() {
         out.extend_from_slice(text.as_bytes());
@@ -292,9 +284,8 @@ fn float(out: &mut Vec<u8>, style: Style, value: f64, text: String) {
     }
 }
 
-// The exact decimal text. The page shows it in quotes (a number would be rounded by the browser);
-// an answer holds it as a number, every digit kept, and names what is not a number.
-// The server sends the digits in groups of four (base 10000), with the position of the first group.
+// Exact decimal: Page quoted (browser would round), Api a number with every digit, non-numbers named.
+// Wire: base-10000 digit groups with the first group's weight.
 fn numeric(out: &mut Vec<u8>, style: Style, raw: &[u8]) {
     let field = |index: usize| u16::from_be_bytes([raw[index * 2], raw[index * 2 + 1]]);
     let (count, weight, sign, scale) = (field(0) as usize, field(1) as i16 as i64, field(2), field(3) as usize);
@@ -336,7 +327,7 @@ fn numeric(out: &mut Vec<u8>, style: Style, raw: &[u8]) {
     }
 }
 
-// A JSON string from UTF-8 bytes: runs that need no escape are found and copied whole.
+// Runs needing no escape copied whole.
 pub fn string(out: &mut Vec<u8>, text: &[u8]) {
     out.push(b'"');
     let mut rest = text;
@@ -358,7 +349,7 @@ pub fn string(out: &mut Vec<u8>, text: &[u8]) {
     out.push(b'"');
 }
 
-// The bytes a JSON string cannot hold as they are: the quote, the backslash and the control characters.
+// Quote, backslash, control characters.
 const ESCAPED: [bool; 256] = {
     let mut escaped = [false; 256];
     let mut byte = 0;
@@ -390,7 +381,7 @@ fn uuid(out: &mut Vec<u8>, raw: &[u8]) {
     out.push(b'"');
 }
 
-// "YYYY-MM-DD HH:MM:SS" of a moment given in seconds since 1970, in UTC.
+// UTC "YYYY-MM-DD HH:MM:SS" from Unix seconds.
 pub fn utc_text(seconds: i64) -> String {
     let mut out = Vec::new();
     date(&mut out, seconds.div_euclid(86_400));
@@ -399,7 +390,7 @@ pub fn utc_text(seconds: i64) -> String {
     String::from_utf8(out).expect("digits and punctuation")
 }
 
-// YYYY-MM-DD from the days since 1970-01-01 (the civil calendar, by Howard Hinnant's algorithm).
+// From days since 1970-01-01 (Howard Hinnant's civil algorithm).
 fn date(out: &mut Vec<u8>, days: i64) {
     let shifted = days + 719_468;
     let era = shifted.div_euclid(146_097);
@@ -410,7 +401,7 @@ fn date(out: &mut Vec<u8>, days: i64) {
     let day = day_of_year - (153 * month_index + 2) / 5 + 1;
     let month = if month_index < 10 { month_index + 3 } else { month_index - 9 };
     let year = year_of_era + era * 400 + if month <= 2 { 1 } else { 0 };
-    // a year before 0 or past 9999 is rare: only then is it written the slow way
+    // years outside 0..=9999 are rare: only they take the slow path
     if (0..=9999).contains(&year) {
         digits(out, year, 4);
     } else {
@@ -422,8 +413,7 @@ fn date(out: &mut Vec<u8>, days: i64) {
     digits(out, day, 2);
 }
 
-// HH:MM:SS, with the fraction only when it is not zero: all six digits on the page, and in an
-// answer without the zeros at its end, as Postgres writes it.
+// Fraction only when non-zero: Page all six digits, Api trailing zeros trimmed as Postgres writes.
 fn time(out: &mut Vec<u8>, style: Style, micros: i64) {
     let (seconds, fraction) = (micros / 1_000_000, micros % 1_000_000);
     digits(out, seconds / 3600, 2);
@@ -440,7 +430,7 @@ fn time(out: &mut Vec<u8>, style: Style, micros: i64) {
     }
 }
 
-// A number that is not negative, in exactly `width` digits (zeros in front).
+// Non-negative, zero-padded to `width`.
 fn digits(out: &mut Vec<u8>, value: i64, width: usize) {
     let start = out.len();
     out.resize(start + width, b'0');
@@ -451,8 +441,7 @@ fn digits(out: &mut Vec<u8>, value: i64, width: usize) {
     }
 }
 
-// An array as nested JSON lists. The server sends the number of dimensions, each one's size,
-// then every element in order with its length (-1 for NULL).
+// Nested JSON lists. Wire: dimension count, each size, then elements with length (-1 NULL).
 fn array(out: &mut Vec<u8>, style: Style, shape: Shape, raw: &[u8]) {
     let number = |position: usize| i32::from_be_bytes(fixed(&raw[position..]));
     let dimensions = number(0) as usize;
@@ -501,7 +490,7 @@ mod tests {
         String::from_utf8(out).unwrap()
     }
 
-    // count, weight, sign, scale, then the digit groups
+    // count, weight, sign, scale, digit groups
     fn numeric_raw(weight: i16, sign: u16, scale: u16, groups: &[u16]) -> Vec<u8> {
         let mut raw = Vec::new();
         for field in [groups.len() as u16, weight as u16, sign, scale].iter().chain(groups) {
@@ -563,7 +552,7 @@ mod tests {
 
     #[test]
     fn arrays_are_nested_lists() {
-        // one dimension of three int4: 1, NULL, 3
+        // one dimension of int4: 1, NULL, 3
         let mut raw = Vec::new();
         for number in [1i32, 1, 23, 3, 1] {
             raw.extend_from_slice(&number.to_be_bytes());
@@ -581,7 +570,7 @@ mod tests {
         assert_eq!(out, b"[]");
     }
 
-    // What a route answers is the JSON Postgres itself writes for the value.
+    // Api output equals Postgres's own JSON for the value.
     #[test]
     fn an_answer_holds_numbers_as_numbers_and_json_as_it_is() {
         assert_eq!(styled(Style::Api, Shape::Int8, &i64::MIN.to_be_bytes()), "-9223372036854775808");

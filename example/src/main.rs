@@ -1,22 +1,18 @@
-// The example project's program: Electron, started with what this project adds in code. Its
-// files (`schema.json`, `api.json`, `meta.json`, `sql/`) are read from the folder
-// it is started in, as for any project.
+// The example project's program: Electron plus its code. `schema.json`, `api.json`, `meta.json`, `sql/` are read from the cwd, as for any project.
 
 mod job;
 mod route;
 
 fn main() {
     electron::Project::new()
-        // a setting of its own, required in `.env`: here the name written on every note it stores
+        // own setting, required in `settings.json` (or `.env` if it were a secret): the source written on each note
         .setting("app_note_source")
-        // the routes in code, each under the name its entry in `api.json` gives as `code`
+        // code routes, each under its `api.json` entry's `code` name
         .route("note_create", route::note::create)
         .route("note_import", route::note::import)
         .route("note_detail", route::note::detail)
         .route("note_download", route::note::download)
-        // a job, every this many seconds
-        .job("note_count", NOTE_COUNT_EVERY_SEC, job::note_count::run)
+        // a job, run as `settings.json`'s `job_note_count` says
+        .job("note_count", job::note_count::run)
         .start()
 }
-
-const NOTE_COUNT_EVERY_SEC: u64 = 60;

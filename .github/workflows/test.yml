@@ -1,5 +1,5 @@
 # Every push and pull request: build, then every test against a throwaway Postgres. A push to main
-# whose tests pass is then released when its version is new (docs/release.md).
+# whose tests pass is then released when its version is new (docs/internal/release.md).
 name: test
 on:
   push:
@@ -36,11 +36,6 @@ jobs:
           config_postgres_url=postgres://postgres:postgres@localhost:5432/electron_agent?sslmode=disable
           config_token_secret_key=0123456789abcdef0123456789abcdef
           config_root_user_password=password-for-tests
-          config_is_read_only=false
-          config_signup_role=2
-          config_is_behind_proxy=false
-          config_cors_origin=none
-          config_root_page=none
           SETTINGS
       - run: cargo clippy --release --all-targets
       - run: cargo build --release

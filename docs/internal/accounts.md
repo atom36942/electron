@@ -3,7 +3,7 @@
 ## Users (`src/function/users.rs`, `src/function/token.rs`)
 What a caller sees: `electron guide users`, `access`, `security`.
 - One `username` per `role`. Passwords 8 to 200 characters, Argon2id (`PASSWORD_HASH_*`) off the request threads; each hash holds `PASSWORD_HASH_MEMORY_KB` (19 MB), so `PASSWORD_HASH_CONCURRENT_MAX` (4) at once.
-- `/signup` only for `config_signup_role` (403 otherwise). Value formats are only `schema.json` checks (`users_email_format`, `users_mobile_format`, lengths), which the API page also checks; no route has its own format rule. `parent_id` is a plain number, unchecked.
+- `/signup` only for `signup_role` (403 otherwise). Value formats are only `schema.json` checks (`users_email_format`, `users_mobile_format`, lengths), which the API page also checks; no route has its own format rule. `parent_id` is a plain number, unchecked.
 - `/login`: 401 `wrong username or password` for unknown user and wrong password alike, after the same work; deactivated 403.
 - Tokens: JWT HS256 with `config_token_secret_key`, nothing stored; `{access_token, refresh_token, access_token_expires_at, refresh_token_expires_at}`; claims `id`, `type`, `role`, `permissions`, `iat`, `exp`. The short access token bounds how long `token` mode trusts stale claims.
 - `/token-refresh` (`is_token: false`; checks the refresh token itself) re-reads the user: deactivated 403; made before `password_changed_at` 401 `password changed: log in again`, before `session_ended_at` 401 `logged out: log in again` (`token::ended`).

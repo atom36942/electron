@@ -1,4 +1,4 @@
-// Makes the database match `schema.json`: what it holds is read, the gap is planned, then closed.
+// Makes the database match `schema.json`: read state, plan the gap, apply.
 
 use std::collections::{HashMap, HashSet};
 use std::time::{Duration, Instant};
@@ -10,7 +10,7 @@ use crate::constant::{POSTGRES_DATATYPE, POSTGRES_SCHEMA_LOCK_ID, POSTGRES_SCHEM
 use crate::postgres::described;
 use crate::postgres::schema::{index_name, parent_name, unique_name, Column, Identity, Schema, COLUMN_UPDATED_AT};
 
-// The guards a table can have, each a trigger of this name calling one of two functions.
+// guards: each a trigger of this name calling one of two functions
 const TRIGGER_UPDATED_AT_SET: &str = "electron_updated_at_set";
 const TRIGGER_TRUNCATE_DISABLED: &str = "electron_truncate_disabled";
 const TRIGGER_UPDATE_DISABLED: &str = "electron_update_disabled";
@@ -21,20 +21,17 @@ CREATE OR REPLACE FUNCTION electron_updated_at_set() RETURNS trigger LANGUAGE pl
 CREATE OR REPLACE FUNCTION electron_refuse() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RAISE EXCEPTION '%: %', TG_TABLE_NAME, TG_ARGV[0]; END $$;
 ";
 
-// The functions Electron makes in every database, written again at every start: the two of the
-// guards, and the one a statement refuses with (`electron_refuse(code, message)`, which shares
-// its name with the guards' and differs by what it takes: `response::refuse_function`).
+// Rewritten every start: the two guard functions and `electron_refuse(code, message)` (same name as a guard's, other args: `response::refuse_function`).
 fn functions() -> String {
     format!("{GUARD_FUNCTIONS}{}\n", crate::router::response::refuse_function())
 }
-// Electron writes this as the comment of every index, check and parent it creates. Only what
-// carries it is ever removed: one made by anything else is left alone, like every extra column
-// and table. A check's comment goes on with its SQL, the only way to see that the SQL changed.
+// Comment on every index, check, parent Electron makes. Only marked objects are ever removed; others (and extra columns/tables) left alone.
+// A check's comment includes its SQL: the only way to detect a changed check.
 const MARK: &str = "electron";
 const CHECK_MARK: &str = "electron: ";
-// on the rule that ties a row to its parent, with the parent's table: a tie to another table is replaced
+// on a parent FK, plus parent table: a tie to another table is replaced
 const PARENT_MARK: &str = "electron: parent ";
-// Empty tables made and removed during startup, to ask Postgres whether it accepts a piece of SQL.
+// empty tables made/dropped at startup to ask Postgres if it accepts some SQL
 const TRIAL_DEFAULT: &str = "electron_trial_default";
 const TRIAL_INDEX: &str = "electron_trial_index";
 const OF_TABLES: &str = "c.relnamespace = current_schema()::text::regnamespace AND c.relkind = 'r' AND c.relname::text = ANY($1)";
@@ -59,21 +56,20 @@ fn failed(error: tokio_postgres::Error) -> Vec<String> {
     vec![format!("postgres schema cannot be applied: {}", described(&error))]
 }
 
-// What the database holds, for the tables of the schema.
 struct State {
-    // the name Postgres itself uses for each datatype (timestamptz is 'timestamp with time zone')
+    // Postgres's own datatype names (timestamptz is 'timestamp with time zone')
     datatype_postgres: HashMap<String, String>,
     extensions: HashSet<String>,
     tables: HashSet<String>,
     columns: HashMap<(String, String), Existing>,
     primary_keys: HashMap<String, Vec<String>>,
-    // (table, index) -> (it is usable, its comment)
+    // (table, index) -> (valid, comment)
     indexes: HashMap<(String, String), (bool, Option<String>)>,
-    // (table, check) -> its comment
+    // (table, check) -> comment
     checks: HashMap<(String, String), Option<String>>,
-    // (table, the rule that ties it to a parent) -> its comment
+    // (table, parent FK) -> comment
     parents: HashMap<(String, String), Option<String>>,
-    // (table, guard) -> its argument
+    // (table, guard) -> argument
     triggers: HashMap<(String, String), String>,
 }
 
@@ -144,12 +140,12 @@ async fn state_read(client: &Client, schema: &Schema) -> Result<State, tokio_pos
     Ok(State { datatype_postgres, extensions, tables, columns, primary_keys, indexes, checks, parents, triggers })
 }
 
-// A column of the schema against the one the database holds; `None` when they agree.
+// `None` when they agree
 fn column_difference(state: &State, table_name: &str, column: &Column, existing: &Existing) -> Option<String> {
     if existing.datatype == state.datatype_postgres[&column.datatype] && existing.is_not_null == column.is_not_null && existing.identity == column.identity {
         return None;
     }
-    // shown in the schema's own words: 'timestamptz', not 'timestamp with time zone'
+    // in schema words: 'timestamptz', not 'timestamp with time zone'
     let existing_datatype = state.datatype_postgres.iter().find(|(_, postgres)| *postgres == &existing.datatype).map_or(existing.datatype.as_str(), |(datatype, _)| datatype.as_str());
     let text = |datatype: &str, is_not_null: bool, identity: Option<Identity>| {
         let identity = match identity {
@@ -167,9 +163,7 @@ fn column_difference(state: &State, table_name: &str, column: &Column, existing:
     ))
 }
 
-// The default as Postgres would store it: `1` on a smallint is kept as `'1'::smallint`. Asked of
-// Postgres itself with an empty trial table, so the comparison is exact, and SQL it does not accept
-// is found here.
+// Default as Postgres stores it (`1` on smallint -> `'1'::smallint`), asked via an empty trial table: exact compare, and bad SQL caught here.
 async fn default_stored(client: &Client, column: &Column, default: &str) -> Result<String, tokio_postgres::Error> {
     client.batch_execute(&format!("CREATE TEMP TABLE \"{TRIAL_DEFAULT}\" (value {} DEFAULT {default})", column.datatype)).await?;
     let stored = client.query_one(&format!("SELECT pg_get_expr(adbin, adrelid) FROM pg_attrdef WHERE adrelid = 'pg_temp.{TRIAL_DEFAULT}'::regclass"), &[]).await;
@@ -177,18 +171,16 @@ async fn default_stored(client: &Client, column: &Column, default: &str) -> Resu
     Ok(stored?.get(0))
 }
 
-// An index or a unique rule the file wants: its name, what builds it, and where the file wrote
-// SQL of its own (an `on`, a `where`) what it wrote and the same index on an empty trial table.
+// Wanted index/unique: name, build SQL, and for file-written SQL (`on`, `where`) that SQL plus the same index on a trial table.
 type Wanted = (String, String, Option<(String, String)>);
 
-// What closes the gap between the database and the schema.
 #[derive(Default)]
 struct Plan {
-    // run in one transaction
+    // one transaction
     statements: Vec<String>,
-    // then each new index is tried on an empty copy of its table: (what the schema wrote, the trial SQL)
+    // then each new index tried on an empty table copy: (schema SQL, trial SQL)
     index_trials: Vec<(String, String)>,
-    // after the transaction, built one by one without stopping writes: (name, SQL)
+    // after the transaction, built concurrently one by one: (name, SQL)
     indexes: Vec<(String, String)>,
     changed: Vec<String>,
     errors: Vec<String>,
@@ -206,7 +198,7 @@ async fn plan(client: &Client, schema: &Schema, state: &State) -> Result<Plan, t
         let quoted = |names: &[String]| names.iter().map(|name| format!("\"{name}\"")).collect::<Vec<_>>().join(", ");
         let key = |name: &str| (table_name.clone(), name.to_string());
 
-        // 1. the table and its columns
+        // 1. table and columns
         if !state.tables.contains(table_name) {
             let mut definitions: Vec<String> = table.column.iter().map(column_definition).collect();
             if !table.primary_key.is_empty() {
@@ -227,7 +219,7 @@ async fn plan(client: &Client, schema: &Schema, state: &State) -> Result<Plan, t
                         existing
                     }
                     (None, None) => {
-                        // Postgres cannot fill a new is_not_null column of rows that already exist
+                        // Postgres can't fill a new is_not_null column for existing rows
                         if column.is_not_null && column.default.is_none() && column.identity.is_none() {
                             if is_filled.is_none() {
                                 is_filled = Some(client.query_one(&format!("SELECT EXISTS (SELECT 1 FROM \"{table_name}\")"), &[]).await?.get::<_, bool>(0));
@@ -272,8 +264,7 @@ async fn plan(client: &Client, schema: &Schema, state: &State) -> Result<Plan, t
             }
         }
 
-        // 2. its unique rules and indexes: the wanted ones are built, Electron's others removed
-        // (each with its trial, so SQL Postgres does not accept is found before anything is applied)
+        // 2. unique rules and indexes: build wanted, drop Electron's others (each trialed first, so rejected SQL is found before applying)
         let only = |only: &Option<String>| only.as_ref().map(|only| format!(" WHERE ({only})")).unwrap_or_default();
         let unique = table.unique.iter().map(|unique| {
             let covered = format!("({}){}", quoted(&unique.column), only(&unique.only));
@@ -288,7 +279,7 @@ async fn plan(client: &Client, schema: &Schema, state: &State) -> Result<Plan, t
         let wanted: Vec<Wanted> = unique.chain(index).collect();
         for ((_, name), (is_valid, comment)) in state.indexes.iter().filter(|((table, _), _)| table == table_name) {
             let is_wanted = wanted.iter().any(|(wanted, _, _)| wanted == name);
-            // a build that was cut short leaves an index Postgres does not use: it is built again
+            // an interrupted build leaves an invalid index: rebuild
             if (is_wanted && !is_valid) || (!is_wanted && comment.as_deref() == Some(MARK)) {
                 plan.statements.push(format!("DROP INDEX \"{name}\""));
                 if !is_wanted {
@@ -311,7 +302,7 @@ async fn plan(client: &Client, schema: &Schema, state: &State) -> Result<Plan, t
             plan.index_trials.push((String::new(), format!("DROP TABLE pg_temp.\"{TRIAL_INDEX}\"")));
         }
 
-        // 3. its checks: a new one is added, one whose SQL changed is replaced, Electron's others removed
+        // 3. checks: add new, replace changed SQL, drop Electron's others
         for ((_, name), comment) in state.checks.iter().filter(|((table, _), _)| table == table_name) {
             let wanted = table.check.iter().find(|check| &check.name == name);
             let is_same = wanted.is_some_and(|check| comment.as_deref() == Some(&format!("{CHECK_MARK}{}", check.sql)));
@@ -332,7 +323,7 @@ async fn plan(client: &Client, schema: &Schema, state: &State) -> Result<Plan, t
             plan.changed.push(format!("check {table_name}.{}", check.name));
         }
 
-        // 4. its guards: the wanted ones are created, the others removed
+        // 4. guards: create wanted, drop others
         let has = |name: &str| table.column.iter().any(|column| column.name == name);
         let refuse = |when: &str, message: &str| (format!("{when} EXECUTE FUNCTION electron_refuse('{message}')"), message.to_string());
         let guards = [
@@ -356,8 +347,7 @@ async fn plan(client: &Client, schema: &Schema, state: &State) -> Result<Plan, t
             }
         }
     }
-    // 5. the parents, once every table is there: a new tie is added (Postgres reads the rows there
-    // are, and refuses when one names a parent that is not there), Electron's others removed
+    // 5. parents, once all tables exist: add new FK (Postgres validates existing rows), drop Electron's others
     for (table_name, table) in &schema.table {
         let wanted: Vec<(String, String, &str)> = table.parent.iter().map(|parent| (parent_name(table_name, &parent.column), format!("{PARENT_MARK}{}", parent.table), parent.column.as_str())).collect();
         for ((_, name), comment) in state.parents.iter().filter(|((table, _), _)| table == table_name) {
@@ -370,10 +360,9 @@ async fn plan(client: &Client, schema: &Schema, state: &State) -> Result<Plan, t
         for ((name, mark, column), parent) in wanted.iter().zip(&table.parent) {
             match state.parents.get(&(table_name.clone(), name.clone())).map(Option::as_deref) {
                 Some(Some(comment)) if comment == mark => continue,
-                // Electron's own tie to another table: removed above, and made again here
+                // Electron's own tie to another table: dropped above, recreated here
                 Some(Some(comment)) if comment.starts_with(PARENT_MARK) => {}
-                // a foreign key of this name that something else made: it is not Electron's to
-                // replace, and Postgres would refuse a second one of its name
+                // same-named FK made by something else: not ours to replace, and a second of the name is refused
                 Some(_) => {
                     plan.errors.push(format!("table '{table_name}' foreign key '{name}' was not made by Electron, and it has the name Electron gives the parent of column '{column}': rename it or drop it"));
                     continue;
@@ -389,24 +378,17 @@ async fn plan(client: &Client, schema: &Schema, state: &State) -> Result<Plan, t
     Ok(plan)
 }
 
-// Makes the database hold everything the schema lists, and returns what was changed.
-// - Added when missing: an extension, table, column, primary key, unique rule, index, check, parent,
-//   guard.
-// - Changed: a column renamed through `old_name`; a default set again; a check whose SQL changed.
-// - Removed: an index, unique rule, check or parent Electron made that the schema no longer lists; a
-//   guard switched off. These hold no data. A table or column is never removed, and whatever Electron
-//   did not make is left alone.
-// - Refused (startup stops): a column that exists with another datatype, null rule or identity.
-// In three steps. The tables, columns, checks, parents and guards are one transaction: all of it
-// is applied, or none. The indexes and unique rules are then built one by one without stopping
-// writes to their table; one that fails is built again at the next start. Last, the file's own
-// `sql`, in one transaction: it runs at every start, when everything else is there.
+// Applies the schema, returns what changed.
+// - Added if missing: extension, table, column, primary key, unique, index, check, parent, guard.
+// - Changed: column renamed via `old_name`; default reset; check with changed SQL.
+// - Removed: Electron-made index/unique/check/parent no longer listed; guard switched off (no data). Tables/columns never removed; others' objects untouched.
+// - Refused (start stops): existing column with other datatype, null rule or identity.
+// Steps: (1) tables, columns, checks, parents, guards in one transaction; (2) indexes/uniques built concurrently,
+// a failed one retried next start; (3) the file's `sql`, one transaction, every start.
 pub async fn apply(pool: &Pool, schema: &Schema) -> Result<Vec<String>, Vec<String>> {
     let mut client = pool.get().await.map_err(|error| vec![format!("postgres cannot be reached: {error}")])?;
-    // Two servers starting together apply one after the other. The lock is the connection's, not
-    // a transaction's, because the indexes are built outside one.
-    // It is asked for again and again, never waited for inside a query: a waiting query would hold
-    // the other server's index builds back, and each would wait for the other.
+    // Concurrent starts serialize on a session (not transaction) lock, since index builds run outside transactions.
+    // Polled with try-lock, never waited in a query: a waiting query would block the other server's index builds (deadlock).
     let deadline = Instant::now() + Duration::from_secs(POSTGRES_SCHEMA_LOCK_WAIT_SEC);
     while !client.query_one("SELECT pg_try_advisory_lock($1)", &[&POSTGRES_SCHEMA_LOCK_ID]).await.map_err(failed)?.get::<_, bool>(0) {
         if Instant::now() >= deadline {
@@ -414,7 +396,7 @@ pub async fn apply(pool: &Pool, schema: &Schema) -> Result<Vec<String>, Vec<Stri
         }
         tokio::time::sleep(Duration::from_millis(POSTGRES_SCHEMA_LOCK_RETRY_MS)).await;
     }
-    // a change to a large table and an index build take as long as they take
+    // big table changes and index builds take as long as needed
     client.batch_execute("SET statement_timeout = 0").await.map_err(failed)?;
     let result = apply_locked(&mut client, schema).await;
     let _ = client.batch_execute("RESET statement_timeout").await;
@@ -425,7 +407,7 @@ pub async fn apply(pool: &Pool, schema: &Schema) -> Result<Vec<String>, Vec<Stri
 async fn apply_locked(client: &mut Object, schema: &Schema) -> Result<Vec<String>, Vec<String>> {
     let is_database_read_only: bool = client.query_one("SELECT pg_is_in_recovery() OR current_setting('transaction_read_only')::boolean", &[]).await.map_err(failed)?.get(0);
     if is_database_read_only {
-        return Err(vec!["'config_is_read_only' is false but the database is read-only (a replica or a read-only login): set it to true".to_string()]);
+        return Err(vec!["'is_read_only' is false but the database is read-only (a replica or a read-only login): set it to true".to_string()]);
     }
     let state = state_read(client, schema).await.map_err(failed)?;
     let plan = plan(client, schema, &state).await.map_err(failed)?;
@@ -442,7 +424,7 @@ async fn apply_locked(client: &mut Object, schema: &Schema) -> Result<Vec<String
     }
     transaction.commit().await.map_err(failed)?;
 
-    // each build is its own statement: Postgres refuses to build this way inside a transaction
+    // one statement each: concurrent builds are refused inside a transaction
     for (name, statement) in &plan.indexes {
         let built = async {
             client.batch_execute(statement).await?;
@@ -451,9 +433,7 @@ async fn apply_locked(client: &mut Object, schema: &Schema) -> Result<Vec<String
         built.await.map_err(|error| vec![format!("index '{name}' cannot be built: {} (the tables and their rules are applied; the next start builds it again)", described(&error))])?;
     }
 
-    // the schema's own SQL, last and at every start: every table, rule and index of the file is
-    // there when it runs, so a statement may lean on any of them (a unique rule its ON CONFLICT
-    // names). All of it in one transaction: one entry refused, and none of them is applied
+    // schema's `sql` last, every start: may rely on any table/rule/index (e.g. a unique its ON CONFLICT names). One transaction: one fails, none applied
     let transaction = client.transaction().await.map_err(failed)?;
     for (name, statement) in &schema.sql {
         transaction.batch_execute(statement).await.map_err(|error| vec![format!("'sql' entry '{name}' is refused by Postgres: {} (no entry of 'sql' is applied; the tables, rules and indexes of the file are, and 'sql' runs after them at every start)", described(&error))])?;
@@ -462,10 +442,8 @@ async fn apply_locked(client: &mut Object, schema: &Schema) -> Result<Vec<String
     Ok(plan.changed)
 }
 
-// The dry run (`electron schema-plan`): what `apply` would change and the SQL it would run, read
-// from the database as it is now. Nothing is applied. What `apply` would refuse is the error.
-// The file's own `sql` is not part of it (it runs at every start, after the plan): the caller
-// lists its entries. An index or a `sql` entry Postgres would refuse is found only by a start.
+// Dry run (`electron schema-plan`): changes and SQL `apply` would run, from the current database; nothing applied; `apply`'s refusals are the error.
+// Excludes the file's `sql` (caller lists it). Indexes or `sql` Postgres would refuse show only at a real start.
 pub async fn preview(pool: &Pool, schema: &Schema) -> Result<(Vec<String>, Vec<String>), Vec<String>> {
     let client = pool.get().await.map_err(|error| vec![format!("postgres cannot be reached: {error}")])?;
     let state = state_read(&client, schema).await.map_err(failed)?;
@@ -473,14 +451,12 @@ pub async fn preview(pool: &Pool, schema: &Schema) -> Result<(Vec<String>, Vec<S
     if !plan.errors.is_empty() {
         return Err(plan.errors);
     }
-    // the functions every start writes again are not a change
+    // the functions rewritten every start are not a change
     let statements = plan.statements.into_iter().filter(|statement| *statement != functions()).chain(plan.indexes.into_iter().map(|(_, statement)| statement)).map(|statement| statement.trim().to_string()).collect();
     Ok((plan.changed, statements))
 }
 
-// Read-only mode changes nothing, so it checks instead: every table and column of the schema is
-// in the database as written, and so is the function a statement refuses with (a route in SQL
-// that calls it would not be prepared without it).
+// Read-only mode checks instead: every schema table/column exists as written, and the refuse function (SQL routes calling it won't prepare without it).
 pub async fn verify(pool: &Pool, schema: &Schema) -> Result<(), Vec<String>> {
     let client = pool.get().await.map_err(|error| vec![format!("postgres cannot be reached: {error}")])?;
     let state = state_read(&client, schema).await.map_err(|error| vec![format!("postgres schema cannot be checked: {}", described(&error))])?;

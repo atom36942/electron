@@ -1,17 +1,9 @@
-// `access`, a key of the `api.json` entry of each route that takes one (ROUTE): which tables the
-// route reaches, and which of their columns; under it each table the route may touch. A table not
-// written under a route is not reached by it. `load::api_read` takes the key out of every entry,
-// requires it on these routes and refuses it on every other, and hands the rules here by route.
-// A table names exactly one of `allowed_column`, the only columns answered or taken (a column
-// added later is closed until listed), and `blocked_column`, every column but these (a column
-// added later is open). On a read a column not open is never answered, on a write it is refused
-// when sent. Both are kept as one list of what is closed (`Rule::blocked_column`), so every route
-// applies them alike.
-// `users` has no choice: it names `allowed_column` wherever it is shown to anyone but its owner and
-// an admin, and wherever its row is changed (`Route::is_users_allowed`), and `blocked_column`
-// elsewhere. So a column a project adds to `users` is shown to nobody else, and changed by nobody,
-// until someone writes it there. The columns Electron fills itself (`SYSTEM_COLUMN`,
-// `USERS_SYSTEM_COLUMN`) are never taken by a route.
+// `access` key of each ROUTE entry in `api.json`: the tables the route reaches and their columns; a table not listed is not reached.
+// `load::api_read` requires it on these routes, refuses it elsewhere, hands it here by route.
+// Each table names exactly one of `allowed_column` (a later-added column is closed) or `blocked_column` (later-added is open);
+// both kept as `Rule::blocked_column`. Read: closed column never answered; write: refused when sent.
+// `users`: `allowed_column` where shown to others than owner/admin or where its row is changed (`Route::is_users_allowed`),
+// else `blocked_column`; so a project's new `users` column is hidden and unchangeable until listed. `SYSTEM_COLUMN`, `USERS_SYSTEM_COLUMN` never taken.
 
 use std::collections::BTreeMap;
 
@@ -56,7 +48,6 @@ pub const MY_OBJECT_DEACTIVATE: &str = "PUT /my/object-deactivate/{table}";
 pub const ADMIN_OBJECT_DEACTIVATE: &str = "PUT /admin/object-deactivate/{table}";
 pub const ADMIN_OBJECT_ACTIVATE: &str = "PUT /admin/object-activate/{table}";
 
-// Who a route serves: anyone, any logged-in user, the caller as owner of their rows, an admin.
 #[derive(Clone, Copy, PartialEq)]
 pub enum Tier {
     Public,
@@ -65,59 +56,42 @@ pub enum Tier {
     Admin,
 }
 
-// What a route that takes an entry does with the tables written under it.
 #[derive(Clone, Copy, PartialEq)]
 pub enum Work {
-    // users as the route shows them (`user-read`)
     UserRead,
-    // the caller's own row, read or changed (`/my/profile`, `/my/profile-update`)
     Profile,
     ProfileUpdate,
-    // another user's row, changed by an admin
     UserUpdate,
-    // the rows of a table, a page at a time, with relations
     ObjectRead,
-    // the rows of a table counted by the values of columns
     Group,
-    // every row of a table found, as a file
     Export,
     Create,
     Update,
     Switch(Switch),
     Delete,
-    // a CSV file's rows, created, changed or removed in one call
     Import(Import),
 }
 
-// What a write route does with the rows of a table.
 #[derive(Clone, Copy, PartialEq)]
 pub enum Write {
-    // new rows, from the columns sent
     Create,
-    // rows that are there, each named by the table's key with the columns to change (an update),
-    // or in a file whose first line names the key (an import that changes or removes)
+    // update: key + columns; import: file whose first line names the key
     Keyed,
-    // rows that are there, named by the table's key alone and nothing else: removed, or switched
-    // off or on. No column of the table is sent, so the route takes none
+    // named by key alone (delete, switch): takes no column
     Named,
 }
 
-// A route that takes an entry: everything Electron knows of it, in one place. The route functions
-// (`router/mod.rs`), the API list (`openapi.rs`) and the checks below all read it here.
+// Single source for route functions (`router/mod.rs`), `openapi.rs` and the checks below.
 pub struct Route {
     pub key: &'static str,
     pub tier: Tier,
     pub work: Work,
-    // its rows are the caller's own: every table written under it but `users` names its `owner_column`
+    // every table but `users` names `owner_column`
     pub is_owned: bool,
-    // `users` names `allowed_column` here, and no `blocked_column`: the reads that show a user to
-    // others (the user reads of /public and /private, and an object read of /public, /private or
-    // /my, which reaches `users` by a relation), and the two routes that change a user's row. The
-    // caller's own row (/my/profile) and an admin's reads name `blocked_column`, like every table
+    // `users` names `allowed_column`: reads showing a user to others (/public, /private user reads; object reads of /public, /private, /my via relation) and the two user-changing routes.
+    // /my/profile and admin reads name `blocked_column`
     pub is_users_allowed: bool,
-    // `users` must be written under it (a route of `users`); elsewhere `users` is a relation, if
-    // written. The public user read is off as shipped, with no table: a project that shows users
-    // to everyone writes which columns
+    // `users` must be listed; elsewhere it's only a relation. Public user read ships off (no table)
     pub is_users_required: bool,
 }
 
@@ -155,24 +129,21 @@ pub const ROUTE: [Route; 31] = [
     Route { key: ADMIN_OBJECT_IMPORT_DELETE, tier: Tier::Admin, work: Work::Import(Import::Delete), is_owned: false, is_users_allowed: false, is_users_required: false },
 ];
 
-// The route of this key, where it takes an entry.
 pub fn route(key: &str) -> Option<&'static Route> {
     ROUTE.iter().find(|route| route.key == key)
 }
 
 impl Route {
-    // it reads (a blocked column is not answered) or it writes (a blocked column is refused)
+    // read: blocked column not answered; write: refused
     fn is_read(&self) -> bool {
         matches!(self.work, Work::UserRead | Work::Profile | Work::ObjectRead | Work::Group | Work::Export)
     }
 
-    // it is about `users` alone: no other table may be written under it
     fn is_users_only(&self) -> bool {
         matches!(self.work, Work::Profile | Work::ProfileUpdate | Work::UserUpdate)
     }
 
-    // what it does with the rows of any table written under it (never `users` or the log, which
-    // Electron writes); none: it writes no object
+    // never `users` or the log (Electron writes those); None: writes no object
     pub fn write(&self) -> Option<Write> {
         match self.work {
             Work::Create | Work::Import(Import::Create) => Some(Write::Create),
@@ -182,34 +153,31 @@ impl Route {
         }
     }
 
-    // it changes a row that is there: the table has one key column and is not update disabled (a
-    // row switched off or on is a row changed: what an update asks of the table is asked there too)
+    // needs one key column, not update disabled; a switch counts as an update
     fn is_update(&self) -> bool {
         matches!(self.work, Work::Update | Work::Switch(_) | Work::Import(Import::Update))
     }
 
-    // it removes rows: the table has one key column, is not delete disabled, and no column is blocked
+    // needs one key column, not delete disabled, no blocked column
     fn is_delete(&self) -> bool {
         matches!(self.work, Work::Delete | Work::Import(Import::Delete))
     }
 
-    // it reads a table with no relations (a file, groups): never `users`, which no object route
-    // reads and which only a relation could bring
+    // no relations; never `users` (only a relation could bring it)
     fn is_export(&self) -> bool {
         matches!(self.work, Work::Group | Work::Export)
     }
 
-    // it reads rows through the read engine, which is given the tables it may reach (`read_tables`)
     pub fn is_engine_read(&self) -> bool {
         matches!(self.work, Work::UserRead | Work::ObjectRead | Work::Group | Work::Export)
     }
 
-    // the condition every `users` row read through it meets: only an admin is shown a deactivated user
+    // only an admin sees deactivated users
     fn users_only(&self) -> Option<&'static str> {
         (matches!(self.work, Work::UserRead | Work::ObjectRead) && self.tier != Tier::Admin).then_some(USERS_ACTIVE_ONLY)
     }
 
-    // the object read of its tier: a write answers the row as that tier reads it
+    // a write answers the row as its tier's object read
     pub fn read_route(&self) -> &'static str {
         ROUTE.iter().find(|route| route.tier == self.tier && route.work == Work::ObjectRead).map_or("", |route| route.key)
     }
@@ -219,7 +187,7 @@ fn is_users_allowed(key: &str, table: &str) -> bool {
     table == TABLE_USERS && route(key).is_some_and(|route| route.is_users_allowed)
 }
 
-// What to write for `users` under a route, for the refusal of an entry written the other way.
+// refusal text: how `users` should be written under this route
 fn users_listing_wanted(key: &str) -> String {
     if !is_users_allowed(key, TABLE_USERS) {
         return format!("names blocked_column here, and no allowed_column (which '{TABLE_USERS}' names only where it is shown to others or changed): write {{\"{TABLE_USERS}\": {{\"blocked_column\": [\"password\"]}}}}");
@@ -231,7 +199,6 @@ fn users_listing_wanted(key: &str) -> String {
     }
 }
 
-// A rule as the entry writes it: one of `allowed_column` and `blocked_column` (for `users`, the one its route asks).
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Written {
@@ -241,28 +208,25 @@ struct Written {
     buffer_rows: Option<usize>,
 }
 
-// A rule as the server keeps it: what is allowed is turned into what is blocked, every other column
-// of the table at this start.
+// allowed turned into blocked: the table's other columns at this start
 pub struct Rule {
     pub blocked_column: Vec<String>,
-    // only under a /my route, and there always: the columns that make a row the caller's, the
-    // one used when the caller names none (`owner=`) first
+    // /my routes only, always there; first is the default when caller names no `owner=`
     pub owner_column: Option<Vec<String>>,
-    // only under an object create route: the table may be written later there (`mode=buffer`,
-    // `buffer.rs`), and this many rows of it waiting are written at once
+    // object create routes only: `mode=buffer` (`buffer.rs`) flushes this many rows at once
     pub buffer_rows: Option<usize>,
 }
 
 pub type Access = BTreeMap<String, BTreeMap<String, Rule>>;
 
-// The `access` of each route that takes one, as its entry writes it, by route: what `parse` reads.
+// `access` of each route as written, by route: `parse`'s input
 pub type Reach = serde_json::Map<String, serde_json::Value>;
 
 pub fn parse(text: &str, schema: &Schema) -> Result<Access, Vec<String>> {
     let entries: BTreeMap<String, serde_json::Value> = serde_json::from_str(text).map_err(|error| vec![format!("not valid access rules: {error}")])?;
     let mut access = Access::new();
     let mut errors = Vec::new();
-    // each entry is read alone, so a wrong one is named by its route
+    // each entry parsed alone so an error names its route
     for (key, value) in entries {
         let written = match serde_json::from_value::<BTreeMap<String, Written>>(value) {
             Ok(written) => written,
@@ -275,7 +239,7 @@ pub fn parse(text: &str, schema: &Schema) -> Result<Access, Vec<String>> {
         for (name, Written { blocked_column, allowed_column, owner_column, buffer_rows }) in written {
             let is_users = name == TABLE_USERS;
             let is_allow_wanted = is_users_allowed(&key, &name);
-            // a delete, deactivate or activate takes no column: nothing to allow
+            // delete/switch take no column
             let is_named = route(&key).and_then(Route::write) == Some(Write::Named);
             let blocked_column = match (blocked_column, allowed_column) {
                 (Some(blocked), None) if !is_allow_wanted => blocked,
@@ -284,7 +248,7 @@ pub fn parse(text: &str, schema: &Schema) -> Result<Access, Vec<String>> {
                     continue;
                 }
                 (None, Some(allowed)) if !is_users || is_allow_wanted => {
-                    // (a table that is not in the schema is said so below, once, not column by column)
+                    // unknown table reported once below, not per column
                     let (known, is_known) = schema.table.get(name.as_str()).map_or((&[][..], false), |table| (&table.column[..], true));
                     for (position, column) in allowed.iter().enumerate() {
                         if is_known && !known.iter().any(|known| &known.name == column) {
@@ -315,9 +279,7 @@ pub fn parse(text: &str, schema: &Schema) -> Result<Access, Vec<String>> {
     if errors.is_empty() { Ok(access) } else { Err(errors) }
 }
 
-// A table and a column named are in `schema.json`, and what must never be read or sent through
-// these routes is not open. (That each of them has its rule, and no other route one, is
-// `load::api_read`'s: it hands every one here.)
+// Tables/columns exist in `schema.json`; never-read/sent columns stay closed. Presence per route is `load::api_read`'s job.
 fn check(access: &Access, schema: &Schema) -> Vec<String> {
     let mut errors = Vec::new();
     for route in &ROUTE {
@@ -367,7 +329,7 @@ fn check(access: &Access, schema: &Schema) -> Vec<String> {
             if route.is_update() && table.is_update_disabled {
                 errors.push(format!("'{key}': 'access': table '{name}' is update disabled in '{SCHEMA_FILE}'"));
             }
-            // whose row it is: said only where rows are the caller's own, and there always (`users` has no owner)
+            // only under owned routes, always there; `users` has no owner
             match (&rule.owner_column, route.is_owned && name != TABLE_USERS) {
                 (Some(_), false) => errors.push(format!("'{key}': 'access': table '{name}': owner_column is only for a table under a /my object route")),
                 (None, true) => errors.push(format!("'{key}': 'access': table '{name}' needs owner_column, the columns that make a row the caller's")),
@@ -396,7 +358,7 @@ fn check(access: &Access, schema: &Schema) -> Vec<String> {
         if is_object_write || route.is_export() {
             continue;
         }
-        // what of `users` is never read, and never changed through an update of the row
+        // `users` columns never read, never changed via update
         let Some(users) = schema.table.get(TABLE_USERS) else { continue };
         let Some(rule) = entry.get(TABLE_USERS) else {
             if route.is_users_required {
@@ -404,7 +366,7 @@ fn check(access: &Access, schema: &Schema) -> Vec<String> {
             }
             continue;
         };
-        // (said as the entry is written: a column left open by a block list, or named by an allow list)
+        // as written: open by block list, or named by allow list
         let open = |column: &str| users.column.iter().any(|known| known.name == column) && !rule.blocked_column.iter().any(|blocked| blocked == column);
         let refused = |column: &str, why: &str| if route.is_users_allowed { format!("'{key}': 'access': table '{TABLE_USERS}' cannot allow '{column}' ({why})") } else { format!("'{key}': 'access': table '{TABLE_USERS}' must block '{column}' ({why})") };
         if route.is_read() {
@@ -421,15 +383,13 @@ fn blocked<'a>(access: &'a Access, route: &str, table: &str) -> &'a [String] {
     access.get(route).and_then(|entry| entry.get(table)).map_or(&[][..], |rule| &rule.blocked_column)
 }
 
-// A row of `users` (named `u` in the statement) as JSON text without what the route blocks.
+// `users` row (alias `u`) as JSON text minus blocked columns
 pub fn users_row(access: &Access, route: &str) -> String {
     let names: Vec<String> = blocked(access, route, TABLE_USERS).iter().map(|column| format!("'{}'", column.replace('\'', "''"))).collect();
     format!("(to_jsonb(u) - ARRAY[{}]::text[])::text", names.join(", "))
 }
 
-// The columns of `users` an update route takes, each with its datatype, in the table's order:
-// the ones the route's entry allows (startup refuses one Electron fills itself, and one that has
-// its own route, among them).
+// `users` columns an update route takes, with datatype, table order (startup refuses system/own-route columns)
 pub fn users_update_column(access: &Access, schema: &Schema, route: &str) -> Vec<(String, String)> {
     let columns = schema.table.get(TABLE_USERS).map_or(&[][..], |table| &table.column);
     let blocked = blocked(access, route, TABLE_USERS);
@@ -440,23 +400,19 @@ pub fn users_update_column(access: &Access, schema: &Schema, route: &str) -> Vec
         .collect()
 }
 
-// The same columns as fields of the route's body, each of its column's kind and none required:
-// what the body's other keys (`*`) are checked against, and what the API list shows.
+// same as body fields, none required: checked against `*` and shown in API list
 pub fn users_update_taken(access: &Access, schema: &Schema, route: &str) -> Vec<Taken> {
     users_update_column(access, schema, route).into_iter().map(|(name, datatype)| Taken { name, datatype, is_required: false, place: Place::Body }).collect()
 }
 
-// The tables a read route may reach, each with the columns it may read; a row of `users` read
-// through it meets the route's condition (`Route::users_only`), except on a user route that
-// shows `deactivated_at`.
+// `users` rows meet `Route::users_only`, unless a user route shows `deactivated_at`
 pub fn read_tables(access: &Access, schema: &Schema, key: &str) -> Tables {
     let mut tables = Tables::new();
     let Some(route) = route(key) else { return tables };
     for (name, rule) in access.get(key).into_iter().flatten() {
         let Some(table) = schema.table.get(name.as_str()) else { continue };
         let column: Vec<(String, String)> = table.column.iter().filter(|column| !rule.blocked_column.contains(&column.name)).map(|column| (column.name.clone(), column.datatype.clone())).collect();
-        // a user route that lets `deactivated_at` be read answers deactivated users too: the caller
-        // sees who they are and leaves them out with a filter when it wants only the active
+        // user route showing `deactivated_at` answers deactivated users; caller filters
         let is_deactivated_shown = route.work == Work::UserRead && column.iter().any(|(name, _)| name == DEACTIVATED_AT_COLUMN);
         let key = match table.primary_key.as_slice() {
             [key] => Some(key.clone()),
@@ -471,15 +427,13 @@ pub fn read_tables(access: &Access, schema: &Schema, key: &str) -> Tables {
     tables
 }
 
-// What the users routes use, made once at startup.
+// built once at startup
 pub struct Users {
-    // the row as the owner reads it, and as an admin reads it
+    // owner's and admin's view
     pub my_row: String,
     pub admin_row: String,
-    // the columns the owner changes on their own row
     pub my_update_column: Vec<String>,
-    // what the two update routes take beside what their entries declare: the columns allowed
-    // for each (`allowed_column`), known only once the files are read
+    // taken beside declared fields: the allowed columns, known only after files load
     pub my_update: Vec<Taken>,
     pub admin_update: Vec<Taken>,
 }
@@ -509,22 +463,18 @@ mod tests {
         parse(text, &schema()).err().expect("the access is refused")
     }
 
-    // A table written under an object route is read without its blocked columns, with the owner
-    // columns the file names; `users` there is only what a relation may bring, has no owner, and
-    // under /my, as under /public and /private, is another user's row: the columns allowed.
+    // Object route: blocked columns dropped, owner columns from file; `users` only via relation, no owner, under /my too another user's row (allowed columns).
     #[test]
     fn a_table_written_under_an_object_route_is_reached() {
         let text = crate::core::repo_access().replace(r#""GET /my/object-read/{table}":{}"#, r#""GET /my/object-read/{table}": {"message": {"blocked_column": ["description"], "owner_column": ["received_by_id", "created_by_id"]}, "users": {"allowed_column": ["id", "name"]}}"#);
         let (schema, access) = (schema(), parse(&text, &schema()).expect("the changed file is accepted"));
         let tables = read_tables(&access, &schema, MY_OBJECT_READ);
-        // another user reached by a relation is shown by the columns allowed, and no other
         assert_eq!(tables[TABLE_USERS].column.iter().map(|(name, _)| name.as_str()).collect::<Vec<_>>(), ["id", "name"]);
-        // whose row it is: what the file names for the table under that route, in its order
+        // owner columns as the file orders them
         assert_eq!(tables["message"].owner, ["received_by_id", "created_by_id"]);
         assert!(!tables["message"].column.iter().any(|(name, _)| name == "description") && tables["message"].only.is_none());
         assert!(tables[TABLE_USERS].owner.is_empty() && tables[TABLE_USERS].only == Some(USERS_ACTIVE_ONLY) && !tables.contains_key("test"));
-        // Electron's api.json opens the table `test` whole under /admin alone, so the routes can be
-        // tried; the other tiers reach no table of Electron's until a project writes their access
+        // repo api.json opens `test` only under /admin; other tiers reach nothing until written
         let tables = read_tables(&access, &schema, ADMIN_OBJECT_READ);
         assert!(tables.len() == 1 && tables["test"].column.len() == schema.table["test"].column.len());
         let shipped = parse(&crate::core::repo_access(), &schema).expect("Electron's access is accepted");
@@ -533,9 +483,7 @@ mod tests {
         }
     }
 
-    // Users are shown to others by the columns allowed, not by the ones blocked: as shipped, to
-    // nobody without a token, and to a logged-in caller `id`, `username` and `name`, never a
-    // deactivated user. Where they are shown, the file says which columns, and only that way.
+    // `users` shown to others by allowed columns only: as shipped none to anonymous; logged-in gets `id`, `username`, `name`, no deactivated users.
     #[test]
     fn users_are_shown_to_others_by_the_columns_allowed() {
         let (schema, access) = (schema(), parse(&crate::core::repo_access(), &schema()).expect("Electron's access is accepted"));
@@ -543,7 +491,7 @@ mod tests {
         let tables = read_tables(&access, &schema, PRIVATE_USER_READ);
         assert_eq!(tables[TABLE_USERS].column.iter().map(|(name, _)| name.as_str()).collect::<Vec<_>>(), ["id", "username", "name"]);
         assert_eq!(tables[TABLE_USERS].only, Some(USERS_ACTIVE_ONLY));
-        // written among the allowed columns, `deactivated_at` shows the deactivated users too
+        // allowing `deactivated_at` shows deactivated users
         let mut whole: serde_json::Value = serde_json::from_str(&crate::core::repo_access()).unwrap();
         whole[PRIVATE_USER_READ] = serde_json::json!({"users": {"allowed_column": ["id", "username", "name", "deactivated_at"]}});
         let shown = parse(&whole.to_string(), &schema).unwrap();
@@ -553,18 +501,15 @@ mod tests {
         assert_eq!(refused(&with(r#"{"users": {"blocked_column": ["password"]}}"#)), ["'GET /private/user-read': 'access': table 'users' is shown to others here, so it names allowed_column, the only columns answered, and no blocked_column: write {\"users\": {\"allowed_column\": [\"id\", \"name\"]}}"]);
         assert_eq!(refused(&with(r#"{"users": {"allowed_column": ["id", "password", "nothing", "id"]}}"#)), ["'GET /private/user-read': 'access': table 'users' has no column 'nothing'", "'GET /private/user-read': 'access': table 'users' allows 'id' twice"]);
         assert_eq!(refused(&with(r#"{"users": {"allowed_column": ["id", "password"]}}"#)), ["'GET /private/user-read': 'access': table 'users' cannot allow 'password' (it is never read)"]);
-        // a user reached by a relation under /my is another user too: a block list there is refused, with what to write
+        // /my relation to `users`: block list refused with hint
         let related = |rule: &str| crate::core::repo_access().replace(r#""GET /my/object-read/{table}":{}"#, &format!(r#""GET /my/object-read/{{table}}": {{"users": {rule}}}"#));
         assert!(parse(&related(r#"{"allowed_column": ["id", "name"]}"#), &schema).is_ok());
         assert_eq!(refused(&related(r#"{"blocked_column": ["password"]}"#)), ["'GET /my/object-read/{table}': 'access': table 'users' is shown to others here, so it names allowed_column, the only columns answered, and no blocked_column: write {\"users\": {\"allowed_column\": [\"id\", \"name\"]}}"]);
-        // the caller's own row and an admin's reads name what is blocked, as every other table does everywhere
+        // own row and admin reads use block lists
         assert_eq!(refused(&crate::core::repo_access().replace(r#""GET /admin/user-read":{"users":{"blocked_column":["password"]}}"#, r#""GET /admin/user-read": {"users": {"allowed_column": ["id"]}}"#)), ["'GET /admin/user-read': 'access': table 'users' names blocked_column here, and no allowed_column (which 'users' names only where it is shown to others or changed): write {\"users\": {\"blocked_column\": [\"password\"]}}"]);
     }
 
-    // Every table but `users` names exactly one of allowed_column (the only columns answered or
-    // taken: a column added later is closed) and blocked_column (all but these: one added later is
-    // open), on every route alike; both or neither stops the start, named. A route that takes no
-    // column (a delete, a switch) names blocked_column [].
+    // Non-`users` tables: exactly one of allowed/blocked on every route; both or neither refused. No-column routes (delete, switch) name blocked_column [].
     #[test]
     fn a_table_names_either_the_columns_allowed_or_those_blocked() {
         let column = |name: &str, datatype: &str| text::column(name, datatype, name == "id");
@@ -578,22 +523,21 @@ mod tests {
         let read = |access: &Access, schema: &Schema, route: &str| read_tables(access, schema, route)["city"].column.iter().map(|(name, _)| name.clone()).collect::<Vec<_>>();
         let taken = |access: &Access, schema: &Schema, route: &str| crate::function::object::writables(access, schema)[route]["city"].fields().iter().map(|field| field.name.clone()).collect::<Vec<_>>();
         let access = parse(&written(&every), &schema).expect("the allow lists are accepted");
-        // reads (a relation reaches the table by these same columns), groups and exports answer only those listed
+        // reads (incl. relations), groups, exports answer only listed columns
         for route in [PUBLIC_OBJECT_READ, PRIVATE_OBJECT_GROUP, MY_OBJECT_EXPORT] {
             assert_eq!(read(&access, &schema, route), ["id", "label"], "{route}");
         }
-        // writes take only those listed (the key names the row of an update, as with a block list)
+        // writes take only listed (key still names update row)
         assert_eq!(taken(&access, &schema, MY_OBJECT_CREATE), ["label"]);
         assert_eq!(taken(&access, &schema, ADMIN_OBJECT_IMPORT_CREATE), ["label"]);
         assert_eq!(taken(&access, &schema, MY_OBJECT_UPDATE), ["id", "label"]);
         assert_eq!(taken(&access, &schema, ADMIN_OBJECT_IMPORT_UPDATE), ["id", "label"]);
-        // a column added later: closed where columns are allowed, open where they are blocked
+        // later column: closed under allow list, open under block list
         let later = schema_of(&[&columns[..], &[column("secret", "text")]].concat());
         let access = parse(&written(&[(PUBLIC_OBJECT_READ, allowed), (PRIVATE_OBJECT_READ, r#"{"city": {"blocked_column": ["price"]}}"#), (MY_OBJECT_CREATE, allowed)]), &later).expect("the lists are accepted");
         assert_eq!(read(&access, &later, PUBLIC_OBJECT_READ), ["id", "label"]);
         assert_eq!(read(&access, &later, PRIVATE_OBJECT_READ), ["id", "user_id", "label", "deactivated_at", "secret"]);
         assert_eq!(taken(&access, &later, MY_OBJECT_CREATE), ["label"]);
-        // both, neither, a column twice or unknown: named
         let refused = |route: &str, entry: &str| parse(&written(&[(route, entry)]), &schema).err().expect("the access is refused");
         let one_of = |route: &str| vec![format!("'{route}': 'access': table 'city' names exactly one of allowed_column (the only columns answered or taken) and blocked_column (every column but these)")];
         assert_eq!(refused(PRIVATE_OBJECT_READ, r#"{"city": {"allowed_column": ["id"], "blocked_column": []}}"#), one_of(PRIVATE_OBJECT_READ));
@@ -604,8 +548,7 @@ mod tests {
         }
     }
 
-    // Electron's access: the owner changes their name, email and mobile, an admin also the
-    // parent, and nobody reads the password.
+    // Shipped: owner changes name/email/mobile, admin also parent; password never read.
     #[test]
     fn electrons_access_gives_the_users_routes_their_columns() {
         let (schema, access) = (schema(), parse(&crate::core::repo_access(), &schema()).expect("Electron's access is accepted"));
@@ -617,18 +560,14 @@ mod tests {
         assert!(tables.len() == 1 && tables[TABLE_USERS].column.len() == schema.table[TABLE_USERS].column.len() - 1 && !tables[TABLE_USERS].column.iter().any(|(name, _)| name == "password"));
     }
 
-    // A user's row is changed by the columns allowed, and no other: a column a project adds to
-    // `users` is taken by neither update route until its entry names it, and a column that has
-    // its own route, or that Electron fills itself, can never be named.
+    // New `users` column taken by neither update until listed; own-route and system columns can never be listed.
     #[test]
     fn a_users_row_is_changed_only_by_the_columns_allowed() {
         let text = crate::core::repo_schema().replace(r#"{"name":"parent_id","datatype":"bigint","#, r#"{"name": "company_id", "datatype": "bigint", "is_not_null": false, "default": null, "identity": null, "old_name": null}, {"name": "parent_id", "datatype": "bigint","#);
         let schema = crate::postgres::schema::read(&text).expect("the schema with one more column is accepted");
         let names = |access: &Access, route: &str| users_update_column(access, &schema, route).into_iter().map(|(name, _)| name).collect::<Vec<_>>();
-        // as shipped, the new column is open to neither the owner nor an admin
         let shipped = parse(&crate::core::repo_access(), &schema).expect("Electron's access is accepted");
         assert_eq!((names(&shipped, MY_PROFILE_UPDATE), names(&shipped, ADMIN_USER_UPDATE)), (vec!["name".to_string(), "email".to_string(), "mobile".to_string()], vec!["name".to_string(), "email".to_string(), "mobile".to_string(), "parent_id".to_string()]));
-        // an admin changes it once the project writes it there; the owner still does not
         let with = |route: &str, rule: &str| {
             let mut whole: serde_json::Value = serde_json::from_str(&crate::core::repo_access()).unwrap();
             whole[route] = serde_json::from_str(rule).unwrap();
@@ -637,7 +576,7 @@ mod tests {
         let opened = parse(&with(ADMIN_USER_UPDATE, r#"{"users": {"allowed_column": ["name", "company_id"]}}"#), &schema).expect("the changed file is accepted");
         assert_eq!((names(&opened, MY_PROFILE_UPDATE), names(&opened, ADMIN_USER_UPDATE)), (vec!["name".to_string(), "email".to_string(), "mobile".to_string()], vec!["name".to_string(), "company_id".to_string()]));
         let refused = |route: &str, rule: &str| parse(&with(route, rule), &schema).err().expect("the access is refused");
-        // a block list would leave every column added later open: refused, with what to write
+        // block list refused: would open later columns
         assert_eq!(refused(MY_PROFILE_UPDATE, r#"{"users": {"blocked_column": ["parent_id", "username", "password", "role", "permissions", "deactivated_at", "deactivated_by_id", "deactivated_reason"]}}"#), ["'PUT /my/profile-update': 'access': table 'users' is changed here, so it names allowed_column, the only columns the route takes, and no blocked_column: write {\"users\": {\"allowed_column\": [\"name\", \"email\", \"mobile\"]}}"]);
         assert_eq!(refused(ADMIN_USER_UPDATE, r#"{"users": {"allowed_column": ["name", "role", "password", "id", "last_active_at", "nothing"]}}"#), [
             "'PUT /admin/user-update': 'access': table 'users' has no column 'nothing'",
@@ -648,11 +587,10 @@ mod tests {
             "'PUT /admin/user-update': 'access': table 'users' cannot allow 'id' (Electron fills it itself)",
             "'PUT /admin/user-update': 'access': table 'users' cannot allow 'last_active_at' (Electron fills it itself)",
         ]);
-        // nothing allowed: the route takes no column (a project that lets no profile be changed)
+        // empty allow list: route takes nothing
         assert!(names(&parse(&with(MY_PROFILE_UPDATE, r#"{"users": {"allowed_column": []}}"#), &schema).unwrap(), MY_PROFILE_UPDATE).is_empty());
     }
 
-    // A project blocks more: a column of its own is then not read, and one it does not allow is not taken by the update.
     #[test]
     fn a_project_blocks_more_columns_and_tables_are_closed_unless_written() {
         let text = crate::core::repo_access().replace(r#""GET /admin/user-read":{"users":{"blocked_column":["password"]}}"#, r#""GET /admin/user-read": {"users": {"blocked_column": ["password", "mobile"]}, "message": {"blocked_column": []}}"#).replace(r#""PUT /my/profile-update":{"users":{"allowed_column":["name","email","mobile"]}}"#, r#""PUT /my/profile-update": {"users": {"allowed_column": ["mobile", "name"]}}"#);
@@ -688,7 +626,6 @@ mod tests {
         assert_eq!(refused(&crate::core::repo_access().replace(r#""GET /my/profile":{"users":{"blocked_column":["password"]}}"#, r#""GET /my/profile": {}"#)), ["'GET /my/profile': 'access': table 'users' has no entry"]);
     }
 
-    // A schema with no `users` table: every entry is there and empty.
     #[test]
     fn without_a_users_table_the_entries_are_empty() {
         let schema = crate::postgres::schema::read(r#"{"control": {"extension": [], "is_updated_at_set": false, "is_truncate_disabled": false, "is_root_user_set": false}, "table": {}, "sql": {}}"#).expect("an empty schema is accepted");
@@ -696,8 +633,7 @@ mod tests {
         assert!(parse(&crate::core::repo_access(), &schema).err().unwrap().contains(&"'GET /private/user-read': 'access': table 'users' is not in 'schema.json'".to_string()));
     }
 
-    // Whose row it is: named for every table under a /my object route, a bigint column of it,
-    // and nowhere else; a row is changed only in a table with one key column that allows it.
+    // owner_column required under /my object routes only, bigint; update needs one key column and update allowed.
     #[test]
     fn the_owner_columns_are_named_under_my_and_only_there() {
         let column = |name: &str, datatype: &str| text::column(name, datatype, ["id", "a", "b"].contains(&name));
@@ -728,8 +664,7 @@ mod tests {
         assert_eq!(refused(ADMIN_OBJECT_UPDATE, r#"{"frozen": {"blocked_column": []}, "pair": {"blocked_column": []}}"#), ["'PUT /admin/object-update/{table}': 'access': table 'frozen' is update disabled in 'schema.json'", "'PUT /admin/object-update/{table}': 'access': table 'pair' needs a primary key of one column, which names the row"]);
     }
 
-    // A table is switched off and on only where it can be: it has `deactivated_at` as a time and
-    // one key column, takes updates, blocks no column, and on /my names whose row it is.
+    // Switch needs `deactivated_at` time column, one key, updates allowed, no blocked column, owner on /my.
     #[test]
     fn a_table_is_switched_off_only_where_it_has_the_column() {
         let column = |name: &str, datatype: &str| text::column(name, datatype, ["id", "a", "b"].contains(&name));
@@ -756,7 +691,7 @@ mod tests {
         }
         assert!(parse(&with(MY_OBJECT_DEACTIVATE, r#"{"task": {"blocked_column": [], "owner_column": ["user_id"]}}"#), &schema).is_ok());
         assert_eq!(refused(MY_OBJECT_DEACTIVATE, r#"{"task": {"blocked_column": [], "buffer_rows": 5}}"#), ["'PUT /my/object-deactivate/{table}': 'access': table 'task': buffer_rows is only for a table under an object create route", "'PUT /my/object-deactivate/{table}': 'access': table 'task' needs owner_column, the columns that make a row the caller's"]);
-        // `users` and the log are never written here; Electron's api.json ships the table `test` under the admin's
+        // `users`/log never written here; repo api.json ships `test` under admin's
         let (schema, access) = (self::schema(), parse(&crate::core::repo_access(), &self::schema()).expect("Electron's access is accepted"));
         for route in [ADMIN_OBJECT_DEACTIVATE, ADMIN_OBJECT_ACTIVATE] {
             assert_eq!(access[route].keys().collect::<Vec<_>>(), ["test"], "{route}");

@@ -1,4 +1,4 @@
-// `schema.json`: its shapes and its check. `apply.rs` makes the database match it.
+// `schema.json` shapes and check; `apply.rs` makes the database match.
 
 use std::collections::BTreeMap;
 
@@ -7,9 +7,8 @@ use serde::Deserialize;
 use crate::constant::{POSTGRES_COLUMN_FORBIDDEN, POSTGRES_DATATYPE, POSTGRES_DATATYPE_IDENTITY, POSTGRES_INDEX_METHOD, POSTGRES_LOOKUP_INDEX_METHOD, POSTGRES_NAME_LENGTH_MAX};
 use crate::load::written;
 
-// The whole schema, a project's `schema.json` laid on Electron's own (`core::schema`): every key
-// becomes SQL, and nothing else is in it (the labels are read apart, `core::label`). Every key is
-// mandatory; a key that does not apply is written `null`, `false` or `[]`. An unknown key stops startup.
+// Project's `schema.json` laid on Electron's (`core::schema`): every key becomes SQL (labels apart, `core::label`).
+// Every key mandatory (`null`/`false`/`[]` when n/a); an unknown key stops startup.
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Schema {
@@ -18,7 +17,7 @@ pub struct Schema {
     pub sql: BTreeMap<String, String>,
 }
 
-// What holds for the whole database.
+// Database-wide.
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Control {
@@ -28,7 +27,6 @@ pub struct Control {
     pub is_root_user_set: bool,
 }
 
-// A table as SQL writes it: its columns, then its rules.
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Table {
@@ -63,8 +61,7 @@ pub enum Identity {
     ByDefault,
 }
 
-// No two rows hold the same values in `column`. `where` is null, or the SQL condition of the rows
-// the rule holds among (a partial unique index: one open booking a slot, `"status = 1"`).
+// `where`: null, or the condition of a partial unique index (one open booking a slot, `"status = 1"`).
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Unique {
@@ -73,8 +70,7 @@ pub struct Unique {
     pub only: Option<String>,
 }
 
-// `on` is what SQL writes inside the brackets: "email", "created_at desc", "title gin_trgm_ops".
-// `where` is null, or the SQL condition of the rows the index holds (a partial index).
+// `on`: inside the brackets ("email", "created_at desc", "title gin_trgm_ops"). `where`: null or a partial index condition.
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Index {
@@ -84,7 +80,7 @@ pub struct Index {
     pub only: Option<String>,
 }
 
-// `name` is the constraint's name in Postgres, which names it when it refuses a row.
+// `name`: Postgres's constraint name, shown when it refuses a row.
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Check {
@@ -92,8 +88,7 @@ pub struct Check {
     pub sql: String,
 }
 
-// A row belongs to a row of another table: `column` holds that row's key (or nothing), Postgres
-// refuses a key no row has, and removes the row with the one it belongs to (a task's comments).
+// `column` holds the parent's key (or null); Postgres refuses unknown keys and cascades deletes (a task's comments).
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Parent {
@@ -101,15 +96,14 @@ pub struct Parent {
     pub table: String,
 }
 
-// Reads the file's text: every key present, then every value sensible. All problems at once.
+// Shape first, then values; every problem at once.
 pub fn read(text: &str) -> Result<Schema, Vec<String>> {
     let schema = parse(text)?;
     let errors = check(&schema);
     if errors.is_empty() { Ok(schema) } else { Err(errors) }
 }
 
-// The file's three parts. Each table, and each of its columns, is read alone, so a wrong one is
-// named.
+// Each table and column read alone, so a wrong one is named.
 #[derive(serde::Deserialize)]
 #[serde(deny_unknown_fields)]
 struct SchemaFile {
@@ -124,7 +118,7 @@ fn parse(text: &str) -> Result<Schema, Vec<String>> {
     let control = serde_json::from_value(file.control).map_err(|error| errors.push(format!("control: {error}"))).ok();
     let mut table = BTreeMap::new();
     for (table_name, mut value) in file.table {
-        // a column that cannot be read is named, then set aside so the rest of the table is read
+        // an unreadable column is named, then set aside so the rest is read
         if let Some(columns) = value.get_mut("column").and_then(serde_json::Value::as_array_mut) {
             columns.retain(|column| match serde_json::from_value::<Column>(column.clone()) {
                 Ok(_) => true,
@@ -154,7 +148,7 @@ fn check(schema: &Schema) -> Vec<String> {
             errors.push(format!("control extension '{extension}' {NAME_RULE}"));
         }
     }
-    // an index name is made from its table and what it covers; two that come out the same would be one index
+    // index names derive from table and coverage: two equal names would be one index
     let mut index_names: Vec<String> = Vec::new();
     for (table_name, table) in &schema.table {
         if !name_is_valid(table_name) {
@@ -217,7 +211,7 @@ fn check(schema: &Schema) -> Vec<String> {
                 errors.push(format!("table '{table_name}' primary_key column '{name}' needs is_not_null true"));
             }
         }
-        // what is written goes into SQL between brackets Electron writes: it must stay inside them
+        // written inside brackets Electron writes: must stay inside them
         let enclosed = |what: &str, key: &str, sql: &str, errors: &mut Vec<String>| {
             if sql.trim().is_empty() {
                 errors.push(format!("table '{table_name}' {what} has an empty {key}{}", if key == "where" { ": write the condition, or null" } else { "" }));
@@ -265,7 +259,7 @@ fn check(schema: &Schema) -> Vec<String> {
                 errors.push(format!("table '{table_name}' parent column '{name}' is not a column of the table"));
                 continue;
             };
-            // the key the column holds: the other table's one-column primary key, of the same datatype
+            // the other table's one-column primary key, same datatype
             match schema.table.get(other).map(|other| (other, other.primary_key.as_slice())) {
                 None => errors.push(format!("table '{table_name}' parent table '{other}' is not a table of the schema")),
                 Some((found, [key])) => {
@@ -278,8 +272,7 @@ fn check(schema: &Schema) -> Vec<String> {
             if table.is_delete_disabled {
                 errors.push(format!("table '{table_name}' is never deleted from (is_delete_disabled), so its rows cannot go with a parent's"));
             }
-            // removing a parent row looks its children up by this column: without an index that
-            // starts with it, every delete would read the whole table
+            // deleting a parent looks children up by this column: without a leading index each delete reads the whole table
             if !is_found_by(table, name) {
                 errors.push(format!("table '{table_name}' parent column '{name}' needs a btree index that starts with it (\"on\": \"{name}\", \"where\": null)"));
             }
@@ -289,7 +282,7 @@ fn check(schema: &Schema) -> Vec<String> {
             errors.push(format!("table '{table_name}' column '{COLUMN_UPDATED_AT}' needs datatype timestamptz while control is_updated_at_set is true"));
         }
     }
-    // the root user is written into these columns
+    // root user written into these columns
     if schema.control.is_root_user_set {
         for (name, datatype) in ROOT_USER_COLUMN {
             let found = schema.table.get(TABLE_USERS).and_then(|table| table.column.iter().find(|column| column.name == name));
@@ -314,22 +307,19 @@ fn check(schema: &Schema) -> Vec<String> {
     errors
 }
 
-// A name goes into SQL as written, so only these characters are accepted.
+// Written into SQL as is, so only these characters.
 fn name_is_valid(name: &str) -> bool {
     let mut characters = name.chars();
     let first_is_letter = characters.next().is_some_and(|first| first.is_ascii_lowercase());
     first_is_letter && name.len() <= POSTGRES_NAME_LENGTH_MAX && characters.all(|character| character.is_ascii_lowercase() || character.is_ascii_digit() || character == '_')
 }
 
-// What a control switch acts on.
 pub const COLUMN_UPDATED_AT: &str = "updated_at";
 pub const TABLE_USERS: &str = "users";
 const ROOT_USER_COLUMN: [(&str, &str); 5] = [("id", "bigint"), ("username", "text"), ("password", "text"), ("role", "smallint"), ("permissions", "integer[]")];
 
-// SQL written in a key that Electron puts between brackets (`(<on>)`, `WHERE (<where>)`) stays
-// between them: every bracket it closes it opened, and it leaves none open. Brackets inside a
-// text ('...') or a quoted name ("...") are not counted. Nothing else of the SQL is read: what
-// it means is Postgres's to say, asked on an empty trial table before anything is applied.
+// SQL Electron wraps (`(<on>)`, `WHERE (<where>)`) must stay wrapped: closes only what it opened, leaves none open; brackets in '...' or "..." ignored.
+// Meaning is checked by Postgres on an empty trial table before applying.
 fn brackets_close(sql: &str) -> bool {
     let (mut depth, mut quote) = (0usize, None);
     for character in sql.chars() {
@@ -346,7 +336,7 @@ fn brackets_close(sql: &str) -> bool {
     depth == 0 && quote.is_none()
 }
 
-// SQL as a part of a name: its letters and digits in lowercase, everything between them one `_`.
+// Lowercase letters and digits, runs of anything else one `_`.
 fn slug(sql: &str) -> String {
     let mut slug = String::new();
     for character in sql.chars() {
@@ -359,10 +349,7 @@ fn slug(sql: &str) -> String {
     slug.trim_end_matches('_').to_string()
 }
 
-// Whether rows of the table are found by a value of `column` without reading the whole table: a
-// btree index, a unique rule or the primary key starts with it, and holds every row (a partial
-// one does not find the rows it leaves out). Asked of a parent's column, and of the column a
-// relation looks rows up by (`read::Table.found_by`).
+// A full (non-partial) btree index, unique rule or PK leads with `column`. For parent columns and relation lookups (`read::Table.found_by`).
 pub fn is_found_by(table: &Table, column: &str) -> bool {
     let starts = |on: &str| on.split(',').next().is_some_and(|first| first.trim().trim_matches('"') == column);
     table.index.iter().any(|index| index.method == POSTGRES_LOOKUP_INDEX_METHOD && index.only.is_none() && starts(&index.on))
@@ -370,9 +357,7 @@ pub fn is_found_by(table: &Table, column: &str) -> bool {
         || table.primary_key.first().is_some_and(|key| key == column)
 }
 
-// The name of the index behind a `unique` entry, and of an `index` entry: made from what it
-// covers and, for a partial one, its condition, so the same entry always finds its own index
-// again and one whose condition changed is another index (the old one is removed, the new built).
+// From coverage and, if partial, its condition: an entry always finds its index again; a changed condition is a new index (old dropped, new built).
 pub fn unique_name(table: &str, columns: &[String], only: Option<&str>) -> String {
     name_fit(&format!("{table}_{}{}_unique", columns.join("_"), only.map(|only| format!("_where_{}", slug(only))).unwrap_or_default()))
 }
@@ -381,12 +366,12 @@ pub fn index_name(table: &str, index: &Index) -> String {
     name_fit(&format!("{table}_{}{}_{}", slug(&index.on), index.only.as_deref().map(|only| format!("_where_{}", slug(only))).unwrap_or_default(), index.method))
 }
 
-// The name of the rule that ties a row to its parent, which Postgres gives when it refuses a row.
+// Postgres reports it when refusing a row.
 pub fn parent_name(table: &str, column: &str) -> String {
     name_fit(&format!("{table}_{column}_parent"))
 }
 
-// Postgres cuts a name at 63 bytes; a longer one keeps its start and ends with a mark of the whole.
+// Postgres truncates at 63 bytes: a longer name keeps its start and ends with a hash of the whole.
 fn name_fit(name: &str) -> String {
     const MARK_LENGTH: usize = 8;
     if name.len() <= POSTGRES_NAME_LENGTH_MAX {
@@ -396,14 +381,14 @@ fn name_fit(name: &str) -> String {
     format!("{}_{:08x}", &name[..POSTGRES_NAME_LENGTH_MAX - MARK_LENGTH - 1], mark as u32)
 }
 
-// JSON text of a schema's parts, for the tests here and in `access.rs`.
+// For tests here and in `access.rs`.
 #[cfg(test)]
 pub(crate) mod text {
     pub(crate) fn column(name: &str, datatype: &str, is_not_null: bool) -> String {
         format!(r#"{{"name": "{name}", "datatype": "{datatype}", "is_not_null": {is_not_null}, "default": null, "identity": null, "old_name": null}}"#)
     }
 
-    // A table with no rules but its primary key (`key`, its column names quoted) and the two switches.
+    // Only the PK (`key`, quoted names) and the two switches.
     pub(crate) fn table(columns: &[String], key: &str, is_update_disabled: bool, is_delete_disabled: bool) -> String {
         format!(r#"{{"column": [{}], "primary_key": [{key}], "unique": [], "index": [], "check": [], "parent": [], "is_update_disabled": {is_update_disabled}, "is_delete_disabled": {is_delete_disabled}}}"#, columns.join(", "))
     }
@@ -413,7 +398,6 @@ pub(crate) mod text {
 mod tests {
     use super::*;
 
-    // A schema of one table `a`, given its columns and its rules as JSON text.
     fn schema_text(columns: &str, rules: &str) -> String {
         format!(r#"{{"control": {{"extension": [], "is_updated_at_set": true, "is_truncate_disabled": true, "is_root_user_set": false}}, "table": {{"a": {{"column": [{columns}], {rules}}}}}, "sql": {{}}}}"#)
     }
@@ -428,7 +412,6 @@ mod tests {
         read(text).err().unwrap_or_default()
     }
 
-    // The schema.json of this repo is accepted.
     #[test]
     fn the_repo_schema_file_passes() {
         assert_eq!(schema(&crate::core::repo_schema()), Vec::<String>::new());
@@ -512,7 +495,7 @@ mod tests {
         let index = |on: &str| Index { method: "btree".to_string(), on: on.to_string(), only: None };
         assert_eq!(index_name("users", &index("lower(email), role")), "users_lower_email_role_btree");
         assert_eq!(unique_name("users", &["username".to_string(), "role".to_string()], None), "users_username_role_unique");
-        // a partial one is named with its condition, so another condition is another index
+        // partial: condition in the name, so another condition is another index
         assert_eq!(index_name("slot", &Index { method: "btree".to_string(), on: "resource_id, start_at".to_string(), only: Some("status = 1".to_string()) }), "slot_resource_id_start_at_where_status_1_btree");
         assert_eq!(unique_name("slot", &["resource_id".to_string()], Some("deactivated_at IS NULL")), "slot_resource_id_where_deactivated_at_is_null_unique");
         let long = "a".repeat(80);
@@ -521,8 +504,7 @@ mod tests {
         assert_ne!(first, second);
     }
 
-    // A row tied to a parent: the column, the other table and its key must fit, and the column
-    // must lead an index. Each problem is named.
+    // Column, other table and its key must fit; the column must lead an index. Each problem named.
     #[test]
     fn a_parent_must_fit_its_column() {
         let schema = |parent: &str, index: &str, is_delete_disabled: bool| {
@@ -538,7 +520,7 @@ mod tests {
         assert_eq!(parent_name("note", &good.table["note"].parent[0].column), "note_post_id_parent");
         let refused = |parent: &str, index: &str, is_delete_disabled: bool| schema(parent, index, is_delete_disabled).unwrap_err();
         assert_eq!(refused(r#"{"column": "post_id", "table": "post"}"#, "", false), ["table 'note' parent column 'post_id' needs a btree index that starts with it (\"on\": \"post_id\", \"where\": null)"]);
-        // a partial index leaves rows out, so it does not serve
+        // a partial index leaves rows out: does not serve
         assert_eq!(refused(r#"{"column": "post_id", "table": "post"}"#, r#"{"method": "btree", "on": "post_id", "where": "id > 5"}"#, false), ["table 'note' parent column 'post_id' needs a btree index that starts with it (\"on\": \"post_id\", \"where\": null)"]);
         assert_eq!(refused(r#"{"column": "post_id", "table": "post"}"#, INDEX, true), ["table 'note' is never deleted from (is_delete_disabled), so its rows cannot go with a parent's"]);
         assert_eq!(refused(r#"{"column": "post_id", "table": "nothing"}"#, INDEX, false), ["table 'note' parent table 'nothing' is not a table of the schema"]);

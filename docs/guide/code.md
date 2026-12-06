@@ -31,7 +31,7 @@ version = "0.1.0"
 edition = "2021"
 
 [dependencies]
-electron = { git = "https://github.com/atom36942/electron", tag = "v6.0.0" }
+electron = { git = "https://github.com/atom36942/electron", tag = "v7.0.0" }
 
 [profile.release]
 lto = true
@@ -48,7 +48,7 @@ fn main() {
     electron::Project::new()
         .setting("app_storage_key")
         .route("report_import", route::report::import)
-        .job("cleanup", 3600, job::cleanup::run)
+        .job("cleanup", job::cleanup::run)
         .start()
 }
 ```
@@ -93,31 +93,31 @@ pub async fn import(call: Call) -> Result<Answer, Failure> {
 - Routes and jobs may read any file of the project: `std::fs::read("data/rates.csv")` at run time (from the start folder), or packed into the program with `include_bytes!`/`include_str!`. A route sends one with `Answer::file(bytes, content_type, Some(name))`, behind its entry's usual checks.
 
 ## Settings of its own
-- An `app_` key in `.env`, declared once by the program (`.setting("app_storage_key")`). Declared but missing or empty, or present but undeclared: the start stops. The program `electron` declares none.
+- An `app_` key, declared once by the program (`.setting("app_storage_key")`), written in `.env` if it is a secret, else in `settings.json`, never both (`electron guide settings`). Declared but missing or empty, or present but undeclared: the start stops. The program `electron` declares none.
 - Read with `call.setting(...)` / `job.setting(...)`; an undeclared name is a bug, printed.
-- Secrets for other systems go here, never in code or `meta.json`. Values are never printed, logged or sent (the start prints names only; not in `/info`). What a page may read goes in `meta.json`, which is public.
+- Secrets for other systems go in `.env`, never in code, `settings.json` or `meta.json`. Values are never printed, logged or sent (the start prints names only; not in `/info`). What a page may read goes in `meta.json`, which is public.
 
 ## Jobs
-Runs when the server listens, then every so many seconds.
+Rust only: SQL runs inside one (`job.postgres()`). Runs as `settings.json`'s `job_<name>` says (`electron guide settings`), or now by `POST /admin/job-run`.
 
 ```rust
 // src/job/cleanup.rs
 use electron::Job;
 
-pub async fn run(job: Job) -> Result<(), String> {
+pub async fn run(job: Job) -> Result<String, String> {
     let postgres = job.postgres().await?;
-    postgres.execute("DELETE FROM report WHERE created_at < now() - interval '2 years'", &[]).await.map_err(|error| error.to_string())?;
-    Ok(())
+    let deleted = postgres.execute("DELETE FROM report WHERE created_at < now() - interval '2 years'", &[]).await.map_err(|error| error.to_string())?;
+    Ok(format!("{deleted} reports deleted"))
 }
 ```
 
-- `.job("cleanup", 3600, job::cleanup::run)`: unique name, seconds from one run's start to the next (1 or more), function.
-- Never runs twice at once: in one server the next run waits; across servers each run takes the job's Postgres lock or skips. Servers keep their own times, so a job may run more often than its seconds: make reruns harmless.
+- `.job("cleanup", job::cleanup::run)`: unique name (lowercase, digits, `_`; not `log_cleanup`, Electron's), function. `settings.json` then needs `"job_cleanup"`: a schedule or `"off"`.
+- Every run is a `job_run` row: `Ok(text)` is kept as its `message` (status ok), `Err(text)` too (status error).
+- Never runs twice at once, on any server: a run takes the job's Postgres lock or does not begin; a minute of a schedule is run by one server of several. A due minute while the last run still runs is skipped: make runs short or bounded.
 - You decide: a job runs with no caller, so no token, role, permission, rate limit or `access` bounds it: bound each run's work (`LIMIT`, steps).
-- A failed (`Err`) or crashed run is printed (`electron: job cleanup: ...`); the next still runs.
-- Jobs do not run when `config_is_read_only` is `true`. On stop, no new run starts and a running one gets 30 seconds.
+- A failed (`Err`) or crashed run is printed (`electron: job cleanup: ...`) and recorded; the next still runs.
+- Jobs do not run when `is_read_only` is `true`. On stop, no new run starts and a running one gets 30 seconds.
 - Statements stop after 30 seconds: work in steps, or `SET LOCAL statement_timeout` in a transaction.
-- No clock times ("at 02:00"): a daily job checks in Postgres whether it already ran.
 
 ## What the program may use
 The whole public API, at the crate root; stable within a major version.
@@ -127,7 +127,7 @@ The whole public API, at the crate root; stable within a major version.
 | `Project::new()` | Declares nothing yet; `electron` is `Project::new().start()` |
 | `.setting(name)` | Declares an `app_...` setting |
 | `.route(name, function)` | Registers `async fn(Call) -> Result<Answer, Failure>` |
-| `.job(name, every_sec, function)` | Registers `async fn(Job) -> Result<(), String>` |
+| `.job(name, function)` | Registers `async fn(Job) -> Result<String, String>` |
 | `.start()` | Serves until stopped; never returns |
 | `Call::text(name)` | `text`, `date`, `timestamptz`, `uuid` as `Option<&str>` |
 | `Call::int(name)` | `smallint`, `integer`, `bigint` as `Option<i64>`, in range |

@@ -1,11 +1,5 @@
-// Every route of Electron's own, added the way a project adds a route in code: each is a function
-// of one shape (`project::Handler`), registered here by the name its entry in the repo's `api.json`
-// gives as `code`. The entry also declares what the route takes (`input`), which is read and
-// checked before the function runs (`input.rs`), for Electron's routes and a project's alike. A
-// route function is thin: it takes its values from the call, calls one function of the subject's
-// file (`function/users.rs`, `function/pgweb.rs`, ...) and returns its answer. The logic is never
-// here. Every function registered is named by exactly one entry, and every entry names one, or
-// a statement packed inside (the repo's `sql`): a route that is one statement has no function here.
+// Electron's own routes, registered as a project's: each a thin `project::Handler` under the `code` its api.json entry names; input checked before it runs (`input.rs`); logic in `function/*`, never here.
+// Closed loop: each function named by exactly one entry, each entry names one or a packed statement (`sql`).
 
 pub mod input;
 pub mod middleware;
@@ -36,13 +30,10 @@ use crate::router::middleware::{bearer, User};
 use crate::router::response::{method_not_allowed, ok, ok_raw, route_not_found, Failure};
 use crate::{postgres, App};
 
-// What a route function returns, as a project's does.
 type Done = Result<Answer, Failure>;
 
-// Electron's functions, each under the name its entry gives as `code`.
 pub fn electron() -> Vec<(&'static str, Handler)> {
     vec![
-        // index
         named("index", index),
         named("health", health),
         named("info", info),
@@ -50,17 +41,13 @@ pub fn electron() -> Vec<(&'static str, Handler)> {
         named("signup", signup),
         named("login", login),
         named("token_refresh", token_refresh),
-        // page: a page by its name, and every static file by its path
         named("page", page),
         named("static_file", static_file),
-        // pgweb
         named("pgweb", pgweb_action),
-        // public and private: the users as others may see them (the public one off in api.json until a project needs it)
+        // public one off in api.json until a project needs it
         named("public_user_read", user_read),
         named("private_user_read", user_read),
-        // the rows of a table written under the route's access; never `users`, which has its
-        // own routes. What each does, and whether its rows are the caller's own, is its route in
-        // `access::ROUTE`
+        // never `users` (own routes); each one's work and owner rule: `access::ROUTE`
         named("public_object_read", object_read),
         named("private_object_read", object_read),
         named("public_object_group", object_group),
@@ -68,7 +55,6 @@ pub fn electron() -> Vec<(&'static str, Handler)> {
         named("public_object_export", object_read),
         named("private_object_export", object_read),
         named("public_object_create", object_create),
-        // my: the logged-in user; every route here needs the access token
         named("my_profile", my_profile),
         named("my_profile_update", my_profile_update),
         named("my_username_update", my_username_update),
@@ -83,13 +69,11 @@ pub fn electron() -> Vec<(&'static str, Handler)> {
         named("my_object_update", object_update),
         named("my_object_deactivate", object_switch),
         named("my_object_delete", object_delete),
-        // messages between the caller and another user, named `user_id`: the two reads (to send
-        // one, mark a conversation read and delete it are statements, the repo's `sql`)
+        // reads only; send, mark read, delete are packed statements (`sql`)
         named("my_message_inbox", my_message_inbox),
         named("my_message_thread", my_message_thread),
-        // admin: another user's row, named by `id` in the body; who may call is in api.json
         named("admin_monitor", admin_monitor),
-        // SQL the caller writes, run read-only: the root role's alone
+        // root role only
         named("admin_query_read", admin_query_read),
         named("admin_query_export", admin_query_export),
         named("admin_user_read", user_read),
@@ -102,6 +86,8 @@ pub fn electron() -> Vec<(&'static str, Handler)> {
         named("admin_user_deactivate", admin_user_deactivate),
         named("admin_user_activate", admin_user_activate),
         named("admin_user_logout", admin_user_logout),
+        named("admin_job_run", admin_job_run),
+        named("admin_job_read", admin_job_read),
         named("admin_object_read", object_read),
         named("admin_object_group", object_group),
         named("admin_object_export", object_read),
@@ -110,14 +96,12 @@ pub fn electron() -> Vec<(&'static str, Handler)> {
         named("admin_object_deactivate", object_switch),
         named("admin_object_activate", object_switch),
         named("admin_object_delete", object_delete),
-        // a CSV file's rows, created, changed or removed in one call: the body may be large
         named("admin_object_import_create", object_import),
         named("admin_object_import_update", object_import),
         named("admin_object_import_delete", object_import),
     ]
 }
 
-// A function under its name, as `Project::route` registers a project's.
 fn named<Function, Running>(name: &'static str, function: Function) -> (&'static str, Handler)
 where
     Function: Fn(Call) -> Running + Send + Sync + 'static,
@@ -126,14 +110,11 @@ where
     (name, Arc::new(move |call| Box::pin(function(call))))
 }
 
-// The name of every function of Electron's: what the entries of the repo's `api.json` may name as `code`.
 #[cfg(test)]
 pub fn electron_names() -> Vec<String> {
     electron().into_iter().map(|(name, _)| name.to_string()).collect()
 }
 
-// Every route, Electron's and the project's, built from its entry, runs behind the one
-// middleware; a path or method no route has never reaches it.
 pub fn create(app: App, routes: Vec<Ready>) -> Router {
     routes
         .into_iter()
@@ -141,14 +122,13 @@ pub fn create(app: App, routes: Vec<Ready>) -> Router {
         .layer(axum::extract::DefaultBodyLimit::max(REQUEST_BODY_BYTES_MAX))
         .fallback(async || route_not_found())
         .method_not_allowed_fallback(async || method_not_allowed())
-        // last, so it is around everything: the answers above for no route and no method too
+        // last = outermost: wraps the no-route and no-method answers too
         .layer(axum::middleware::from_fn_with_state(app.clone(), middleware::cors))
         .layer(axum::middleware::from_fn(middleware::outer))
         .with_state(app)
 }
 
-// One route, behind the middleware, which is handed the route it checks. A body that is a file
-// may be as large as a file may be (`Route::body_bytes_max`), not as any other body.
+// a file body may be up to `Route::body_bytes_max`
 fn add(router: Router<App>, app: &App, ready: Ready) -> Router<App> {
     let filter = MethodFilter::try_from(ready.route.method.clone()).expect("a standard HTTP method");
     let path = ready.route.path.clone();
@@ -166,9 +146,7 @@ fn add(router: Router<App>, app: &App, ready: Ready) -> Router<App> {
     router.route(&path, served.route_layer(checked))
 }
 
-// A request taken apart for its route: the values of its path, its query string, who calls and
-// its body, each only where the route reads it, and nothing copied. What cannot be read (a query
-// string, a body over the limit) is refused before the route's own check.
+// reads only what the route reads, no copies; an unreadable query string or over-limit body is refused before the route's check
 async fn serve(app: &App, ready: &Ready, request: Request) -> Response {
     let input = &ready.route.input;
     let (mut parts, body) = request.into_parts();
@@ -205,13 +183,12 @@ async fn serve(app: &App, ready: &Ready, request: Request) -> Response {
     }
 }
 
-// What the functions below share.
 
 fn done(response: Response) -> Done {
     Ok(Answer::ready(response))
 }
 
-// A required text or whole number: there, because the route's input was checked.
+// there: input already checked
 fn text<'a>(call: &'a Call, name: &str) -> &'a str {
     call.text(name).unwrap_or_default()
 }
@@ -220,50 +197,45 @@ fn int(call: &Call, name: &str) -> i64 {
     call.int(name).unwrap_or_default()
 }
 
-// The caller of a route with a token. (An entry changed to `is_token: false` has none.)
+// none if an entry is changed to `is_token: false`
 fn caller(call: &Call) -> Result<i64, Failure> {
     call.user().map(|user| user.id).ok_or_else(|| Failure::new(StatusCode::UNAUTHORIZED, "token missing"))
 }
 
-// The caller of an /admin route, whose permissions decide which users it reaches (`users::reach`).
+// its permissions decide which users it reaches (`users::reach`)
 fn admin(call: &Call) -> Result<&middleware::User, Failure> {
     call.user().ok_or_else(|| Failure::new(StatusCode::UNAUTHORIZED, "token missing"))
 }
 
-// Who the call is counted as, for a limit a route keeps itself (`middleware::counted`). Every
-// call passed the middleware, which reads who connected, so it is there.
+// for a limit a route keeps itself (`middleware::counted`); always set: the middleware read who connected
 fn counted_as(call: &Call) -> Result<middleware::Counted, Failure> {
     let connecting = call.address().ok_or_else(|| {
         eprintln!("electron: route '{}' was called without the address that connected", call.key());
         Failure::internal()
     })?;
-    Ok(middleware::counted(call.app().config.config_is_behind_proxy, call.user(), connecting, call.headers()))
+    Ok(middleware::counted(call.app().config.is_behind_proxy, call.user(), connecting, call.headers()))
 }
 
-// One value of the body as the object a users update takes: the column and its new value.
 fn column(call: &mut Call, name: &str) -> Map<String, Value> {
     call.take(name).map(|value| (name.to_string(), value)).into_iter().collect()
 }
 
-// How many rows a write changed, under the word for what was done to them (`{"deleted": 2}`).
+// e.g. `{"deleted": 2}`
 fn counted(word: &str, rows: impl Into<Value>) -> Response {
     ok(Map::from_iter([(word.to_string(), rows.into())]))
 }
 
-// index
 
-// The server is running. Touches nothing else.
-// `config_root_page` names a page: `/` is that page; `none`: the server only says it is there.
+// touches nothing else; `root_page` names the page for `/`; `none`: only says it is up
 async fn index(call: Call) -> Done {
     let app = call.app();
-    match app.page.get(&app.config.config_root_page) {
+    match app.page.get(&app.config.root_page) {
         Some(page) => done(page.answer(call.headers())),
         None => done(ok("ok")),
     }
 }
 
-// The server can do its work: Postgres answers. Asked on the health check's own connection, so
-// a pool busy to its last connection does not make a running server look down.
+// on the health check's own connection: a pool busy to its last connection must not look down
 async fn health(call: Call) -> Done {
     if let Err(error) = postgres::ping(&call.app().health).await {
         eprintln!("electron: {error}");
@@ -272,37 +244,29 @@ async fn health(call: Call) -> Done {
     done(ok("ok"))
 }
 
-// What a page needs to know of the server before it shows anything: its version, the roles
-// anyone may sign up as, the words for the codes columns hold (`core::label`), and the routes
-// that ask for a permission, by id.
 async fn info(call: Call) -> Done {
     done(call.app().info.answer(call.headers()))
 }
 
-// The API list, in the OpenAPI format: what the API page and other tools read.
 async fn openapi_document(call: Call) -> Done {
     done(call.app().openapi.answer(call.headers()))
 }
 
-// A new user, logged in at once.
 async fn signup(call: Call) -> Done {
     done(ok(users::signup(call.app(), text(&call, "username"), text(&call, "password"), int(&call, "role")).await?))
 }
 
-// A token pair for a username, password and role.
 async fn login(call: Call) -> Done {
     done(ok(users::login(call.app(), text(&call, "username"), text(&call, "password"), int(&call, "role")).await?))
 }
 
-// A new token pair for the refresh token in the Authorization header. Like login, it takes a
-// credential and answers tokens, so it is not under /my: the access token may have ended.
+// not under /my: like login it takes a credential, and the access token may have expired
 async fn token_refresh(call: Call) -> Done {
     done(ok(users::token_refresh(call.app(), bearer(call.headers())?).await?))
 }
 
-// page
 
-// A page: one packed inside the program, or one of the project's own (`function/page.rs`).
+// packed or the project's own (`function/page.rs`)
 async fn page(call: Call) -> Done {
     match call.app().page.get(text(&call, "name")) {
         Some(page) => done(page.answer(call.headers())),
@@ -310,8 +274,7 @@ async fn page(call: Call) -> Done {
     }
 }
 
-// A static file by its path: one of the project's `static` folder (what its pages link), or one
-// of Electron's own pages.
+// project's `static` folder or Electron's own pages
 async fn static_file(call: Call) -> Done {
     match call.app().file.get(text(&call, "path")) {
         Some(file) => done(file.answer(call.headers())),
@@ -319,39 +282,30 @@ async fn static_file(call: Call) -> Done {
     }
 }
 
-// pgweb
 
-// One PgWeb action, named in the body; the body's other keys are the action's own.
 async fn pgweb_action(mut call: Call) -> Done {
-    // behind a proxy every request comes from the proxy, so "from this machine" cannot be told:
-    // PgWeb is a tool for the machine that runs the server, and says so (`Pgweb::local_only`)
-    let Some(address) = call.address().filter(|_| !call.app().config.config_is_behind_proxy) else { return Err(call.app().pgweb.local_only()) };
+    // behind a proxy every request comes from the proxy, so local cannot be told: refuse (`Pgweb::local_only`)
+    let Some(address) = call.address().filter(|_| !call.app().config.is_behind_proxy) else { return Err(call.app().pgweb.local_only()) };
     let body = Value::Object(call.take_rest());
     done(pgweb::action(&call.app().pgweb, address, call.headers(), text(&call, "action"), &body).await?)
 }
 
-// object: the rows of a table written under the route's access, which names its rules by
-// the route's key
 
-// The route in `access::ROUTE` of an object function: its work and whether its rows are the caller's.
 fn object_route(call: &Call) -> &'static Route {
     access::route(call.key()).expect("every object route of Electron's is in access::ROUTE")
 }
 
-// What a read takes in its query string. An export is a read without pages or relations: its
-// entry takes neither.
+// an export: no pages or relations (its entry takes neither)
 fn read_request(call: &mut Call, is_export: bool) -> read::Request {
     let (after, relation) = if is_export { (None, None) } else { (call.take_text("after"), call.take_text("relation")) };
     read::Request { column: call.take_text("column"), filter: call.take_text("filter"), order: call.take_text("order"), limit: call.int("limit").map(|limit| limit.to_string()), after, relation, owner: None, is_export }
 }
 
-// On a /my route, the owner column the caller names (`owner`); only those routes take one.
 fn owner_named<'a>(call: &'a Call, route: &Route) -> Option<&'a str> {
     if route.is_owned { call.text("owner") } else { None }
 }
 
-// On a /my route, the column that says a row is the caller's (the one `owner` names, or the
-// table's first) with the caller: only those rows are read.
+// /my: only rows whose owner column (`owner` or the table's first) is the caller
 fn owned(call: &Call, route: &Route, listed: &[String]) -> Result<Option<(String, i64)>, Failure> {
     if !route.is_owned {
         return Ok(None);
@@ -359,8 +313,7 @@ fn owned(call: &Call, route: &Route, listed: &[String]) -> Result<Option<(String
     Ok(Some((object::owner_of(listed, owner_named(call, route))?.to_string(), caller(call)?)))
 }
 
-// The rows of a table, a page at a time, or the same read sent as a CSV file: every row found,
-// passed on as Postgres writes it.
+// a page, or the CSV export: every row, as Postgres writes it
 async fn object_read(mut call: Call) -> Done {
     let route = object_route(&call);
     let is_export = route.work == Work::Export;
@@ -379,8 +332,7 @@ async fn object_read(mut call: Call) -> Done {
     done(ok_raw(read::rows(&app.shared, tables, table, &request).await?))
 }
 
-// The rows of a table counted by the values of columns; the caller's own on /my. (`users` is
-// never under a group route: startup refuses it there.)
+// the caller's own on /my; `users` never here: startup refuses it
 async fn object_group(mut call: Call) -> Done {
     let route = object_route(&call);
     let mut request = group::Request { group: call.take_text("group"), sum: call.take_text("sum"), avg: call.take_text("avg"), min: call.take_text("min"), max: call.take_text("max"), filter: call.take_text("filter"), limit: call.int("limit").map(|limit| limit.to_string()), owner: None };
@@ -390,9 +342,7 @@ async fn object_group(mut call: Call) -> Done {
     done(ok_raw(group::groups(&app.pool, table, &request).await?))
 }
 
-// New rows of a table: its columns in the body, which is checked against the table's own fields
-// (`object.rs`). `mode` in the query string: `now` (when not sent), or `buffer`: written later
-// with other rows, where the table's rule in the route's access has `buffer_rows`. Answers the row.
+// body checked against the table's fields (`object.rs`); `mode`: `now` (default) or `buffer` (written later in a batch, needs `buffer_rows` in the table's access rule)
 async fn object_create(mut call: Call) -> Done {
     let is_buffered = match call.text(OBJECT_MODE_KEY) {
         None | Some(OBJECT_MODE_NOW) => false,
@@ -403,16 +353,14 @@ async fn object_create(mut call: Call) -> Done {
     done(ok_raw(object::create(call.app(), object_route(&call), text(&call, "table"), given, call.user().map(|user| user.id), is_buffered).await?))
 }
 
-// A row that is there, changed: the table's key (`id`) in the body with the columns to change. On
-// /my, `owner` in the query string as for a read. Answers the row as it is now.
+// `id` in the body; /my: `owner` in the query string as for a read
 async fn object_update(mut call: Call) -> Done {
     let route = object_route(&call);
     let given = call.take_rest();
     done(ok_raw(object::update(call.app(), route, text(&call, "table"), given, caller(&call)?, owner_named(&call, route)).await?))
 }
 
-// Rows switched off or on again: their keys in the body, a list (`{"id": [5, 6, 7]}`), and
-// nothing else. Only an admin switches a row on again, as for a user. Answers how many.
+// body only `{"id": [..]}`; only an admin switches a row on again
 async fn object_switch(call: Call) -> Done {
     let route = object_route(&call);
     let Work::Switch(to) = route.work else { unreachable!("'{}' switches no rows", route.key) };
@@ -421,16 +369,14 @@ async fn object_switch(call: Call) -> Done {
     done(counted(if to == Switch::Off { "deactivated" } else { "activated" }, changed))
 }
 
-// Rows removed: their keys in the query string, comma separated (a DELETE has no body a proxy
-// must keep). Answers how many.
+// keys in the query string, comma separated: a proxy may drop a DELETE body
 async fn object_delete(call: Call) -> Done {
     let route = object_route(&call);
     let removed = object::delete(call.app(), route, text(&call, "table"), text(&call, OBJECT_ID_KEY), caller(&call)?, owner_named(&call, route)).await?;
     done(counted("deleted", removed))
 }
 
-// A CSV file's rows written to a table in one call, all or none; answers how many, under the
-// word for what was done to them.
+// all or none
 async fn object_import(mut call: Call) -> Done {
     let route = object_route(&call);
     let Work::Import(mode) = route.work else { unreachable!("'{}' imports no file", route.key) };
@@ -454,60 +400,51 @@ async fn my_message_thread(call: Call) -> Done {
     done(ok_raw(message::thread(call.app(), caller(&call)?, int(&call, "user_id"), call.int("limit"), call.int("after")).await?))
 }
 
-// my
 
-// The caller's own calls of the last `day` days, counted by route (`monitor.rs`).
 async fn my_api_usage(call: Call) -> Done {
     done(ok_raw(monitor::usage(call.app(), caller(&call)?, call.int("day")).await?))
 }
 
-// The user's own row.
 async fn my_profile(call: Call) -> Done {
     done(ok_raw(users::profile(call.app(), caller(&call)?).await?))
 }
 
-// The user's own profile columns: the body's keys, each a column the route's `access` allows for the
-// route (`allowed_column`). Answers the row as it is now.
+// body keys: columns the route's `access` allows (`allowed_column`)
 async fn my_profile_update(mut call: Call) -> Done {
     let given = call.take_rest();
     input::check(&call.app().users.my_update, &given)?;
     done(ok_raw(users::update(call.app(), caller(&call)?, Changer::Owner, &given).await?))
 }
 
-// The user's own login name: what they log in with, so its own route, apart from the profile.
-// The rules of the table hold (lowercase, not taken in the role). Answers their row.
+// own route, apart from the profile: it is the login; table rules hold (lowercase, unique in the role)
 async fn my_username_update(mut call: Call) -> Done {
     let given = column(&mut call, "username");
     done(ok_raw(users::update(call.app(), caller(&call)?, Changer::Owner, &given).await?))
 }
 
-// The user's own password; answers a new token pair.
 async fn my_password_update(call: Call) -> Done {
     done(ok(users::password_update(call.app(), caller(&call)?, Changer::Owner, text(&call, "password")).await?))
 }
 
-// The user's own account, switched off, with the reason; only an admin switches it on again.
+// only an admin switches it on again
 async fn my_account_deactivate(call: Call) -> Done {
     users::deactivate(call.app(), caller(&call)?, Changer::Owner, text(&call, "reason")).await?;
     done(ok("deactivated"))
 }
 
-// The user's own sessions, ended: every token made before now stops (`users::logout`).
+// every token made before now stops (`users::logout`)
 async fn my_logout(call: Call) -> Done {
     users::logout(call.app(), caller(&call)?, Changer::Owner).await?;
     done(ok("logged out"))
 }
 
-// admin
 
-// The server, the database and the traffic, as the monitor page shows them (`monitor.rs`): one
-// view of it, and for its users view the step it counts over time by.
+// `monitor.rs`; one view, and for the users view its time step
 async fn admin_monitor(call: Call) -> Done {
     done(ok_raw(monitor::report(call.app(), text(&call, "view"), call.text("group")).await?))
 }
 
-// One SQL statement of the caller's, run so that it can only read (`query.rs`): its rows, or
-// the same as a CSV file.
+// read-only (`query.rs`): rows or CSV
 async fn admin_query_read(call: Call) -> Done {
     done(ok_raw(crate::function::query::read(call.app(), text(&call, "query")).await?))
 }
@@ -516,9 +453,7 @@ async fn admin_query_export(call: Call) -> Done {
     done(crate::function::query::export(call.app(), text(&call, "query"), counted_as(&call)?).await?)
 }
 
-// The users, a page at a time: the columns, filter, order and limit the caller asks for; never
-// the password. Which columns, and which other tables through `relation`, is the route's
-// `access`. For others (/public, /private) never a deactivated one.
+// never the password; columns and `relation` tables: the route's `access`; /public, /private never show a deactivated user
 async fn user_read(mut call: Call) -> Done {
     let request = read_request(&mut call, false);
     let app = call.app();
@@ -527,36 +462,30 @@ async fn user_read(mut call: Call) -> Done {
     done(ok_raw(read::rows(&app.shared, tables, table, &request).await?))
 }
 
-// A new user: a login name, a password and a role. Answers their row.
 async fn admin_user_create(call: Call) -> Done {
     done(ok_raw(users::create(call.app(), caller(&call)?, text(&call, "username"), text(&call, "password"), int(&call, "role")).await?))
 }
 
-// Another user's columns: the body's keys beside `id`, each a column the route's
-// `access` allows. Answers their row as it is now.
+// body keys beside `id`: columns the route's `access` allows
 async fn admin_user_update(mut call: Call) -> Done {
     let given = call.take_rest();
     input::check(&call.app().users.admin_update, &given)?;
     done(ok_raw(users::update(call.app(), int(&call, "id"), Changer::Admin(admin(&call)?), &given).await?))
 }
 
-// Another user's password. They log in again: their refresh tokens made before stop working.
+// their refresh tokens made before stop working
 async fn admin_user_password_update(call: Call) -> Done {
     users::password_update(call.app(), int(&call, "id"), Changer::Admin(admin(&call)?), text(&call, "password")).await?;
     done(ok("password updated"))
 }
 
-// One column of another user that has a route of its own: their login name, or their role (which
-// set of users they belong to: its own route, so the permission to hand out permissions is not
-// the permission to move a user to another role). Answers their row as it is now.
+// username or role; role has its own route so the permission to grant permissions is not the permission to move a user to another role
 async fn admin_user_column_update(mut call: Call, name: &'static str) -> Done {
     let given = column(&mut call, name);
     done(ok_raw(users::update(call.app(), int(&call, "id"), Changer::Admin(admin(&call)?), &given).await?))
 }
 
-// What another user may do inside their role: their permissions (the ids of the routes they may
-// call where a route asks for one), written whole; an admin other than the root user gives only
-// permissions it holds (`users::grant_check`). Answers their row as it is now.
+// written whole; a non-root admin grants only permissions it holds (`users::grant_check`)
 async fn admin_user_permission_update(mut call: Call) -> Done {
     let given = column(&mut call, "permissions");
     permissions_check(&given["permissions"], &middleware::permission_ids(&call.app().api))?;
@@ -565,9 +494,7 @@ async fn admin_user_permission_update(mut call: Call) -> Done {
     done(ok_raw(users::update(call.app(), int(&call, "id"), Changer::Admin(admin(&call)?), &given).await?))
 }
 
-// A permission list is the ids of routes that ask for a permission, each once (that each is a
-// whole number is its datatype's to say, checked with the route's input): an id no such route
-// has is a mistake, refused here.
+// ids of routes that ask for a permission, each once; whole-number check is the input's; an unknown id is refused here
 fn permissions_check(permissions: &Value, known: &[i32]) -> Result<(), Failure> {
     let mut seen = Vec::new();
     for id in permissions.as_array().into_iter().flatten().filter_map(Value::as_i64) {
@@ -582,22 +509,29 @@ fn permissions_check(permissions: &Value, known: &[i32]) -> Result<(), Failure> 
     Ok(())
 }
 
-// Another user's account, switched off, with the reason.
 async fn admin_user_deactivate(call: Call) -> Done {
     users::deactivate(call.app(), int(&call, "id"), Changer::Admin(admin(&call)?), text(&call, "reason")).await?;
     done(ok("deactivated"))
 }
 
-// A deactivated account, switched on again.
 async fn admin_user_activate(call: Call) -> Done {
     users::activate(call.app(), int(&call, "id"), admin(&call)?).await?;
     done(ok("activated"))
 }
 
-// Another user's sessions, ended: they log in again.
 async fn admin_user_logout(call: Call) -> Done {
     users::logout(call.app(), int(&call, "id"), Changer::Admin(admin(&call)?)).await?;
     done(ok("logged out"))
+}
+
+// begun, not finished: the run's row (`GET /admin/job-read`) says how it went
+async fn admin_job_run(call: Call) -> Done {
+    let id = crate::function::job::run_now(call.app(), text(&call, "job"), admin(&call)?.id).await?;
+    done(ok(serde_json::json!({"id": id})))
+}
+
+async fn admin_job_read(call: Call) -> Done {
+    done(ok(crate::function::job::read(call.app()).await?))
 }
 
 #[cfg(test)]
@@ -605,8 +539,7 @@ mod tests {
     use super::*;
     use crate::router::input::Place;
 
-    // The closed loop of Electron's own work: every entry of its api.json names a function
-    // registered here or a statement packed inside, and each of those is named by exactly one entry.
+    // closed loop: each api.json entry names a registered function or packed statement, each named by exactly one entry
     #[test]
     fn every_function_of_electrons_is_the_work_of_one_entry() {
         let (names, statements) = (electron_names(), crate::core::statement_names());
@@ -624,13 +557,12 @@ mod tests {
         assert_eq!(crate::function::route::together(&without, &names, &[], &statements), ["Electron's statement 'my_message_send' is packed (core.rs) and no entry of its api.json names it: a statement is the work of one route"]);
     }
 
-    // What a route's key names between { } is what its entry says it takes from the path, and
-    // every other value says the query string or the body.
+    // `{name}` in the key = path input; every other input is query or body
     #[test]
     fn every_path_name_is_declared() {
         for written in crate::load::repo_routes() {
             let route = &written.route;
-            // `{*path}` takes the rest of the address
+            // `{*path}` takes the rest
             let named: Vec<&str> = route.key.split('/').filter_map(|part| part.strip_prefix('{')?.strip_suffix('}')).map(|name| name.trim_start_matches('*')).collect();
             let declared: Vec<&str> = route.input.taken.iter().filter(|taken| taken.place == Place::Path).map(|taken| taken.name.as_str()).collect();
             assert_eq!(named, declared, "{}", route.key);
@@ -638,9 +570,7 @@ mod tests {
         }
     }
 
-    // The two user updates take the columns their entries' access allows, each of its
-    // column's kind: a column added to `users` is a field once the entry names it, with no code,
-    // and never before.
+    // user updates take the columns their access allows, typed by column: a new `users` column is a field once the entry names it, never before
     #[test]
     fn a_users_update_takes_the_columns_its_entry_allows() {
         use crate::function::access::{parse, users_update_taken, ADMIN_USER_UPDATE, MY_PROFILE_UPDATE};
@@ -658,13 +588,13 @@ mod tests {
         let kind = |name: &str| fields.iter().find(|field| field.name == name).map(|field| Kind::of(&field.datatype));
         assert!(kind("city") == Some(Kind::Text) && kind("tags") == Some(Kind::List) && fields.iter().all(|field| !field.is_required && field.place == Place::Body));
         assert!(kind("parent_id") == Some(Kind::Int) && kind("name") == Some(Kind::Text) && kind("email").is_none());
-        // the row is named by `id`, which the route's entry declares: never one of the columns
+        // the row is named by `id`, never one of the columns
         for never in crate::constant::SYSTEM_COLUMN.iter().chain(&crate::constant::USERS_SYSTEM_COLUMN).chain(&crate::constant::USERS_OWN_ROUTE_COLUMN) {
             assert!(kind(never).is_none(), "{never}");
         }
         let admin = crate::load::repo_routes().into_iter().find(|written| written.route.key == ADMIN_USER_UPDATE).expect("the route has its entry");
         assert!(admin.route.input.is_open && admin.route.input.taken.iter().map(|taken| (taken.name.as_str(), taken.is_required)).collect::<Vec<_>>() == [("id", true)]);
-        // the owner's fields are their own entry's: what an admin was given is not theirs
+        // the owner's fields are their own entry's, not what an admin was given
         assert_eq!(names(&access, MY_PROFILE_UPDATE), ["name", "email", "mobile"]);
     }
 

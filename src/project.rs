@@ -1,24 +1,15 @@
-// What a project's own program may use of Electron, and all of it: every name here is public at
-// the crate's root (`electron::Project`), and nothing else of Electron is. It is kept stable: a
-// name is added with a minor version and changed only with a major one.
-//
-// A project with code is a program of its own that names its settings, its routes in code and
-// its jobs, and starts Electron:
-//
+// Everything a project's program may use of Electron, public at crate root (`electron::Project`); nothing else is.
+// Stable API: names added in minor versions, changed only in major.
 //     fn main() {
 //         electron::Project::new()
 //             .setting("app_storage_key")
 //             .route("report_import", route::report::import)
-//             .job("cleanup", 3600, job::cleanup)
+//             .job("cleanup", job::cleanup::run)
 //             .start();
 //     }
-//
-// Nothing here adds a route by itself. A route in code is served only through its entry in
-// `api.json`, which names it (`"code": "report_import"`), so it is checked by the one middleware
-// like every route before it runs; a function registered that no entry names stops the start.
-// Electron's own routes are added the same way (`router/mod.rs`): each is a function of the same
-// shape, named by its entry. What only they need of a request (`pub(crate)` below) and the
-// middleware are not reachable from a project.
+// A code route is served only via its `api.json` entry (`"code": "report_import"`), so the middleware checks it;
+// a registered function no entry names stops the start. Electron's own routes use the same shape (`router/mod.rs`);
+// their `pub(crate)` extras and the middleware are unreachable from a project.
 
 use std::future::Future;
 use std::pin::Pin;
@@ -34,40 +25,35 @@ pub use axum::http::StatusCode;
 pub use crate::router::middleware::User;
 pub use crate::router::response::Failure;
 
-use crate::constant::{ENV_APP_KEY_PREFIX, JOB_EVERY_SEC_MIN};
+use crate::constant::APP_KEY_PREFIX;
 use crate::function::route::Route;
 use crate::router::input::{Kind, Place};
 use crate::{App, AppState};
 
-// A route in code and a job, as the program gave them: any `async fn` of the right shape.
-// Electron's own routes are of the same type.
+// Code route or job handler; Electron's own routes share this type.
 pub(crate) type Handler = Arc<dyn Fn(Call) -> Pin<Box<dyn Future<Output = Result<Answer, Failure>> + Send>> + Send + Sync>;
-pub(crate) type JobHandler = Arc<dyn Fn(Job) -> Pin<Box<dyn Future<Output = Result<(), String>> + Send>> + Send + Sync>;
+pub(crate) type JobHandler = Arc<dyn Fn(Job) -> Pin<Box<dyn Future<Output = Result<String, String>> + Send>> + Send + Sync>;
 
-/// A project's program: what it declares, then `start`. The files-only program `electron` is
-/// `Project::new().start()`.
+/// A project's program: declare, then `start`. The files-only `electron` binary is `Project::new().start()`.
 #[derive(Default)]
 pub struct Project {
     pub(crate) setting: Vec<String>,
     pub(crate) route: Vec<(String, Handler)>,
-    pub(crate) job: Vec<(String, u64, JobHandler)>,
+    pub(crate) job: Vec<(String, JobHandler)>,
 }
 
 impl Project {
-    /// A project that declares nothing yet.
     pub fn new() -> Project {
         Project::default()
     }
 
-    /// Declares a setting of the project's own: a key of `.env` that starts with `app_`. It is
-    /// then required there, and read with `Call::setting` and `Job::setting`.
+    /// Declares a project setting: a key starting `app_`, required in `.env` (a secret) or `settings.json` (any other), once; read via `Call::setting`, `Job::setting`.
     pub fn setting(mut self, name: &str) -> Project {
         self.setting.push(name.to_string());
         self
     }
 
-    /// Registers a route in code under the name one entry of `api.json` gives as its `code`.
-    /// `handler` is an `async fn(Call) -> Result<Answer, Failure>`.
+    /// Registers a code route under the `code` name an `api.json` entry gives. `handler`: `async fn(Call) -> Result<Answer, Failure>`.
     pub fn route<Function, Running>(mut self, name: &str, handler: Function) -> Project
     where
         Function: Fn(Call) -> Running + Send + Sync + 'static,
@@ -77,19 +63,17 @@ impl Project {
         self
     }
 
-    /// Registers a job: `handler`, an `async fn(Job) -> Result<(), String>`, runs when the
-    /// server listens and then every `every_sec` seconds, never twice at once.
-    pub fn job<Function, Running>(mut self, name: &str, every_sec: u64, handler: Function) -> Project
+    /// Registers a job, `async fn(Job) -> Result<String, String>` (`Ok`: what it did, recorded): runs as `settings.json`'s `job_<name>` says, never two at once.
+    pub fn job<Function, Running>(mut self, name: &str, handler: Function) -> Project
     where
         Function: Fn(Job) -> Running + Send + Sync + 'static,
-        Running: Future<Output = Result<(), String>> + Send + 'static,
+        Running: Future<Output = Result<String, String>> + Send + 'static,
     {
-        self.job.push((name.to_string(), every_sec, Arc::new(move |job| Box::pin(handler(job)))));
+        self.job.push((name.to_string(), Arc::new(move |job| Box::pin(handler(job)))));
         self
     }
 
-    /// Starts the server and serves until it is asked to stop; the process then ends. Anything
-    /// wrong in what was declared or in the project's files ends it at once, named.
+    /// Serves until asked to stop, then exits. Any error in declarations or files exits at once, named.
     pub fn start(self) -> ! {
         let runtime = match tokio::runtime::Builder::new_multi_thread().enable_all().build() {
             Ok(runtime) => runtime,
@@ -99,13 +83,13 @@ impl Project {
         std::process::exit(0)
     }
 
-    // What is wrong in what the program declared, every problem named.
+    // every declaration problem, named
     pub(crate) fn problems(&self) -> Vec<String> {
         let is_name = |name: &str| name.starts_with(|letter: char| letter.is_ascii_lowercase()) && name.chars().all(|letter| letter.is_ascii_lowercase() || letter.is_ascii_digit() || letter == '_');
         let mut errors = Vec::new();
         for (position, name) in self.setting.iter().enumerate() {
-            if !name.strip_prefix(ENV_APP_KEY_PREFIX).is_some_and(is_name) {
-                errors.push(format!("setting '{name}': a project's own setting is {ENV_APP_KEY_PREFIX} and a name in lowercase letters, digits and _ ({ENV_APP_KEY_PREFIX}storage_key)"));
+            if !name.strip_prefix(APP_KEY_PREFIX).is_some_and(is_name) {
+                errors.push(format!("setting '{name}': a project's own setting is {APP_KEY_PREFIX} and a name in lowercase letters, digits and _ ({APP_KEY_PREFIX}storage_key)"));
             }
             if self.setting[..position].contains(name) {
                 errors.push(format!("setting '{name}' is declared twice"));
@@ -119,24 +103,23 @@ impl Project {
                 errors.push(format!("route '{name}' is registered twice"));
             }
         }
-        for (position, (name, every_sec, _)) in self.job.iter().enumerate() {
+        for (position, (name, _)) in self.job.iter().enumerate() {
             if !is_name(name) {
                 errors.push(format!("job '{name}': a job is named in lowercase letters, digits and _ (cleanup)"));
             }
-            if self.job[..position].iter().any(|(earlier, _, _)| earlier == name) {
+            if self.job[..position].iter().any(|(earlier, _)| earlier == name) {
                 errors.push(format!("job '{name}' is registered twice"));
             }
-            if *every_sec < JOB_EVERY_SEC_MIN {
-                errors.push(format!("job '{name}': it runs every {JOB_EVERY_SEC_MIN} second or more, not every {every_sec}"));
+            if crate::job::ELECTRON.iter().any(|(electron, _)| *electron == name) {
+                errors.push(format!("job '{name}' is Electron's own: a project's job needs a name of its own"));
             }
         }
         errors
     }
 }
 
-/// A connection of Electron's pool, for the queries and transactions of `tokio_postgres`
-/// (`electron::tokio_postgres`). It goes back to the pool when dropped. Its statements are
-/// stopped past Electron's time limits; never `SET` anything on it outside a transaction.
+/// A pool connection for `tokio_postgres` (`electron::tokio_postgres`); returns to the pool on drop.
+/// Electron's time limits apply; never `SET` outside a transaction.
 pub struct Postgres(deadpool_postgres::Object);
 
 impl std::ops::Deref for Postgres {
@@ -157,8 +140,7 @@ async fn postgres(app: &AppState) -> Result<Postgres, String> {
     app.pool.get().await.map(Postgres).map_err(|error| format!("postgres cannot be reached: {error}"))
 }
 
-// A setting of the project's own. One the program did not declare is a mistake in the program,
-// said where it is made: a declared one is always there, since the start checked it.
+// Undeclared name = program bug, panics at the call site; declared ones always exist (checked at start).
 fn setting<'a>(app: &'a AppState, name: &str, asking: &str) -> &'a str {
     match app.setting.get(name) {
         Some(value) => value,
@@ -166,13 +148,12 @@ fn setting<'a>(app: &'a AppState, name: &str, asking: &str) -> &'a str {
     }
 }
 
-/// One request to a route in code, after the middleware let it through and its inputs were
-/// checked against the route's `input`.
+/// One request to a code route, past the middleware, inputs checked against the route's `input`.
 pub struct Call {
     app: App,
     route: Arc<Route>,
     user: Option<User>,
-    // the declared values, in the order of the route's input
+    // in the route's input order
     input: Vec<Option<Value>>,
     rest: Map<String, Value>,
     file: Option<Bytes>,
@@ -186,9 +167,7 @@ impl Call {
         Call { app, route, user, input, rest, file, head, address }
     }
 
-    // Where a name of the route's input is held. A name that is not there, or asked for as
-    // another kind than its datatype, is a mistake in the program: it crashes the call (500),
-    // printed with its file and line, so the first test of the route finds it.
+    // Undeclared name or wrong kind = program bug: panics (500) with file and line, so the route's first test catches it.
     fn position(&self, name: &str, kind: &[Kind], asked: &str) -> usize {
         let key = &self.route.key;
         let Some(position) = self.route.input.taken.iter().position(|taken| taken.name == name) else { panic!("route '{key}' asked for '{name}', which is not in its input") };
@@ -202,44 +181,41 @@ impl Call {
         position
     }
 
-    // The value sent under a name of the route's input.
     fn sent(&self, name: &str, kind: &[Kind], asked: &str) -> Option<&Value> {
         self.input[self.position(name, kind, asked)].as_ref()
     }
 
-    /// A text input (`text`, `date`, `timestamptz`, `uuid`); `None` when it was not sent.
+    /// Text input (`text`, `date`, `timestamptz`, `uuid`); `None` if not sent.
     pub fn text(&self, name: &str) -> Option<&str> {
         self.sent(name, &[Kind::Text], "text").and_then(Value::as_str)
     }
 
-    /// A whole number input (`smallint`, `integer`, `bigint`), within its datatype's range.
+    /// Integer input (`smallint`, `integer`, `bigint`), within the datatype's range.
     pub fn int(&self, name: &str) -> Option<i64> {
         self.sent(name, &[Kind::Int], "a whole number").and_then(Value::as_i64)
     }
 
-    /// A number input (`numeric`, `double precision`, or a whole number).
+    /// Number input (`numeric`, `double precision`, or integer).
     pub fn number(&self, name: &str) -> Option<f64> {
         self.sent(name, &[Kind::Number, Kind::Int], "a number").and_then(Value::as_f64)
     }
 
-    /// A `boolean` input.
+    /// `boolean` input.
     pub fn flag(&self, name: &str) -> Option<bool> {
         self.sent(name, &[Kind::Bool], "true or false").and_then(Value::as_bool)
     }
 
-    /// Any input as its JSON value: the way to read a list (`text[]`, `integer[]`, `bigint[]`)
-    /// and a `jsonb` input.
+    /// Any input as JSON: how to read lists (`text[]`, `integer[]`, `bigint[]`) and `jsonb`.
     pub fn value(&self, name: &str) -> Option<&Value> {
         self.sent(name, &[], "")
     }
 
-    /// The other keys of the JSON body, on a route whose input has `*`: each as it was sent, a
-    /// null too. The route checks them itself. Empty on any other route.
+    /// Other body keys on a route whose input has `*`, as sent (nulls too); the route checks them. Empty elsewhere.
     pub fn rest(&self) -> &Map<String, Value> {
         &self.rest
     }
 
-    /// The request's body as sent, on a route with a `file` input; `None` when it was empty.
+    /// Raw body on a route with a `file` input; `None` if empty.
     pub fn file(&self) -> Option<&[u8]> {
         if !self.route.input.taken.iter().any(|taken| taken.place == Place::File) {
             panic!("route '{}' asked for its file, and its input has none", self.route.key);
@@ -247,25 +223,23 @@ impl Call {
         self.file.as_deref()
     }
 
-    /// The caller: `Some` exactly when the route's entry has `is_token: true`.
+    /// The caller: `Some` exactly when the entry has `is_token: true`.
     pub fn user(&self) -> Option<&User> {
         self.user.as_ref()
     }
 
-    /// A setting the program declared (`Project::setting`).
+    /// A declared setting (`Project::setting`).
     pub fn setting(&self, name: &str) -> &str {
         setting(&self.app, name, &format!("route '{}'", self.route.key))
     }
 
-    /// A connection of Electron's pool; 503 when Postgres cannot be reached.
+    /// A pool connection; 503 when Postgres is unreachable.
     pub async fn postgres(&self) -> Result<Postgres, Failure> {
         postgres(&self.app).await.map_err(|error| Failure::unreachable(&format!("route '{}'", self.route.key), error))
     }
 
-    // What only Electron's own routes use of a request: what every request shares, the route's
-    // key (the name its `access` is read by), the request's headers (a kept answer, the
-    // refresh token), who connected (PgWeb), and a value, the open body's keys or the file taken
-    // out whole, so none is copied on its way to the function that uses it.
+    // Electron's own routes only: shared state, route key (reads its `access`), headers (cached answer, refresh token),
+    // peer (PgWeb), and a moved-out value (open body keys or whole file) to avoid copies.
     pub(crate) fn app(&self) -> &App {
         &self.app
     }
@@ -304,27 +278,23 @@ impl Call {
 }
 
 impl Failure {
-    /// What Postgres refused, as Electron answers it for a route in SQL: a value it cannot read,
-    /// a rule of a table or a `RAISE` is 400 with its words; what the statement refused itself
-    /// (`electron_refuse(404, 'task not found')`) is that status with its words; anything else
-    /// is printed and answered 500 without them. For `.map_err(Failure::postgres)?`.
+    /// Postgres error as Electron answers SQL routes: unreadable value, table rule or `RAISE` -> 400 with its words;
+    /// `electron_refuse(404, 'task not found')` -> that status and words; else logged, 500 without words. For `.map_err(Failure::postgres)?`.
     pub fn postgres(error: tokio_postgres::Error) -> Failure {
         crate::router::response::refused("a route in code", &error)
     }
 }
 
-/// What a route in code answers.
+/// A code route's answer.
 pub struct Answer(Result<axum::response::Response, String>);
 
 impl Answer {
-    /// Electron's one shape, `{"status": 1, "message": <message>}`, from anything that is
-    /// written as JSON (`serde_json::json!`, a `serde::Serialize` struct, a text, a number).
+    /// Electron's shape `{"status": 1, "message": <message>}` from anything serializable (`serde_json::json!`, a Serialize struct, text, number).
     pub fn json<Message: serde::Serialize>(message: Message) -> Answer {
         Answer(serde_json::to_vec(&message).map(crate::router::response::ok_raw).map_err(|error| format!("its answer cannot be written as JSON: {error}")))
     }
 
-    /// Bytes sent as they are, with their content type (`text/csv; charset=utf-8`). With a
-    /// `name` the answer is a download of that file name, and is never kept by the cache.
+    /// Raw bytes with content type (`text/csv; charset=utf-8`). `name` makes it a download of that file name, never cached.
     pub fn file(bytes: impl Into<Vec<u8>>, content_type: &str, name: Option<&str>) -> Answer {
         let Ok(kind) = HeaderValue::from_str(content_type) else { return Answer(Err(format!("'{content_type}' is not a content type"))) };
         let mut response = ([(header::CONTENT_TYPE, kind)], bytes.into()).into_response();
@@ -337,12 +307,12 @@ impl Answer {
         Answer(Ok(response))
     }
 
-    // An answer one of Electron's own routes made itself: sent as it is.
+    // built by an Electron route: sent as is
     pub(crate) fn ready(response: axum::response::Response) -> Answer {
         Answer(Ok(response))
     }
 
-    // An answer that could not be made is a mistake in the program: printed, and answered 500.
+    // unbuildable answer = program bug: logged, 500
     pub(crate) fn response(self, route: &str) -> Result<axum::response::Response, Failure> {
         self.0.map_err(|error| {
             eprintln!("electron: route '{route}': {error}");
@@ -358,12 +328,12 @@ pub struct Job {
 }
 
 impl Job {
-    /// A setting the program declared (`Project::setting`).
+    /// A declared setting (`Project::setting`).
     pub fn setting(&self, name: &str) -> &str {
         setting(&self.app, name, &format!("job '{}'", self.name))
     }
 
-    /// A connection of Electron's pool.
+    /// A pool connection.
     pub async fn postgres(&self) -> Result<Postgres, String> {
         postgres(&self.app).await
     }
@@ -377,23 +347,23 @@ mod tests {
         Ok(Answer::json("ok"))
     }
 
-    async fn job(_job: Job) -> Result<(), String> {
-        Ok(())
+    async fn job(_job: Job) -> Result<String, String> {
+        Ok(String::new())
     }
 
-    // A plain `async fn` is a route and a job, and what is declared wrongly is all named.
+    // plain `async fn` works as route and job; all declaration errors named
     #[test]
     fn what_a_program_declares_is_checked() {
-        assert!(Project::new().setting("app_storage_key").route("report_import", route).job("cleanup", 3600, job).problems().is_empty());
-        let wrong = Project::new().setting("storage_key").setting("app_a").setting("app_a").route("Report", route).route("a", route).route("a", route).job("clean up", 0, job).job("b", 5, job).job("b", 5, job);
+        assert!(Project::new().setting("app_storage_key").route("report_import", route).job("cleanup", job).problems().is_empty());
+        let wrong = Project::new().setting("storage_key").setting("app_a").setting("app_a").route("Report", route).route("a", route).route("a", route).job("clean up", job).job("b", job).job("b", job).job("log_cleanup", job);
         assert_eq!(wrong.problems(), [
             "setting 'storage_key': a project's own setting is app_ and a name in lowercase letters, digits and _ (app_storage_key)",
             "setting 'app_a' is declared twice",
             "route 'Report': a route in code is named in lowercase letters, digits and _ (report_import)",
             "route 'a' is registered twice",
             "job 'clean up': a job is named in lowercase letters, digits and _ (cleanup)",
-            "job 'clean up': it runs every 1 second or more, not every 0",
             "job 'b' is registered twice",
+            "job 'log_cleanup' is Electron's own: a project's job needs a name of its own",
         ]);
     }
 
@@ -410,7 +380,7 @@ mod tests {
         let (head, text) = body(Answer::file("a,b\n", "text/csv; charset=utf-8", Some("note.csv")));
         assert_eq!((head[header::CONTENT_TYPE].to_str().unwrap(), head[header::CONTENT_DISPOSITION].to_str().unwrap(), text.as_str()), ("text/csv; charset=utf-8", "attachment; filename=\"note.csv\"", "a,b\n"));
         assert!(!body(Answer::file(vec![1u8], "image/png", None)).0.contains_key(header::CONTENT_DISPOSITION));
-        // what cannot be an answer is the program's mistake: 500, never a broken answer
+        // unbuildable answer: 500, never a broken response
         for wrong in [Answer::file("a", "text/\ncsv", None), Answer::file("a", "text/csv", Some("a\"b.csv")), Answer::file("a", "text/csv", Some(""))] {
             assert_eq!(wrong.response("GET /a").err().map(|failure| failure.0), Some(StatusCode::INTERNAL_SERVER_ERROR));
         }

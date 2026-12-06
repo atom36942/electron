@@ -78,6 +78,35 @@
       "is_update_disabled": true,
       "is_delete_disabled": false
     },
+    "job_run": {
+      "column": [
+        {"name": "id", "datatype": "bigint", "is_not_null": true, "default": null, "identity": "always", "old_name": null},
+        {"name": "created_at", "datatype": "timestamptz", "is_not_null": true, "default": "now()", "identity": null, "old_name": null},
+        {"name": "created_by_id", "datatype": "bigint", "is_not_null": false, "default": null, "identity": null, "old_name": null},
+        {"name": "job", "datatype": "text", "is_not_null": true, "default": null, "identity": null, "old_name": null},
+        {"name": "slot", "datatype": "timestamptz", "is_not_null": false, "default": null, "identity": null, "old_name": null},
+        {"name": "started_by", "datatype": "smallint", "is_not_null": true, "default": null, "identity": null, "old_name": null},
+        {"name": "server", "datatype": "text", "is_not_null": false, "default": null, "identity": null, "old_name": null},
+        {"name": "status", "datatype": "smallint", "is_not_null": true, "default": null, "identity": null, "old_name": null},
+        {"name": "message", "datatype": "text", "is_not_null": false, "default": null, "identity": null, "old_name": null},
+        {"name": "finished_at", "datatype": "timestamptz", "is_not_null": false, "default": null, "identity": null, "old_name": null}
+      ],
+      "primary_key": ["id"],
+      "unique": [
+        {"column": ["job", "slot"], "where": null}
+      ],
+      "index": [
+        {"method": "btree", "on": "created_at", "where": null},
+        {"method": "btree", "on": "job, created_at", "where": null}
+      ],
+      "check": [
+        {"name": "job_run_started_by_code", "sql": "started_by between 1 and 2"},
+        {"name": "job_run_status_code", "sql": "status between 1 and 3"}
+      ],
+      "parent": [],
+      "is_update_disabled": false,
+      "is_delete_disabled": false
+    },
     "message": {
       "column": [
         {"name": "id", "datatype": "bigint", "is_not_null": true, "default": null, "identity": "always", "old_name": null},

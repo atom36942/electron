@@ -1,6 +1,29 @@
 # Changelog
 
-Every version of Electron, the newest first: what is new, what a project must change, and what a caller sees differently. `GUIDE.md` and `docs/` (`electron guide`) and `README.md` describe only the present version.
+Every version of Electron, the newest first: what is new, what a project must change, and what a caller sees differently. `GUIDE.md` and `docs/guide/` (`electron guide`) and `README.md` describe only the present version.
+
+## 7.0.0 (2026-12-06)
+`.env` holds only secrets; every other setting is the new committed `settings.json`, each value under one name. Jobs run on schedules, one run at a time on any number of servers, each recorded in the new table `job_run`.
+
+**What a project must change**
+- Create `settings.json` in the project's folder (`electron format` writes every missing key of Electron's at its default, then edit): `is_behind_proxy`, `cors_origin`, `is_read_only`, `signup_role`, `root_page` (the values of `.env` before, as JSON: `true`/`false`, the others text), the ten limits, `job_timezone`, `job_log_cleanup`, and `job_<name>` for each job of the project. Keep it in Git; add it to a `Dockerfile`'s `COPY` (`COPY schema.json meta.json api.json settings.json ./`).
+- `.env` and the host's settings keep only `config_postgres_url`, `config_token_secret_key`, `config_root_user_password` and the project's secret `app_*` keys. Delete the five others from `.env` and from the host (Azure app settings): one left in `.env` stops the start; in the environment it is not read.
+- A limit set before as `constant_<name>` in `.env` is now `<name>` in `settings.json` (`constant_read_limit_max=500` is `"read_limit_max": 500`).
+- A non-secret `app_*` setting may move to `settings.json` (a key in both stops the start).
+- With code: `.job(name, every_sec, function)` is `.job(name, function)`, and a job returns `Result<String, String>` (`Ok`: what it did, kept on its run's row). Its schedule is `job_<name>` in `settings.json`: `"off"`, `"every 15m"`, `"every 6h"`, `"daily 02:00"`, `"weekly mon,thu 02:00"`, `"monthly 1 02:00"`, in `job_timezone`.
+- A project's job may not be named `log_cleanup`.
+
+**New**
+- Jobs: schedules at times of day in a zone; never two runs of a job at once, and a scheduled minute is run by one server of several. Every run is a `job_run` row (`started_by`, `status`, `message`, `server`, times). `POST /admin/job-run` `{"job"}` runs one now (409 while it runs); `GET /admin/job-read` shows each job's schedule and last runs.
+- Electron's own job `log_cleanup` deletes `log_api` rows past `log_retention_day` and old `job_run` rows, as `job_log_cleanup` schedules it (before: a hidden timer every day).
+- `GET /info` answers `limit`: what a page checks before a call, the values this server holds. `password_length_min`, `password_length_max`, `read_limit_default`, `read_limit_max`, `export_row_max`, `request_body_bytes_max`, `import_row_max`, `import_body_bytes_max`, `route_file_bytes_max`.
+- `electron new` writes `settings.json`; `electron format` lays it out and adds a missing key of Electron's.
+
+**What a caller sees differently**
+- `GET /info` `meta.label` holds `job_run`'s codes.
+
+**What changes otherwise**
+- `docs/` has two folders by reader: `guide/` (the topics `electron guide` prints) and `internal/` (Electron's internals, listed by `AGENTS.md`).
 
 ## 6.0.0 (2026-12-06)
 `access.json` is gone: what a route reaches is the key `access` of its `api.json` entry.

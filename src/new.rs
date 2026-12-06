@@ -1,39 +1,33 @@
-// `electron new <folder> [--postgres-url <url>]`: a project of files only, made in a new folder and
-// ready to start (`electron guide start`): `.env` with the eight settings (its two secrets
-// generated, never printed), the three JSON files empty and `tests.json` with one test, all in
-// `electron format` layout, the project's `AGENTS.md`, `.gitignore` and the `Dockerfile` of the
-// guide's topic `deploy` at this version. Nothing is written into a folder that holds anything.
+// `electron new <folder> [--postgres-url <url>]`: files-only project, ready to start (`electron guide start`): `.env` (the three secrets, two generated, never printed), `settings.json` at Electron's defaults, empty JSON files and `tests.json` with one test in `electron format` layout, `AGENTS.md`, `.gitignore`, the `deploy` topic's `Dockerfile` at this version.
+// Never writes into a non-empty folder.
 
 use argon2::password_hash::rand_core::{OsRng, RngCore};
 use serde_json::json;
 
-use crate::constant::{API_FILE, CORS_ORIGIN_NONE, ENV_FILE, META_FILE, NEW_POSTGRES_SERVER, NEW_ROOT_USER_PASSWORD_BYTES, NEW_TOKEN_SECRET_KEY_BYTES, POSTGRES_NAME_LENGTH_MAX, ROUTE_FOLDER, SCHEMA_FILE, SIGNUP_ROLE_NONE, STATIC_FOLDER, TESTS_FILE};
+use crate::constant::{API_FILE, ENV_FILE, SETTINGS_FILE, META_FILE, NEW_POSTGRES_SERVER, NEW_ROOT_USER_PASSWORD_BYTES, NEW_TOKEN_SECRET_KEY_BYTES, POSTGRES_NAME_LENGTH_MAX, ROUTE_FOLDER, SCHEMA_FILE, STATIC_FOLDER, TESTS_FILE};
 use crate::format::{layout, Layout};
-use crate::load::{KEY_CORS_ORIGIN, KEY_IS_BEHIND_PROXY, KEY_IS_READ_ONLY, KEY_POSTGRES_URL, KEY_ROOT_PAGE, KEY_ROOT_USER_PASSWORD, KEY_SIGNUP_ROLE, KEY_TOKEN_SECRET_KEY};
+use crate::load::{KEY_POSTGRES_URL, KEY_ROOT_USER_PASSWORD, KEY_TOKEN_SECRET_KEY};
 
-// the line a project's AGENTS.md holds (`electron guide start` shows it; a test holds the two equal)
+// `electron guide start` shows it; a test holds the two equal
 pub const AGENTS_LINE: &str = "Run `electron guide` and read the topics you need. After editing a JSON file run `electron format`, then `electron test`.";
 const AGENTS_FILE: &str = "AGENTS.md";
 const GITIGNORE_FILE: &str = ".gitignore";
 const DOCKER_FILE: &str = "Dockerfile";
-// what `/` shows in a new project: the API page, where its routes are tried
+// the API page, where routes are tried
 const NEW_ROOT_PAGE: &str = crate::router::openapi::PAGE_NAME;
-// the guide's topic whose first `dockerfile` block is a files-only project's image
+// its first `dockerfile` block is a files-only project's image
 const DEPLOY_TOPIC: &str = "deploy";
 const DOCKERFILE_BLOCK: &str = "```dockerfile\n";
 const DOCKERFILE_TAG: &str = "--tag v";
-// what makes the local database, among the next commands
 const CREATEDB: &str = "createdb";
 
-// What was made: the folder as named, the files written in order, and the database to make first
-// when `.env` names the local one after the folder.
+// `database`: to create first when `.env` names the local one after the folder
 pub struct Made {
     pub folder: String,
     pub files: Vec<&'static str>,
     pub database: Option<String>,
 }
 
-// The folder made and its files written, or why not.
 pub fn run(folder: &str, postgres_url: Option<&str>) -> Result<Made, String> {
     let path = std::path::Path::new(folder);
     if path.exists() {
@@ -57,7 +51,7 @@ pub fn run(folder: &str, postgres_url: Option<&str>) -> Result<Made, String> {
     Ok(Made { folder: folder.to_string(), files: files.into_iter().map(|(name, _)| name).collect(), database })
 }
 
-// `.env` is read by its owner only (on Unix): it holds the project's two secrets
+// owner-only on Unix: `.env` holds the two secrets
 fn write(path: &std::path::Path, text: &str, is_secret: bool) -> std::io::Result<()> {
     let mut options = std::fs::OpenOptions::new();
     options.write(true).create_new(true);
@@ -70,7 +64,7 @@ fn write(path: &std::path::Path, text: &str, is_secret: bool) -> std::io::Result
     std::io::Write::write_all(&mut options.open(path)?, text.as_bytes())
 }
 
-// A URL given: one line of `.env`, a Postgres URL naming its database (the start checks the rest)
+// one `.env` line naming a database (the start checks the rest)
 fn url_checked(url: &str) -> Result<String, String> {
     let named = url.split_once('?').map_or(url, |(address, _)| address).split_once("://").filter(|(scheme, _)| ["postgres", "postgresql"].contains(scheme)).and_then(|(_, rest)| rest.split_once('/')).is_some_and(|(_, database)| !database.is_empty());
     if !named || url.contains(char::is_whitespace) {
@@ -79,8 +73,7 @@ fn url_checked(url: &str) -> Result<String, String> {
     Ok(url.to_string())
 }
 
-// The local database named after the folder's last name: lowercase letters, digits and `_` (any
-// other character becomes `_`), starting with a letter, at most a Postgres name long.
+// from the folder's last name: lowercase, digits, `_` (others become `_`), starts with a letter, at most a Postgres name long
 fn database_name(path: &std::path::Path) -> Result<String, String> {
     let last = path.file_name().and_then(|name| name.to_str()).unwrap_or_default();
     let name: String = last.chars().map(|letter| if letter.is_ascii_alphanumeric() { letter.to_ascii_lowercase() } else { '_' }).collect();
@@ -90,30 +83,23 @@ fn database_name(path: &std::path::Path) -> Result<String, String> {
     Ok(name)
 }
 
-// so many random bytes from the system's generator, as hex
+// hex of system-random bytes
 fn secret(bytes: usize) -> String {
     let mut random = vec![0u8; bytes];
     OsRng.fill_bytes(&mut random);
     random.iter().map(|byte| format!("{byte:02x}")).collect()
 }
 
-// Every file of a new project, by name, in the order written and listed.
+// in write and list order
 fn files(postgres_url: &str, token_secret_key: &str, root_user_password: &str) -> Vec<(&'static str, String)> {
-    let env = [
-        (KEY_POSTGRES_URL, postgres_url),
-        (KEY_TOKEN_SECRET_KEY, token_secret_key),
-        (KEY_ROOT_USER_PASSWORD, root_user_password),
-        (KEY_IS_READ_ONLY, "false"),
-        (KEY_SIGNUP_ROLE, SIGNUP_ROLE_NONE),
-        (KEY_IS_BEHIND_PROXY, "false"),
-        (KEY_CORS_ORIGIN, CORS_ORIGIN_NONE),
-        (KEY_ROOT_PAGE, NEW_ROOT_PAGE),
-    ];
+    let env = [(KEY_POSTGRES_URL, postgres_url), (KEY_TOKEN_SECRET_KEY, token_secret_key), (KEY_ROOT_USER_PASSWORD, root_user_password)];
+    let settings = serde_json::Value::Object(crate::load::settings_default(NEW_ROOT_PAGE).into_iter().collect());
     let laid = |text: &str, kind: Layout| layout(text, kind).expect("an empty project's file is laid out");
-    // one test, so `electron test` runs at once: the server answers, its database reached
+    // so `electron test` runs at once
     let tests = json!({"user": {}, "test": {"the server answers": [{"as": null, "call": "GET /health", "query": {}, "body": null, "status": 200, "answer": {"message": "ok"}, "keep": {}}]}});
     vec![
         (ENV_FILE, env.iter().map(|(key, value)| format!("{key}={value}\n")).collect()),
+        (SETTINGS_FILE, laid(&settings.to_string(), Layout::Settings)),
         (SCHEMA_FILE, laid(crate::core::EMPTY_SCHEMA, Layout::Schema)),
         (META_FILE, laid(crate::core::EMPTY_META, Layout::Meta)),
         (API_FILE, laid(crate::core::EMPTY_API, Layout::Routes)),
@@ -124,8 +110,7 @@ fn files(postgres_url: &str, token_secret_key: &str, root_user_password: &str) -
     ]
 }
 
-// The guide's files-only image at this program's version, without the `COPY` of `sql/` and
-// `static/`, which a new project does not have (a `COPY` of a missing folder fails the build).
+// minus the `COPY` of `sql/`, `static/`: a new project lacks them and a missing folder's `COPY` fails the build
 fn dockerfile() -> String {
     let topic = crate::guide::topics().into_iter().find(|topic| topic.name == DEPLOY_TOPIC).expect("the guide has the topic deploy");
     let block = topic.text.split(DOCKERFILE_BLOCK).nth(1).and_then(|rest| rest.split("```").next()).expect("the topic deploy shows a files-only Dockerfile");
@@ -136,7 +121,6 @@ fn dockerfile() -> String {
     }).collect()
 }
 
-// What a person runs next, in the new folder.
 pub fn next(made: &Made) -> Vec<String> {
     let mut next = vec![format!("cd {}", made.folder)];
     next.extend(made.database.iter().map(|database| format!("{CREATEDB} {database}")));
@@ -153,21 +137,21 @@ mod tests {
         files("postgresql://localhost/demo", &secret(NEW_TOKEN_SECRET_KEY_BYTES), &secret(NEW_ROOT_USER_PASSWORD_BYTES))
     }
 
-    // the `.env` written is one a start accepts as it is: every key, each value in its rule
+    // the `.env` written is accepted by a start as is
     #[test]
     fn the_settings_written_are_accepted_by_a_start() {
         let files = written();
         let env = &files.iter().find(|(name, _)| *name == ENV_FILE).unwrap().1;
-        let config = crate::load::settings_checked(env).expect("the new project's .env is accepted");
+        let settings = &files.iter().find(|(name, _)| *name == SETTINGS_FILE).unwrap().1;
+        let config = crate::load::settings_checked(env, settings).expect("the new project's .env and settings.json are accepted");
+        assert_eq!(layout(settings, Layout::Settings).unwrap(), *settings);
         assert_eq!(env.lines().map(|line| line.split_once('=').unwrap().0).collect::<Vec<_>>(), crate::load::KEYS);
-        assert_eq!((config.config_postgres_url.as_str(), config.config_signup_role.as_str(), config.config_cors_origin.as_str(), config.config_root_page.as_str(), config.config_is_read_only, config.config_is_behind_proxy), ("postgresql://localhost/demo", "none", "none", "api", false, false));
+        assert_eq!((config.config_postgres_url.as_str(), config.signup_role.as_str(), config.cors_origin.as_str(), config.root_page.as_str(), config.is_read_only, config.is_behind_proxy), ("postgresql://localhost/demo", "none", "none", "api", false, false));
         assert!(config.config_token_secret_key.len() >= crate::constant::TOKEN_SECRET_KEY_LENGTH_MIN && config.config_root_user_password.len() >= crate::constant::ROOT_USER_PASSWORD_LENGTH_MIN);
         assert!(config.config_token_secret_key.bytes().all(|byte| byte.is_ascii_hexdigit()));
-        // generated for each project: never the same twice
         assert_ne!(secret(NEW_TOKEN_SECRET_KEY_BYTES), secret(NEW_TOKEN_SECRET_KEY_BYTES));
     }
 
-    // the JSON files are what a project starts from, in layout; tests.json is one `electron test` reads
     #[test]
     fn the_json_files_are_empty_and_in_layout() {
         let files = written();
@@ -180,20 +164,18 @@ mod tests {
         assert_eq!(layout(&text(TESTS_FILE), Layout::Tests).unwrap(), text(TESTS_FILE));
         let api = crate::load::api_read(crate::core::EMPTY_API, &crate::router::electron_names(), &[]).unwrap().0;
         assert_eq!(crate::test::parse_count(&text(TESTS_FILE), &api), Ok((0, 1)));
-        assert_eq!(files.iter().map(|(name, _)| *name).collect::<Vec<_>>(), [".env", "schema.json", "meta.json", "api.json", "tests.json", "AGENTS.md", ".gitignore", "Dockerfile"]);
+        assert_eq!(files.iter().map(|(name, _)| *name).collect::<Vec<_>>(), [".env", "settings.json", "schema.json", "meta.json", "api.json", "tests.json", "AGENTS.md", ".gitignore", "Dockerfile"]);
         assert_eq!(text(GITIGNORE_FILE), ".env\n");
     }
 
-    // the image is the guide's, at this version, less the folders a new project has not
     #[test]
     fn the_dockerfile_is_the_guides_at_this_version() {
         let file = dockerfile();
         assert!(file.contains(&format!(" --tag v{} --root /out electron\n", env!("CARGO_PKG_VERSION"))), "{file}");
-        assert!(file.starts_with("FROM rust:1 AS build\n") && file.ends_with("CMD [\"electron\"]\n") && file.contains("COPY schema.json meta.json api.json ./\n"), "{file}");
+        assert!(file.starts_with("FROM rust:1 AS build\n") && file.ends_with("CMD [\"electron\"]\n") && file.contains("COPY schema.json meta.json api.json settings.json ./\n"), "{file}");
         assert!(!file.contains("COPY sql") && !file.contains("COPY static"), "{file}");
     }
 
-    // the guide's start topic shows the line a new project's AGENTS.md holds
     #[test]
     fn the_guide_shows_the_agents_line() {
         let start = crate::guide::text(Some("start")).unwrap();
@@ -206,6 +188,6 @@ mod tests {
         assert!(database_name(std::path::Path::new("2shop")).unwrap_err().starts_with("'2shop' names no local database"));
         assert!(database_name(std::path::Path::new(&"a".repeat(64))).is_err());
         assert!(url_checked("postgres://u:p@db.example.com:5432/shop?sslmode=require").is_ok());
-        assert!(url_checked("postgres://localhost").is_err() && url_checked("mysql://localhost/x").is_err() && url_checked("postgres://localhost/x\nconfig_root_page=none").is_err());
+        assert!(url_checked("postgres://localhost").is_err() && url_checked("mysql://localhost/x").is_err() && url_checked("postgres://localhost/x\nroot_page=none").is_err());
     }
 }

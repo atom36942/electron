@@ -1,10 +1,6 @@
-// PgWeb: a database tool beside Electron. Its page (`static/pgweb.html`) sends one `action` at a
-// time to POST /pgweb (the route is in `router/mod.rs`). It connects to any Postgres URL typed in
-// the page, so it answers only this machine, whatever the settings say; to switch it off, set its
-// route's `is_active` to false in `api.json`. This file holds the connection, the actions that
-// list what the database holds, and what the others share; the table grid is in `pgweb/grid.rs`,
-// the SQL console in `pgweb/console.rs`, its downloads in `pgweb/download.rs`, the health and
-// server screens in `pgweb/health.rs`, and `function/encode.rs` writes the rows.
+// PgWeb: DB tool; `static/pgweb.html` posts one `action` at a time to POST /pgweb (route in `router/mod.rs`).
+// Connects to any typed Postgres URL, so localhost only whatever the settings; off: route `is_active` false in `api.json`.
+// Here: connection, listing actions, shared helpers. Grid `pgweb/grid.rs`, console `pgweb/console.rs`, downloads `pgweb/download.rs`, health/server `pgweb/health.rs`, rows written by `function/encode.rs`.
 
 mod console;
 mod download;
@@ -32,32 +28,31 @@ use crate::function::encode::{self, Style, Writer};
 pub const PAGE_NAME: &str = "pgweb";
 pub const PAGE: &str = include_str!("../../static/pgweb.html");
 
-// The one database PgWeb is connected to; connecting again replaces it.
+// One connected database; connecting again replaces it.
 pub struct Pgweb {
     connection: RwLock<Option<Arc<Connection>>>,
-    // the port the server listens on: where its page is opened on this machine
+    // where its page is opened locally
     port: u16,
 }
 
 struct Connection {
     pool: Pool,
-    // every connection of this pool is read-only: read-only mode needs no transaction
+    // read-only connections: read-only mode needs no transaction
     pool_read: Pool,
-    // the URL with its password hidden, shown in the page
+    // password hidden, shown in the page
     connection_url: String,
-    // what is known of each table once it was opened
     tables: Mutex<HashMap<String, Table>>,
-    // the queries running now, by the id the page gave them, so the page can stop one
+    // by the page's id, so the page can cancel one
     running: Mutex<HashMap<String, CancelToken>>,
 }
 
 #[derive(Clone, PartialEq)]
 struct Table {
-    // the single-column primary key, if the table has one
+    // single-column only
     pk: Option<String>,
-    // a table keyed by a whole-number `id` opens newest first
+    // whole-number `id` key: opens newest first
     is_latest_first: bool,
-    // every column and its type, in order; None until the table was opened
+    // None until opened
     types: Option<Vec<(String, String)>>,
 }
 
@@ -66,16 +61,13 @@ impl Pgweb {
         Pgweb { connection: RwLock::new(None), port }
     }
 
-    // The one answer wherever PgWeb is not reached on the machine that runs the server (the
-    // server stands behind a proxy, the request came through one, from another address or under
-    // another host name): what it is, and where it is opened. Its page shows this line alone.
+    // The one answer when not reached locally (behind a proxy, via one, another address or host name). The page shows it alone.
     pub fn local_only(&self) -> Failure {
         Failure::new(StatusCode::FORBIDDEN, format!("{PGWEB_LOCAL_ONLY} {}", PGWEB_LOCAL_ONLY_OPEN.replace("{port}", &self.port.to_string())))
     }
 }
 
-// One action: `name`, with the other keys of the body as they were sent. A failure answers 400
-// with the raw message, which a SQL console needs.
+// Failure: 400 with the raw message (the console needs it).
 pub async fn action(pgweb: &Pgweb, address: SocketAddr, headers: &HeaderMap, name: &str, body: &Value) -> Result<axum::response::Response, Failure> {
     request_check(pgweb, address, headers)?;
     let bad_request = |message: String| Failure::new(StatusCode::BAD_REQUEST, message);
@@ -86,7 +78,7 @@ pub async fn action(pgweb: &Pgweb, address: SocketAddr, headers: &HeaderMap, nam
         *pgweb.connection.write().await = None;
         return Ok(ok_raw(b"{}".to_vec()));
     }
-    // The connection is taken out of the lock, so a long query never holds up connecting again.
+    // cloned out of the lock: a long query never blocks reconnecting
     let connection = pgweb.connection.read().await.clone().ok_or_else(|| bad_request("not_connected".to_string()))?;
     let connection = connection.as_ref();
     let message = match name {
@@ -103,16 +95,14 @@ pub async fn action(pgweb: &Pgweb, address: SocketAddr, headers: &HeaderMap, nam
         "delete_row" => grid::row_delete(connection, body).await,
         "query" => console::query(connection, body).await,
         "cancel" => console::cancel(connection, body).await,
-        // a download is not a JSON answer: it is sent as it is
+        // a download is streamed, not JSON
         "stream" => return download::stream(connection, body).await.map_err(bad_request),
         name => Err(format!("invalid action: {name}")),
     };
     Ok(ok_raw(message.map_err(bad_request)?))
 }
 
-// PgWeb runs on any database it can reach, so each check closes a different hole: a proxy or
-// tunnel makes internet traffic look local, and a website open in the developer's browser can
-// send requests to localhost.
+// PgWeb reaches any database, so each check closes a hole: a proxy/tunnel makes internet traffic look local; a website in the developer's browser can call localhost.
 fn request_check(pgweb: &Pgweb, address: SocketAddr, headers: &HeaderMap) -> Result<(), Failure> {
     let header_text = |name: header::HeaderName| headers.get(name).and_then(|value| value.to_str().ok()).unwrap_or_default().to_lowercase();
     if PGWEB_PROXY_HEADER.iter().any(|name| headers.contains_key(*name)) {
@@ -121,7 +111,7 @@ fn request_check(pgweb: &Pgweb, address: SocketAddr, headers: &HeaderMap) -> Res
     if !address.ip().to_canonical().is_loopback() {
         return Err(pgweb.local_only());
     }
-    // A site whose name was pointed at 127.0.0.1 (DNS rebinding) sends its own name as the host.
+    // DNS rebinding: the attacker's site sends its own name as host
     let host = header_text(header::HOST);
     let host_without_port = match host.rsplit_once(':') {
         Some((name, port)) if !port.is_empty() && port.chars().all(|character| character.is_ascii_digit()) => name,
@@ -151,15 +141,13 @@ async fn connect(pgweb: &Pgweb, dsn: &str) -> Result<Vec<u8>, String> {
         tables: Mutex::new(HashMap::new()),
         running: Mutex::new(HashMap::new()),
     };
-    // Reading the table list is also the proof that the URL works.
+    // reading the table list proves the URL works
     let message = schema(&connection).await?;
     *pgweb.connection.write().await = Some(Arc::new(connection));
     Ok(message)
 }
 
-// Database name, server version and the tree of the public schema (tables, views, materialized
-// views that no extension owns), in one query. Each table's key is remembered, so opening a table
-// can read its columns and its rows at the same time.
+// Database name, version, public-schema tree (tables, views, matviews not owned by an extension), one query. Keys remembered so opening a table reads columns and rows at once.
 async fn schema(connection: &Connection) -> Result<Vec<u8>, String> {
     let client = connection.pool.get().await.map_err(pool_error)?;
     let rows = query_kept(
@@ -185,7 +173,7 @@ async fn schema(connection: &Connection) -> Result<Vec<u8>, String> {
     let mut tree = Map::new();
     let mut tables = HashMap::new();
     for row in &rows {
-        // No table at all: the one row only carries the database name.
+        // no table: the one row carries only the database name
         let (Some(schema_name), Some(name), Some(kind)) = (row.get::<_, Option<String>>(2), row.get::<_, Option<String>>(3), row.get::<_, Option<String>>(4)) else { continue };
         let (pk, pk_type): (Option<String>, Option<String>) = (row.get(5), row.get(6));
         tables.insert(name.clone(), Table { is_latest_first: is_latest_first(pk.as_deref(), pk_type.as_deref().unwrap_or_default()), pk, types: None });
@@ -197,9 +185,7 @@ async fn schema(connection: &Connection) -> Result<Vec<u8>, String> {
     Ok(json!({"tree": tree, "database": database, "version": version.split(" on ").next().unwrap_or_default(), "connection_url": connection.connection_url}).to_string().into_bytes())
 }
 
-// The database's properties, and the counts and sizes of what the public schema holds, split into
-// the user's own objects and those an extension owns. Postgres builds the JSON; the four sums are
-// sent as text because they are `numeric`, which a browser would round.
+// Properties, counts and sizes of the public schema, own vs extension-owned. Postgres builds the JSON; the four sums as text: `numeric`, a browser would round.
 async fn info(connection: &Connection) -> Result<Vec<u8>, String> {
     let (pool, connection_url) = (&connection.pool, connection.connection_url.as_str());
     let client = pool.get().await.map_err(pool_error)?;
@@ -250,11 +236,10 @@ async fn info(connection: &Connection) -> Result<Vec<u8>, String> {
     Ok(message.to_string().into_bytes())
 }
 
-// One list of the public schema (tables, columns, indexes, functions, ...), asked for when its
-// tab is opened; its columns come from the query itself.
+// One catalog list, fetched when its tab opens; columns come from the query.
 async fn catalog(connection: &Connection, kind: &str) -> Result<Vec<u8>, String> {
     let entry = sql::CATALOG.iter().find(|entry| entry.kind == kind).ok_or_else(|| format!("invalid catalog: {kind}"))?;
-    // the argument as the query takes it: text, a list of text, true or false, or NULL
+    // text, text list, bool, or NULL
     let argument: Option<Box<dyn ToSql + Sync + Send>> = entry.argument.as_ref().map(|argument| -> Box<dyn ToSql + Sync + Send> {
         match argument {
             sql::Argument::Text(text) => Box::new(*text),
@@ -274,7 +259,7 @@ async fn catalog(connection: &Connection, kind: &str) -> Result<Vec<u8>, String>
     Ok(out)
 }
 
-// One part of a table's details (overview, indexes, constraints, DDL, ...), asked for when opened.
+// Fetched when opened.
 async fn detail(connection: &Connection, table: &str, part: &str) -> Result<Vec<u8>, String> {
     if table.is_empty() {
         return Err("table is required".to_string());
@@ -290,24 +275,21 @@ async fn detail(connection: &Connection, table: &str, part: &str) -> Result<Vec<
     Ok(out)
 }
 
-// What the files of PgWeb share.
+// Shared by PgWeb's files.
 
-// A prepared statement whose every column the writer can write, and the names of its columns.
 struct Readable {
     statement: Statement,
     writer: Writer,
     names: Vec<String>,
 }
 
-// Prepares `sql`. When a column has a type the writer does not know (an interval, a range, a
-// geometry, ...), the statement is prepared again with those columns cast to text, so any result
-// can be shown. Preparing runs nothing. The statement is kept on its connection, so the same SQL
-// run again costs one trip to the database, not two: for PgWeb's own SQL, which is a small set.
+// A column type the writer does not know (interval, range, geometry...): re-prepared with those cast to text, so any result shows. Preparing runs nothing.
+// Kept on the connection (one trip on rerun): for PgWeb's own small SQL set.
 async fn readable<C: GenericClient>(client: &C, sql: &str) -> Result<Readable, tokio_postgres::Error> {
     readable_with(client, sql, true).await
 }
 
-// The same for SQL someone typed: prepared for this one run and then forgotten.
+// Typed SQL: prepared for one run, not kept.
 async fn readable_once<C: GenericClient>(client: &C, sql: &str) -> Result<Readable, tokio_postgres::Error> {
     readable_with(client, sql, false).await
 }
@@ -327,12 +309,10 @@ async fn readable_with<C: GenericClient>(client: &C, sql: &str, is_kept: bool) -
     Ok(Readable { statement, writer, names })
 }
 
-// Runs one of PgWeb's own queries, its statement kept on the connection.
 async fn query_kept<C: GenericClient>(client: &C, sql: &str, parameters: &[&(dyn ToSql + Sync)]) -> Result<Vec<Row>, tokio_postgres::Error> {
     client.query(&client.prepare_cached(sql).await?, parameters).await
 }
 
-// The rows of a query as a JSON list of objects, as bytes, with the column names.
 async fn objects_raw<C: GenericClient>(client: &C, sql: &str, parameters: &[&(dyn ToSql + Sync)]) -> Result<(Vec<String>, Vec<u8>), String> {
     let readable = readable(client, sql).await.map_err(query_error)?;
     let rows = client.query(&readable.statement, parameters).await.map_err(query_error)?;
@@ -347,7 +327,7 @@ async fn objects_raw<C: GenericClient>(client: &C, sql: &str, parameters: &[&(dy
     Ok((readable.names, out))
 }
 
-// The same, as values, for a small result this file goes on to read.
+// Small results this file reads further.
 async fn objects<C: GenericClient>(client: &C, sql: &str, parameters: &[&(dyn ToSql + Sync)]) -> Result<Vec<Value>, String> {
     let (_, rows) = objects_raw(client, sql, parameters).await?;
     serde_json::from_slice(&rows).map_err(|error| format!("a row could not be read: {error}"))
@@ -357,7 +337,7 @@ fn first(mut rows: Vec<Value>) -> Value {
     if rows.is_empty() { Value::Null } else { rows.swap_remove(0) }
 }
 
-// A name as SQL takes it, quoted: any name a table or column can have, with a quote doubled.
+// Any name, quote doubled.
 fn ident(name: &str) -> Result<String, String> {
     if name.is_empty() || name.contains('\0') {
         return Err(format!("invalid identifier: {name:?}"));
@@ -365,7 +345,7 @@ fn ident(name: &str) -> Result<String, String> {
     Ok(format!("\"{}\"", name.replace('"', "\"\"")))
 }
 
-// A table of the public schema, named exactly.
+// Public schema, exact name.
 fn regclass(table: &str) -> Result<String, String> {
     Ok(format!("{}.{}", ident(PGWEB_SCHEMA)?, ident(table)?))
 }
@@ -374,12 +354,12 @@ fn is_latest_first(pk: Option<&str>, pk_type: &str) -> bool {
     pk == Some("id") && ["smallint", "integer", "bigint", "serial"].iter().any(|kind| pk_type.to_lowercase().contains(kind))
 }
 
-// A text value of the request, or "" when it is absent.
+// "" when absent.
 fn text<'a>(body: &'a Value, key: &str) -> &'a str {
     body.get(key).and_then(Value::as_str).unwrap_or_default()
 }
 
-// A yes/no value of the request. The page sends true/false or 1/0; an absent one is `default`.
+// Page sends true/false or 1/0.
 fn flag_or(body: &Value, key: &str, default: bool) -> bool {
     match body.get(key) {
         None | Some(Value::Null) => default,
@@ -394,7 +374,7 @@ fn flag(body: &Value, key: &str) -> bool {
     flag_or(body, key, false)
 }
 
-// A value of the request as the text Postgres will convert: a number as its digits, text as it is.
+// Number as digits, text as is: Postgres converts.
 fn value_text(value: &Value) -> String {
     match value {
         Value::Null => String::new(),
@@ -407,7 +387,7 @@ fn lock<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
     mutex.lock().expect("no code panics while holding this lock")
 }
 
-// Runs a query with a time limit; over it, the query is stopped on the server too.
+// Over the limit, cancelled on the server too.
 async fn timed<T>(cancel: CancelToken, seconds: u64, work: impl std::future::Future<Output = Result<T, String>>) -> Result<T, String> {
     match tokio::time::timeout(Duration::from_secs(seconds), work).await {
         Ok(result) => result,
@@ -418,7 +398,7 @@ async fn timed<T>(cancel: CancelToken, seconds: u64, work: impl std::future::Fut
     }
 }
 
-// The URL as it may be shown: `postgres://user:password@host/db` with the password hidden.
+// Password hidden.
 fn dsn_safe(dsn: &str) -> String {
     let Some((scheme, rest)) = dsn.split_once("://") else { return "connection URL unavailable".to_string() };
     let authority_end = rest.find(['/', '?']).unwrap_or(rest.len());
@@ -430,7 +410,7 @@ fn dsn_safe(dsn: &str) -> String {
     }
 }
 
-// The message Postgres itself gave, without the driver's wrapping.
+// Postgres's own message, without the driver's wrapping.
 fn query_error(error: tokio_postgres::Error) -> String {
     match error.as_db_error() {
         Some(database_error) => database_error.message().to_string(),
@@ -468,13 +448,13 @@ mod tests {
 
     #[test]
     fn every_other_request_is_refused() {
-        // not on the machine that runs the server, however that shows: one answer, with the server's port
+        // not local, however detected: one answer, with the server's port
         let local_only = (403, "PgWeb is a developer tool: it works only on your own machine. Open it at http://localhost:3000/page/pgweb on the machine that runs the server.".to_string());
         assert_eq!(refused("127.0.0.1:5000", &[GOOD[0], GOOD[1], ("x-forwarded-for", "1.2.3.4")]), local_only);
         assert_eq!(refused("10.0.0.5:5000", &GOOD), local_only);
         assert_eq!(refused("127.0.0.1:5000", &[("host", "evil.example:8000"), GOOD[1]]), local_only);
         assert_eq!(Pgweb::new(3000).local_only().1, local_only.1);
-        // the page knows the answer by its first sentence, and then shows it alone
+        // the page recognizes it by its first sentence and shows it alone
         assert!(PAGE.contains(&format!("'{PGWEB_LOCAL_ONLY}'")));
         assert_eq!(refused("127.0.0.1:5000", &[GOOD[0], GOOD[1], ("origin", "http://evil.example")]), (403, "pgweb only accepts requests from its own page".to_string()));
         assert_eq!(refused("127.0.0.1:5000", &[GOOD[0], ("content-type", "text/plain")]).0, 415);

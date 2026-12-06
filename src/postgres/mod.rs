@@ -1,4 +1,4 @@
-// The one Postgres database: its connection pool, and the check that it answers.
+// The one Postgres database: pool, shared connections, ping.
 
 pub mod apply;
 pub mod schema;
@@ -18,9 +18,7 @@ use tokio_postgres_rustls::MakeRustlsConnect;
 
 use crate::constant::{POSTGRES_SHARED_READ_KNOWN_MAX, POSTGRES_SHARED_READ_MICROS, POSTGRES_SHARED_READ_TIMES, POSTGRES_SHARED_DEPTH, POSTGRES_SHARED_KEYED_MAX, POSTGRES_SHARED_READ_MAX, POSTGRES_SHARED_SILENT_MICROS, POSTGRES_SHARED_WRITE_MAX, POSTGRES_SHARED_SILENT_TIMES, POSTGRES_KEEPALIVE_IDLE_SEC, POSTGRES_KEEPALIVE_INTERVAL_SEC, POSTGRES_KEEPALIVE_RETRIES, POSTGRES_POOL_WARM, POSTGRES_POOL_WARM_ALONE, POSTGRES_UNANSWERED_TIMEOUT_SEC, POSTGRES_CONNECT_TIMEOUT_SEC, POSTGRES_POOL_WAIT_TIMEOUT_SEC, POSTGRES_READ_ONLY_OPTION, POSTGRES_IDLE_TRANSACTION_TIMEOUT_SEC, POSTGRES_LOCK_TIMEOUT_SEC, POSTGRES_STATEMENT_KEPT_MAX, POSTGRES_STATEMENT_TIMEOUT_SEC};
 
-// How a connection is encrypted. The URL decides whether it is: `sslmode=require` (it must be),
-// `sslmode=disable` (never), or nothing written (when the server offers it). An encrypted
-// connection always checks the server's certificate and name against the public authorities.
+// URL `sslmode`: require (must), disable (never), unset (if offered). Encrypted always verifies cert and name against public CAs.
 pub fn tls() -> Tls {
     let roots = rustls::RootCertStore::from_iter(webpki_roots::TLS_SERVER_ROOTS.iter().cloned());
     let config = rustls::ClientConfig::builder_with_provider(std::sync::Arc::new(rustls::crypto::ring::default_provider()))
@@ -31,10 +29,8 @@ pub fn tls() -> Tls {
     Tls(MakeRustlsConnect::new(config))
 }
 
-// The encryption of every connection, made per host before a connection asks for it, whatever
-// its `sslmode`. A unix socket (`postgres://%2Ftmp/shop`) has no host name to check a certificate
-// against, and Postgres offers no TLS there: it gets no connector, so its connection is never
-// encrypted (rustls refuses an empty name, which stopped every socket connection).
+// Per-host TLS, built before connecting. Unix socket (`postgres://%2Ftmp/shop`): no connector, never TLS
+// (rustls refuses an empty name, which once broke every socket connection).
 #[derive(Clone)]
 pub struct Tls(MakeRustlsConnect);
 
@@ -72,23 +68,21 @@ where
                 let connecting = connector.connect(stream);
                 Box::pin(async move { connecting.await.map_err(Into::into) })
             }
-            // reached only when the server offered TLS where no host is named: never over a socket
+            // only if server offers TLS with no host: never over a socket
             Connector::Unnamed => Box::pin(std::future::ready(Err("no host name to check the server's certificate against: name the host, or write sslmode=disable".into()))),
         }
     }
 }
 
-// In read-only mode every connection is opened read-only, so Postgres itself refuses any write.
-// `is_timed`: the server's own pool. Postgres stops what runs or waits too long on these
-// connections, and writes every time in UTC, as `encode` does: an answer never depends on the
-// database's time zone. (PgWeb, a person's tool, times its work itself.)
+// Read-only mode: every connection read-only, so Postgres refuses writes.
+// `is_timed` (server's own pool): Postgres timeouts on, time zone UTC like `encode`. PgWeb times its own work.
 pub fn pool_create(postgres_url: &str, is_read_only: bool, size_max: usize, is_timed: bool) -> Result<Pool, String> {
     let mut config: tokio_postgres::Config = postgres_url.parse().map_err(|error| format!("not a valid Postgres URL: {error}"))?;
     if config.get_ssl_mode() == tokio_postgres::config::SslMode::Require && config.get_hosts().iter().any(|host| !matches!(host, tokio_postgres::config::Host::Tcp(_))) {
         return Err("a unix socket with sslmode=require, which Postgres never encrypts: write sslmode=disable, or leave it out".to_string());
     }
     config.connect_timeout(Duration::from_secs(POSTGRES_CONNECT_TIMEOUT_SEC));
-    // a connection the network dropped is found and closed, not handed to request after request
+    // detect connections the network dropped
     config.keepalives(true);
     config.keepalives_idle(Duration::from_secs(POSTGRES_KEEPALIVE_IDLE_SEC));
     config.keepalives_interval(Duration::from_secs(POSTGRES_KEEPALIVE_INTERVAL_SEC));
@@ -111,8 +105,7 @@ pub fn pool_create(postgres_url: &str, is_read_only: bool, size_max: usize, is_t
     let manager = Manager::from_config(config, tls(), ManagerConfig { recycling_method: RecyclingMethod::Fast });
     Pool::builder(manager)
         .max_size(size_max)
-        // the connection used last is used next: the statements it keeps and what Postgres holds
-        // for it stay warm, and at a low load the others rest instead of each taking a turn
+        // LIFO: last-used stays warm (kept statements, server cache); idle ones rest at low load
         .queue_mode(deadpool_postgres::QueueMode::Lifo)
         .wait_timeout(Some(Duration::from_secs(POSTGRES_POOL_WAIT_TIMEOUT_SEC)))
         .create_timeout(Some(Duration::from_secs(POSTGRES_CONNECT_TIMEOUT_SEC)))
@@ -121,18 +114,15 @@ pub fn pool_create(postgres_url: &str, is_read_only: bool, size_max: usize, is_t
         .map_err(|error| format!("postgres pool cannot be created: {error}"))
 }
 
-// Takes a connection and runs one query: true only when Postgres really answers.
 pub async fn ping(pool: &Pool) -> Result<(), String> {
     let client = pool.get().await.map_err(|error| format!("postgres cannot be reached: {error}"))?;
-    // sent as plain text: one trip, with nothing to prepare first
+    // simple query: one trip, no prepare
     client.simple_query("SELECT 1").await.map_err(|error| format!("postgres cannot be reached: {}", described(&error)))?;
     Ok(())
 }
 
-// Everything Postgres said of a refusal, for the server's output and a stopped start: its code,
-// its words, and where it has them the detail, the hint, the rule, the table, the column and the
-// place. (The error as text is only "db error".) An error that is not Postgres's own refusal (a
-// connection lost) is said as it is.
+// Full Postgres refusal (code, message, detail, hint, constraint, table, column, position) for output and stopped start;
+// error text alone is only "db error". Non-Postgres errors (lost connection) as-is.
 pub fn described(error: &Error) -> String {
     let Some(database) = error.as_db_error() else { return error.to_string() };
     let mut text = format!("{} {}: {}", database.severity(), database.code().code(), database.message());
@@ -144,11 +134,8 @@ pub fn described(error: &Error) -> String {
     text
 }
 
-// A statement is prepared once on each connection and kept there: Postgres reads and plans it
-// once, and every later call only sends its values (a read answers about 40% more calls so).
-// `types`: what each value is, said up front where Postgres should not work it out. What a caller
-// sends shapes some statements (which columns, which filters), so a connection keeps
-// POSTGRES_STATEMENT_KEPT_MAX at most: at that many all are let go, and the ones in use come back.
+// Prepared once per connection and kept (~40% more read throughput). `types`: given where Postgres shouldn't infer.
+// Caller input shapes statements, so at POSTGRES_STATEMENT_KEPT_MAX all are dropped; ones in use return.
 pub async fn kept(client: &Object, sql: &str, types: &[Type]) -> Result<Statement, Error> {
     if client.statement_cache.size() >= POSTGRES_STATEMENT_KEPT_MAX {
         client.statement_cache.clear();
@@ -156,17 +143,12 @@ pub async fn kept(client: &Object, sql: &str, types: &[Type]) -> Result<Statemen
     client.prepare_typed_cached(sql, types).await
 }
 
-// The rows a statement answers, each value sent with its type. The one way a route asks Postgres
-// for rows with a statement made from what the caller sent.
-//
-// A statement new to its connection is asked in the trip that prepares it: sent once to be kept
-// and once to be answered, one behind the other, where preparing first and asking after would be
-// two trips. Every connection meets every statement once, so with the database 50 ms away the
-// calls after a start took 100 ms each until all had; now they take 50.
+// Rows of a statement, values typed: the one way a route queries with caller-made SQL.
+// New statement: prepare and execute pipelined in one trip, not two (at 50 ms away, post-start calls went 100 ms -> 50).
 pub async fn rows(client: &Object, sql: &str, values: &[(&(dyn ToSql + Sync), Type)]) -> Result<Vec<Row>, Error> {
     let types: Vec<Type> = values.iter().map(|(_, kind)| kind.clone()).collect();
     let mut prepared = std::pin::pin!(kept(client, sql, &types));
-    // one that is kept is there at once; one that is not has now been sent to be prepared
+    // kept: ready now; else the prepare is already sent
     match std::future::poll_fn(|context| Poll::Ready(prepared.as_mut().poll(context))).await {
         Poll::Ready(statement) => {
             let values: Vec<&(dyn ToSql + Sync)> = values.iter().map(|(value, _)| *value).collect();
@@ -176,47 +158,29 @@ pub async fn rows(client: &Object, sql: &str, values: &[(&(dyn ToSql + Sync), Ty
     }
 }
 
-// Connections that many requests use at once. A statement that stands alone (a read, one write)
-// needs no connection of its own: it is sent on one that others are using too, and Postgres
-// answers each in turn (pipelining). So a request does not wait for a free connection, and a
-// database far away is not asked one statement per connection per trip: a few connections carry
-// what the whole pool carried, many times over (48 ms away, 200 callers: 400 requests a second
-// became 3,400, each still one trip long).
-//
-// What needs a connection alone (a transaction, a copy, a read that may run long and be stopped)
-// takes one from the pool as before (`Pool::get`); the shared ones are taken from that same pool,
-// and kept.
-//
-// The price of sharing is that a statement waits for the ones sent before it on its connection.
-// Three rules keep that small:
-// - each request goes to the connection of its lane with the fewest statements in flight;
-// - a statement only shares with its own kind (`Lane`): one found by its key, quick by its
-//   making, never waits behind a read of a table, which a caller's filter can make slow;
-// - a read of a table shares only once its statement has shown itself quick (`Shared::read`):
-//   every statement is timed by its text, and one that is new, or takes much longer than a
-//   statement found by its key does, has a connection of the pool to itself, as it always had.
-//   So a statement earns its place among the others, and loses it when it turns slow;
-// - a connection that has answered nothing for far longer than a statement usually takes is
-//   passed over until it answers again, so a slow statement holds up only what was already
-//   sent behind it.
+// Connections shared by many requests (pipelining): standalone statements (a read, one write) don't wait for a free connection;
+// few connections carry the pool's load (48 ms away, 200 callers: 400 -> 3,400 req/s).
+// Needs a connection alone (transaction, copy, cancellable long read): `Pool::get`. Shared ones come from that pool and are kept.
+// Cost: a statement waits behind earlier ones on its connection. Kept small by:
+// - pick the lane's connection with fewest in flight;
+// - share only within a `Lane`: keyed lookups never wait behind caller-filtered table reads;
+// - a table read shares only once timed quick by its text (`Shared::read`); new or slow ones get a pool connection alone;
+// - a connection silent far longer than usual is skipped until it answers, so a slow statement holds up only what's behind it.
 pub struct Shared {
     pool: Pool,
     slots: Vec<Slot>,
-    // how many statements may be in flight on a lane's connections together; the next wait their turn
+    // in flight per lane; more wait
     turns: [tokio::sync::Semaphore; 3],
-    // where the last request began to look: the next begins one further, so requests that find
-    // the connections equally busy do not all take the same one
+    // round-robin start, so equally busy connections aren't all picked first
     next: AtomicUsize,
-    // how long a statement found by its key usually takes, in microseconds (each new one moves
-    // it an eighth of the way): what a trip to this database costs, and little more
+    // keyed statement usual time, µs (EMA 1/8): the trip cost
     usual: AtomicU64,
-    // how long each read usually takes, by its text (hashed), in microseconds
+    // usual time per read, by hashed text, µs
     reads: std::sync::Mutex<std::collections::HashMap<u64, u64>>,
     started: std::time::Instant,
 }
 
-// A connection for one read: a shared one, or one of the pool's to itself. How long the read
-// took is kept when it is given back.
+// time taken is recorded on return
 pub struct Read<'a> {
     client: ReadClient<'a>,
     shared: &'a Shared,
@@ -244,7 +208,7 @@ impl Drop for Read<'_> {
     fn drop(&mut self) {
         let took = self.shared.now().saturating_sub(self.taken);
         let mut reads = self.shared.reads.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-        // what a caller sends shapes the statements: past the limit all are forgotten, and learned again
+        // caller input shapes statements: past the limit forget all, relearn
         if reads.len() >= POSTGRES_SHARED_READ_KNOWN_MAX && !reads.contains_key(&self.statement) {
             reads.clear();
         }
@@ -252,15 +216,13 @@ impl Drop for Read<'_> {
     }
 }
 
-// What a statement is, for who it shares a connection with.
 #[derive(Clone, Copy)]
 pub enum Lane {
-    // found by its key and only read (the user check, a login, a profile): quick by its making
+    // read by key (user check, login, profile): quick by construction
     Keyed,
-    // one row written, or a few by their keys: quick too, but each waits for its commit to reach
-    // the disk, which a lookup sent behind it would wait for as well
+    // few rows by key: quick, but waits for commit flush, which a lookup behind it would wait for too
     Write,
-    // rows of a table as a caller asks for them: as slow as the filter and the order make it
+    // caller-shaped table reads: as slow as filter/order make them
     Read,
 }
 
@@ -269,11 +231,11 @@ struct Slot {
     client: std::sync::RwLock<Option<Arc<Object>>>,
     flying: AtomicUsize,
     is_opening: AtomicBool,
-    // when it last answered a statement, or was last taken while resting: microseconds since `started`
+    // last answered, or last taken while resting: µs since `started`
     answered: AtomicU64,
 }
 
-// One use of a shared connection: counted while held.
+// counted in flight while held
 pub struct Lent<'a> {
     client: Arc<Object>,
     shared: &'a Shared,
@@ -314,9 +276,7 @@ impl Shared {
         u64::try_from(self.started.elapsed().as_micros()).unwrap_or(u64::MAX)
     }
 
-    // The connection for a read of a table, by the statement's text: a shared one when the
-    // statement has shown itself quick (no slower than POSTGRES_SHARED_READ_TIMES what one found
-    // by its key takes, and POSTGRES_SHARED_READ_MICROS more), else one of the pool's to itself.
+    // Shared only if quick: no slower than POSTGRES_SHARED_READ_TIMES x keyed time + POSTGRES_SHARED_READ_MICROS; else a pool connection alone.
     pub async fn read(self: &Arc<Shared>, sql: &str) -> Result<Read<'_>, String> {
         use std::hash::{Hash, Hasher};
         let mut hasher = std::collections::hash_map::DefaultHasher::new();
@@ -328,9 +288,7 @@ impl Shared {
         Ok(Read { client, shared: self, statement, taken: self.now() })
     }
 
-    // The open connection of the lane with the fewest statements in flight, among those that
-    // are answering. While every one is in use and more may be opened, one more is, behind the
-    // request: it does not wait for it.
+    // Fewest-in-flight answering connection of the lane. All busy and room left: open one more in background, don't wait for it.
     pub async fn get(self: &Arc<Shared>, lane: Lane) -> Result<Lent<'_>, String> {
         let (lane, slots) = match lane {
             Lane::Keyed => (0, 0..POSTGRES_SHARED_KEYED_MAX),
@@ -340,7 +298,7 @@ impl Shared {
         let turn = tokio::time::timeout(Duration::from_secs(POSTGRES_POOL_WAIT_TIMEOUT_SEC), self.turns[lane].acquire()).await.map_err(|_| "every shared connection is full".to_string())?.map_err(|error| error.to_string())?;
         loop {
             let now = self.now();
-            // silent for this long with statements in flight: held up by a slow one
+            // silent this long with statements in flight: stuck behind a slow one
             let silent = self.usual.load(Relaxed) * POSTGRES_SHARED_SILENT_TIMES + POSTGRES_SHARED_SILENT_MICROS;
             let (mut best, mut held_up, mut closed) = (None, None, None);
             let first = self.next.fetch_add(1, Relaxed);
@@ -359,7 +317,7 @@ impl Shared {
                     None => {}
                 }
             }
-            // one more is opened behind the request while none rests
+            // open one more in background while none idles
             if let (true, Some(position)) = (best.as_ref().is_none_or(|(_, flying, _)| *flying > 0), closed) {
                 if (best.is_some() || held_up.is_some()) && self.slots[position].is_opening.compare_exchange(false, true, Acquire, Relaxed).is_ok() {
                     let shared = self.clone();
@@ -377,7 +335,7 @@ impl Shared {
                     slot.flying.fetch_add(1, Relaxed);
                     return Ok(Lent { client, shared: self, slot, taken: now, is_keyed: lane == 0, _turn: turn });
                 }
-                // none is open (the first request, or the database went away): this request opens one
+                // none open (first request, or database gone): this request opens one
                 (None, Some(position)) => {
                     let slot = &self.slots[position];
                     if slot.is_opening.compare_exchange(false, true, Acquire, Relaxed).is_ok() {
@@ -397,18 +355,14 @@ impl Shared {
         }
     }
 
-    // Opens POSTGRES_POOL_WARM of them before the first request, all at once, shared between the
-    // lanes: opening one to a database far away takes a dozen trips, which the first callers
-    // after a start would wait for. One that cannot be opened is only said: it is opened when it
-    // is needed anyway, and the database has already answered (`ping`).
+    // Opens POSTGRES_POOL_WARM concurrently before first request (far DB: a dozen trips each). Failure only logged: opened on demand later; `ping` already passed.
     pub async fn warm(&self) {
-        // one for the writes, the rest halved between the lookups and the reads
+        // one for writes, rest split between keyed and reads
         let keyed = (POSTGRES_POOL_WARM.saturating_sub(1) / 2).clamp(1, POSTGRES_SHARED_KEYED_MAX);
         let read = POSTGRES_POOL_WARM.saturating_sub(1 + keyed).clamp(1, POSTGRES_SHARED_READ_MAX);
         let reads = POSTGRES_SHARED_KEYED_MAX + POSTGRES_SHARED_WRITE_MAX;
         let positions = (0..keyed).chain(POSTGRES_SHARED_KEYED_MAX..=POSTGRES_SHARED_KEYED_MAX).chain(reads..reads + read);
-        // the ones for what needs a connection alone are taken together with the shared ones, so each
-        // is one more, and go back to the pool to rest
+        // alone-connections taken along (each one more), then returned to rest in the pool
         let (opened, alone) = tokio::join!(futures_util::future::join_all(positions.map(|position| self.open(position))), futures_util::future::join_all((0..POSTGRES_POOL_WARM_ALONE).map(|_| self.pool.get())));
         drop(alone);
         let failed = opened.iter().filter(|connection| connection.is_err()).count();
@@ -428,8 +382,7 @@ impl Shared {
 mod tests {
     use super::*;
 
-    // A server on a unix socket that only reads how a connection opens: the code of each first
-    // message (SSLRequest is answered "no", as Postgres answers on a socket, and the next read).
+    // Fake socket server recording each first message code (SSLRequest answered "no" like Postgres on a socket).
     fn socket_server(path: &std::path::Path, connections: usize) -> std::thread::JoinHandle<Vec<u32>> {
         const SSL_REQUEST: u32 = 80_877_103;
         let listener = std::os::unix::net::UnixListener::bind(path).expect("the socket is made");
@@ -453,10 +406,8 @@ mod tests {
         })
     }
 
-    // A unix socket (`postgres://%2Ftmp/shop`) connects without TLS, with sslmode disable or
-    // unset: the connection reaches the server's startup. Before, the TLS connector refused the
-    // socket's empty host name first, and every socket URL stopped the start. `require` there
-    // could never be met: it stops the pool being made, named.
+    // Unix socket connects without TLS when sslmode disable/unset (reaches startup); previously the empty host name broke every socket URL.
+    // `require` can't be met there: pool creation fails, named.
     #[test]
     fn a_unix_socket_connects_unencrypted() {
         const STARTUP_PROTOCOL: u32 = 196_608;

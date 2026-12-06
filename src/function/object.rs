@@ -1,6 +1,5 @@
-// Writing the rows of a table through the object routes: the table and its columns are the
-// route's `access` in `api.json`. Nothing here knows about a particular table; `users` and the
-// log are never written here (startup refuses them under these routes).
+// Object-route writes; table and columns come from the route's `access` in api.json, nothing table-specific.
+// `users` and the log never written here (startup refuses them under these routes).
 
 use std::collections::HashMap;
 
@@ -14,34 +13,29 @@ use crate::router::response::Failure;
 use crate::postgres::schema::Schema;
 use crate::AppState;
 
-// A table as a write route takes it, made once at startup.
+// made once at startup
 pub struct Writable {
-    // the body: every column of the table but the ones Electron fills itself, the two that say
-    // a row is switched off (`DEACTIVATED_COLUMN`: their own routes write them) and the blocked
-    // ones; for an update also the table's key, which says which row. None where the route
-    // removes rows or switches them off or on: it takes their keys alone
+    // body: all columns but Electron-filled, `DEACTIVATED_COLUMN` (own routes) and blocked; update adds the key. None for delete/switch: keys only
     field: Vec<Taken>,
-    // the row answered, as the tier reads the table
+    // answer row, as the tier reads the table
     row: String,
-    // the table's key and its datatype, where the route changes or removes a row that is there
+    // key and datatype, for routes on existing rows
     key: Option<String>,
     key_datatype: String,
-    // the columns that make a row the caller's on a /my route, the one used by default first
+    // /my owner columns; default first
     owner: Vec<String>,
-    // the table has `created_by_id`, `updated_by_id`: set to the caller, where there is one
+    // `created_by_id`, `updated_by_id` set to the caller, where there is one
     is_creator_set: bool,
     is_updater_set: bool,
-    // the table has `deactivated_by_id`: set to the caller who switches a row off
     is_deactivator_set: bool,
-    // the table's `buffer_rows` under a create route: it may be written later, this many at once
+    // create may be buffered, this many per write
     buffer_rows: Option<usize>,
-    // the columns that hold no null, each with whether the database fills it when it is not sent
-    // (a default, an identity): what a create written later is checked against as it arrives
+    // NOT NULL columns, with whether the database fills it (default, identity): checked on a buffered create's arrival
     not_null: Vec<(String, bool)>,
 }
 
 impl Writable {
-    // What the route takes of the table, for the API list: the body's fields and the owner columns.
+    // for the API list
     pub fn fields(&self) -> &[Taken] {
         &self.field
     }
@@ -51,12 +45,10 @@ impl Writable {
     }
 }
 
-// The tables each write route takes, by the route's key, then by the table's name.
+// by route key, then table name
 pub type Writables = HashMap<&'static str, HashMap<String, Writable>>;
 
-// Every write route of `access::ROUTE`, with what the read route of its tier hides (the answer
-// leaves it out; a table the tier does not read answers only its key) and what it does with the
-// rows: anything but a create names rows that are there by the table's key.
+// the answer omits what the tier's read route hides (an unread table answers only its key); all but create name existing rows by key
 pub fn writables(access: &Access, schema: &Schema) -> Writables {
     let mut all = Writables::new();
     for route in &access::ROUTE {
@@ -101,8 +93,7 @@ pub fn writables(access: &Access, schema: &Schema) -> Writables {
     all
 }
 
-// The column that says a row is the caller's on a /my route: the one the caller names (`owner`),
-// or the first of the table's `owner_column`.
+// `owner` if named, else the table's first `owner_column`
 pub fn owner_of<'a>(listed: &'a [String], named: Option<&str>) -> Result<&'a str, Failure> {
     match named {
         None => listed.first().map(String::as_str).ok_or_else(|| Failure::new(StatusCode::BAD_REQUEST, "the table has no owner column")),
@@ -110,35 +101,29 @@ pub fn owner_of<'a>(listed: &'a [String], named: Option<&str>) -> Result<&'a str
     }
 }
 
-// What Postgres refused, as every route answers it (`response::refused`): a rule of `schema.json`
-// names itself.
+// as every route answers (`response::refused`): a `schema.json` rule names itself
 fn refused(error: tokio_postgres::Error) -> Failure {
     crate::router::response::refused("object", &error)
 }
 
 fn writable<'a>(app: &'a AppState, route: &Route, table: &str, action: &str) -> Result<&'a Writable, Failure> {
-    if app.config.config_is_read_only {
+    if app.config.is_read_only {
         return Err(crate::router::response::read_only());
     }
     app.write.get(route.key).and_then(|tables| tables.get(table)).ok_or_else(|| Failure::bad_request(format!("table '{table}' cannot be {action}")))
 }
 
-// A write is one statement: it goes on a connection shared with other requests (`postgres::Shared`).
+// one statement: a shared connection (`postgres::Shared`)
 async fn client(app: &AppState) -> Result<crate::postgres::Lent<'_>, Failure> {
     app.shared.get(crate::postgres::Lane::Write).await.map_err(|error| Failure::unreachable("object", error))
 }
 
-// The column that says a row is the caller's, where the route's rows are the caller's own (`/my`):
-// the one the caller names (`owner`), or the table's first.
+// `/my` only: `owner` if named, else the table's first
 fn owner_column<'a>(route: &Route, writable: &'a Writable, named: Option<&str>) -> Result<Option<&'a str>, Failure> {
     route.is_owned.then(|| owner_of(&writable.owner, named)).transpose()
 }
 
-// A write that found fewer rows than it named changed nothing. A row that is not the caller's
-// answers like a row that is not there: nothing is told of it. Of several, how many were not
-// found is counted only now, when the call has failed: `there` counts them, with the write's own
-// values. `state`: what else a row must be to be found (` or already deactivated`); `done`: the
-// word for what did not happen.
+// fewer rows found than named: nothing changed. Not the caller's = not there (nothing told). How many missing is counted only after failure (`there`, with the write's values). `state`: extra condition (` or already deactivated`); `done`: the verb not done
 async fn not_found(client: &deadpool_postgres::Object, there: &str, values: &[(&(dyn ToSql + Sync), Type)], named: i64, is_several: bool, state: &str, done: &str) -> Failure {
     if !is_several {
         return Failure::new(StatusCode::NOT_FOUND, format!("row not found{state}"));
@@ -149,10 +134,7 @@ async fn not_found(client: &deadpool_postgres::Object, there: &str, values: &[(&
     }
 }
 
-// The rows a body gives: one, as an object of its columns, or several as
-// `{"obj_list": [{...}, {...}]}`, at most `OBJECT_LIST_MAX`, every one naming the same columns
-// (they are written by one statement). Each row is checked against the table's fields, in the
-// wording of every route (`input::check`).
+// one object, or `{"obj_list": [...]}` up to `OBJECT_LIST_MAX`, all with the same columns (one statement); each checked as every route (`input::check`)
 fn rows_given(writable: &Writable, mut given: serde_json::Map<String, serde_json::Value>) -> Result<(Vec<serde_json::Map<String, serde_json::Value>>, bool), Failure> {
     let list = if given.len() == 1 { given.remove(OBJECT_LIST_KEY) } else { None };
     let Some(list) = list else {
@@ -178,7 +160,6 @@ fn rows_given(writable: &Writable, mut given: serde_json::Map<String, serde_json
     Ok((rows, true))
 }
 
-// The rows a write answers: the one row, or for `obj_list` a list of them.
 fn rows_answered(found: &[tokio_postgres::Row], is_list: bool) -> Vec<u8> {
     if !is_list {
         return found.first().map(|row| row.get::<_, String>(0).into_bytes()).unwrap_or_default();
@@ -195,16 +176,8 @@ fn rows_answered(found: &[tokio_postgres::Row], is_list: bool) -> Vec<u8> {
     answer
 }
 
-// New rows: the columns the body gave, each turned into its column's type by Postgres; a column
-// not sent takes its default. One row, or several (`obj_list`) written by the same statement, so
-// all or none. `caller`: who creates them, where the route has a token. Answers the row, or the
-// list of rows, as the tier reads the table.
-// `is_buffered` (`mode=buffer`): the rows are checked now and written later with others
-// (`buffer.rs`), where the table's entry has `buffer_rows`; the answer is then only "buffered".
-// Checked now: what the body's check says of every create, and a column that holds no null left
-// empty. Any other rule of the table (a check, a unique rule, a parent, a value Postgres cannot
-// read) is met only when the row is written: that row is then left out and printed.
-// `given`: the body's keys, as they were sent.
+// one statement: all or none; unsent columns take defaults; answer as the tier reads the table.
+// `is_buffered` (`mode=buffer`, needs `buffer_rows`): written later (`buffer.rs`), answers "buffered". Checked now: body check and NOT NULL left empty; other rules (check, unique, parent, unreadable value) only at write: that row is dropped and printed.
 pub async fn create(app: &AppState, route: &Route, table: &str, given: serde_json::Map<String, serde_json::Value>, caller: Option<i64>, is_buffered: bool) -> Result<Vec<u8>, Failure> {
     let writable = writable(app, route, table, "created in")?;
     let (mut rows, is_list) = rows_given(writable, given)?;
@@ -213,14 +186,13 @@ pub async fn create(app: &AppState, route: &Route, table: &str, given: serde_jso
     }
     if is_buffered {
         let rows_wanted = writable.buffer_rows.ok_or_else(|| Failure::bad_request(format!("table '{table}' is not written later here: the route's access has no buffer_rows")))?;
-        // who creates a row goes with it: the rows of many callers are written by one statement
+        // creator per row: one statement writes many callers' rows
         if let (true, Some(caller)) = (writable.is_creator_set, caller) {
             for row in &mut rows {
                 row.insert(CREATOR_COLUMN.to_string(), caller.into());
             }
         }
-        // what the table would refuse and can be known now is refused now, in the words of a
-        // create written at once: the caller of a row written later is never told afterwards
+        // refuse now what can be known now: a buffered row's caller is never told later
         for row in &rows {
             if let Some((column, _)) = writable.not_null.iter().find(|(column, is_filled)| row.get(column).map_or(!is_filled, serde_json::Value::is_null)) {
                 return Err(Failure::bad_request(format!("'{column}' cannot be null")));
@@ -239,8 +211,7 @@ pub async fn create(app: &AppState, route: &Route, table: &str, given: serde_jso
     let statement = format!("INSERT INTO \"{table}\" AS t ({}) SELECT {} FROM jsonb_populate_recordset(NULL::\"{table}\", $1::text::jsonb) r RETURNING {}", columns.join(", "), values.join(", "), writable.row);
     let client = client(app).await?;
     let body = serde_json::Value::Array(rows.into_iter().map(serde_json::Value::Object).collect()).to_string();
-    // kept on the connection like every statement (`postgres::kept`), with the types said up front
-    // (the caller too, which a table without `created_by_id` does not name: unused, it is no harm)
+    // kept (`postgres::kept`), types up front; caller unused on a table without `created_by_id`: harmless
     let values: &[(&(dyn ToSql + Sync), Type)] = &[(&body, Type::TEXT), (&caller, Type::INT8)];
     let found = crate::postgres::rows(&client, &statement, values).await.map_err(refused)?;
     if found.is_empty() {
@@ -249,11 +220,7 @@ pub async fn create(app: &AppState, route: &Route, table: &str, given: serde_jso
     Ok(rows_answered(&found, is_list))
 }
 
-// Rows that are there, each named by the table's key in the body: the other columns the body
-// gave take their new value, or null to clear one; a column not sent is unchanged. One row, or
-// several (`obj_list`) by the same statement: all or none. `owner`: on a /my route, the caller
-// and the column that must hold them, so only the caller's own rows are found. `caller` is
-// written as the one who changed them. Answers the row, or the list, as the tier reads the table.
+// body names each row by key; sent columns change (null clears), others unchanged; one statement: all or none. `owner`: /my column that must hold the caller. `caller` written as updater
 pub async fn update(app: &AppState, route: &Route, table: &str, given: serde_json::Map<String, serde_json::Value>, caller: i64, owner: Option<&str>) -> Result<Vec<u8>, Failure> {
     let writable = writable(app, route, table, "updated")?;
     let key = writable.key.as_deref().ok_or_else(|| Failure::bad_request(format!("table '{table}' cannot be updated")))?;
@@ -263,7 +230,6 @@ pub async fn update(app: &AppState, route: &Route, table: &str, given: serde_jso
     if sets.is_empty() {
         return Err(Failure::bad_request("send at least one column to change"));
     }
-    // a row is named once
     for (position, row) in rows.iter().enumerate() {
         if rows[..position].iter().any(|earlier| earlier.get(key) == row.get(key)) {
             return Err(Failure::bad_request(format!("{OBJECT_LIST_KEY} names the row {} twice", row.get(key).unwrap_or(&serde_json::Value::Null))));
@@ -272,13 +238,11 @@ pub async fn update(app: &AppState, route: &Route, table: &str, given: serde_jso
     if writable.is_updater_set {
         sets.push(format!("\"{UPDATER_COLUMN}\" = $2::bigint"));
     }
-    // the rows are changed only when every one named is found (and, on /my, is the caller's):
-    // one statement, so all or none
+    // changed only if every named row is found (and on /my the caller's): one statement, all or none
     let found_as = |alias: &str, given: &str| format!("{alias}.\"{key}\" = {given}.\"{key}\"{}", owner.map(|column| format!(" AND {alias}.\"{column}\" = $2::bigint")).unwrap_or_default());
     let given = format!("jsonb_populate_recordset(NULL::\"{table}\", $1::text::jsonb)");
     let there = format!("SELECT count(*) FROM \"{table}\" c, {given} k WHERE {}", found_as("c", "k"));
-    // the rows named are counted as they are locked, so one that another request removes at the
-    // same moment makes the count fall short and nothing is changed, not the rest without it
+    // counted as locked: a row removed concurrently makes the count short, so nothing changes
     let locked = format!("SELECT count(*) FROM (SELECT 1 FROM \"{table}\" c, {given} k WHERE {} FOR UPDATE OF c) locked", found_as("c", "k"));
     let statement = format!("UPDATE \"{table}\" AS t SET {} FROM {given} r WHERE {} AND ({locked}) = $3::bigint RETURNING {}", sets.join(", "), found_as("t", "r"), writable.row);
     let client = client(app).await?;
@@ -292,14 +256,12 @@ pub async fn update(app: &AppState, route: &Route, table: &str, given: serde_jso
     Ok(rows_answered(&found, is_list))
 }
 
-// The rows named by the table's key, removed: `ids` is the keys, comma separated, at most
-// `OBJECT_ID_MAX`. All or nothing: when one is not there, or on a /my route is not the
-// caller's (`owner`, as for an update), nothing is removed. Answers how many were.
+// `ids` comma separated, at most `OBJECT_ID_MAX`; all or nothing: one missing or (/my) not the caller's removes none
 pub async fn delete(app: &AppState, route: &Route, table: &str, ids: &str, caller: i64, owner: Option<&str>) -> Result<usize, Failure> {
     let writable = writable(app, route, table, "deleted from")?;
     let key = writable.key.as_deref().ok_or_else(|| Failure::bad_request(format!("table '{table}' cannot be deleted from")))?;
     let owner = owner_column(route, writable, owner)?;
-    // said by the name the caller sent them under (`id`), as a deactivate says its own
+    // named as sent (`id`), as a deactivate says its own
     let keys: Vec<&str> = ids.split(',').map(str::trim).collect();
     if keys.len() > OBJECT_ID_MAX {
         return Err(Failure::bad_request(format!("'{OBJECT_ID_KEY}' holds 1 to {OBJECT_ID_MAX} values")));
@@ -313,11 +275,8 @@ pub async fn delete(app: &AppState, route: &Route, table: &str, ids: &str, calle
             return Err(Failure::bad_request(format!("'{OBJECT_ID_KEY}' names {value} twice")));
         }
     }
-    // one statement, so all or nothing: the rows are removed only when every key named is found
-    // (and, on /my, is the caller's)
     let found = |alias: &str| format!("{alias}.\"{key}\" = ANY(($1::text[])::{}[]){}", writable.key_datatype, owner.map(|column| format!(" AND {alias}.\"{column}\" = $3::bigint")).unwrap_or_default());
-    // (counted as they are locked, so one that another request removes at the same moment makes
-    // the count fall short and nothing is removed)
+    // counted as locked: a row removed concurrently makes the count short, so nothing is removed
     let statement = format!("DELETE FROM \"{table}\" AS t WHERE {} AND (SELECT count(*) FROM (SELECT 1 FROM \"{table}\" c WHERE {} FOR UPDATE) locked) = $2::bigint RETURNING 1", found("t"), found("c"));
     let named = i64::try_from(keys.len()).unwrap_or(i64::MAX);
     let client = client(app).await?;
@@ -330,15 +289,13 @@ pub async fn delete(app: &AppState, route: &Route, table: &str, ids: &str, calle
     Ok(removed)
 }
 
-// What a switch does to the rows it names.
 #[derive(Clone, Copy, PartialEq)]
 pub enum Switch {
     Off,
     On,
 }
 
-// The keys a switch's body names (`{"id": [5, 6, 7]}`), each as text for Postgres to turn into
-// the key's type: 1 to `OBJECT_ID_MAX`, each a value of the key's kind, each once.
+// as text for Postgres to cast; 1 to `OBJECT_ID_MAX`, each of the key's kind, each once
 fn keys_given(ids: &[serde_json::Value], is_number: bool) -> Result<Vec<String>, Failure> {
     if ids.is_empty() || ids.len() > OBJECT_ID_MAX {
         return Err(Failure::bad_request(format!("'{OBJECT_ID_KEY}' holds 1 to {OBJECT_ID_MAX} values")));
@@ -358,10 +315,7 @@ fn keys_given(ids: &[serde_json::Value], is_number: bool) -> Result<Vec<String>,
     Ok(keys)
 }
 
-// The rows named by the table's key, switched off (`deactivated_at` is now, `deactivated_by_id`
-// the caller where the table has it) or on again (both cleared). All or nothing: when one is not
-// there, on a /my route is not the caller's (`owner`, as for an update), or is already as wanted,
-// nothing is changed. `updated_by_id` is the caller, as for an update. Answers how many were.
+// off: `deactivated_at` now, `deactivated_by_id` caller where present; on: both cleared; `updated_by_id` = caller. All or nothing: one missing, not the caller's on /my, or already as wanted changes none
 pub async fn switch(app: &AppState, route: &Route, table: &str, ids: &[serde_json::Value], to: Switch, caller: i64, owner: Option<&str>) -> Result<usize, Failure> {
     let (action, already) = match to {
         Switch::Off => ("deactivated", "already deactivated"),
@@ -382,11 +336,8 @@ pub async fn switch(app: &AppState, route: &Route, table: &str, ids: &[serde_jso
     if writable.is_updater_set {
         sets.push(format!("\"{UPDATER_COLUMN}\" = $3::bigint"));
     }
-    // one statement, so all or nothing: the rows are changed only when every key named is found
-    // in the state it is to leave (and, on /my, is the caller's)
     let found = |alias: &str| format!("{alias}.\"{key}\" = ANY(($1::text[])::{}[]) AND {alias}.\"{DEACTIVATED_AT_COLUMN}\" {state}{}", writable.key_datatype, owner.map(|column| format!(" AND {alias}.\"{column}\" = $3::bigint")).unwrap_or_default());
-    // (counted as they are locked, so one that another request changes at the same moment makes
-    // the count fall short and nothing is changed)
+    // counted as locked: a row changed concurrently makes the count short, so nothing changes
     let statement = format!("UPDATE \"{table}\" AS t SET {} WHERE {} AND (SELECT count(*) FROM (SELECT 1 FROM \"{table}\" c WHERE {} FOR UPDATE) locked) = $2::bigint RETURNING 1", sets.join(", "), found("t"), found("c"));
     let named = i64::try_from(keys.len()).unwrap_or(i64::MAX);
     let client = client(app).await?;
@@ -399,7 +350,6 @@ pub async fn switch(app: &AppState, route: &Route, table: &str, ids: &[serde_jso
     Ok(changed)
 }
 
-// What an import does with the rows of its file.
 #[derive(Clone, Copy, PartialEq)]
 pub enum Import {
     Create,
@@ -407,7 +357,7 @@ pub enum Import {
     Delete,
 }
 
-// The columns a CSV file names in its first line; a name may be in double quotes.
+// a name may be double-quoted
 fn header(body: &[u8]) -> Result<Vec<String>, Failure> {
     let line = body.split(|byte| *byte == b'\n').next().unwrap_or_default();
     let line = std::str::from_utf8(line).map_err(|_| Failure::bad_request("the file is not UTF-8 text"))?.trim_start_matches('\u{feff}').trim_end_matches('\r');
@@ -417,13 +367,8 @@ fn header(body: &[u8]) -> Result<Vec<String>, Failure> {
     Ok(line.split(',').map(|name| name.trim().trim_matches('"').to_string()).collect())
 }
 
-// A file's rows written in one call, all or none: the body is a CSV file, its first line the
-// columns. Postgres loads it itself (`COPY`) into a table that lives for the call, and one
-// statement writes its rows from there, so a row that is refused leaves nothing written.
-//   create: every row of the file is a new row; a column not in the file takes its default
-//   update: the row named by the table's key takes the file's other columns
-//   delete: the rows named by the table's key are removed; the file holds the key alone
-// Answers how many rows it was.
+// CSV, first line the columns; `COPY` into a call-long temp table, then one statement writes: all or none.
+// create: new rows, missing columns take defaults; update: row by key takes the other columns; delete: file holds the key alone
 pub async fn import(app: &AppState, route: &Route, table: &str, mode: Import, body: axum::body::Bytes, caller: i64) -> Result<u64, Failure> {
     use futures_util::SinkExt;
     let action = match mode {
@@ -454,12 +399,10 @@ pub async fn import(app: &AppState, route: &Route, table: &str, mode: Import, bo
     let quoted = |names: &[&String]| names.iter().map(|name| format!("\"{name}\"")).collect::<Vec<_>>().join(", ");
     let all: Vec<&String> = columns.iter().collect();
 
-    // a transaction needs a connection of its own
+    // a transaction needs its own connection
     let mut client = app.pool.get().await.map_err(|error| Failure::unreachable("object", error))?;
     let transaction = client.transaction().await.map_err(refused)?;
-    // a file takes longer than a request's statement may: it has its own time. Its columns go into
-    // a table with the table's own types and none of its rules: the rules are the table's, met
-    // when the rows are written. (Sent together with the copy's start: one trip, not three.)
+    // own timeout: longer than a request's. Temp table has the table's types, none of its rules (met on write). Sent with the copy's start: one trip
     let setup = format!("SET LOCAL statement_timeout = {}; CREATE TEMP TABLE {IMPORT_TABLE} ON COMMIT DROP AS SELECT {} FROM \"{table}\" WITH NO DATA", crate::constant::IMPORT_TIMEOUT_SEC * 1000, quoted(&all));
     let copy = format!("COPY {IMPORT_TABLE} ({}) FROM STDIN WITH (FORMAT csv, HEADER true)", quoted(&all));
     let (set, sink) = tokio::join!(transaction.batch_execute(&setup), transaction.copy_in::<_, axum::body::Bytes>(&copy));
@@ -474,7 +417,7 @@ pub async fn import(app: &AppState, route: &Route, table: &str, mode: Import, bo
     if rows > u64::try_from(IMPORT_ROW_MAX).unwrap_or(u64::MAX) {
         return Err(Failure::bad_request(format!("the file holds {rows} rows: at most {IMPORT_ROW_MAX} in one call")));
     }
-    // a row is named once, and by a key
+    // each row named once, by a key
     if let Some(key) = key.filter(|_| mode != Import::Create) {
         let named = transaction.query_one(&format!("SELECT count(DISTINCT \"{key}\") FROM {IMPORT_TABLE}"), &[]).await.map_err(refused)?.get::<_, i64>(0);
         if u64::try_from(named).unwrap_or(0) != rows {
@@ -500,20 +443,18 @@ pub async fn import(app: &AppState, route: &Route, table: &str, mode: Import, bo
         (_, Some(key)) => format!("DELETE FROM \"{table}\" t USING {IMPORT_TABLE} i WHERE t.\"{key}\" = i.\"{key}\""),
         (_, None) => return Err(Failure::bad_request(format!("table '{table}' cannot be {action}"))),
     };
-    // the caller is said to be a bigint up front, so a statement that does not name them is prepared too
+    // caller typed bigint up front, so a statement not naming it still prepares
     let prepared = transaction.prepare_typed(&statement, &[Type::INT8]).await.map_err(refused)?;
     let written = transaction.execute(&prepared, &[&caller]).await.map_err(refused)?;
     if written != rows {
-        // dropping the transaction undoes what was written
+        // dropping the transaction undoes the writes
         return Err(Failure::new(StatusCode::NOT_FOUND, format!("{} of {rows} rows not found: nothing is {}", rows - written, if mode == Import::Update { "updated" } else { "deleted" })));
     }
     transaction.commit().await.map_err(refused)?;
     Ok(written)
 }
 
-// What Postgres refused of the file itself, with the line it was on. A refusal that names no
-// line is not about what a line holds (the copy was stopped, the connection lost): it is
-// answered as any other.
+// with its line; no line = not about content (copy stopped, connection lost): answered as any other
 fn refused_line(error: tokio_postgres::Error) -> Failure {
     let line = error.as_db_error().and_then(|database| Some((database.message(), database.where_()?.split("line ").nth(1)?.split(|character: char| !character.is_ascii_digit()).next().filter(|line| !line.is_empty())?)));
     match line {
@@ -527,8 +468,7 @@ mod tests {
     use super::*;
     use crate::function::access::{ADMIN_OBJECT_ACTIVATE, ADMIN_OBJECT_DEACTIVATE, MY_OBJECT_CREATE, MY_OBJECT_DEACTIVATE, MY_OBJECT_DELETE, MY_OBJECT_UPDATE, PUBLIC_OBJECT_CREATE, ROUTE};
 
-    // The two columns that say a row is switched off are written by their own routes alone: no
-    // create, update or import takes them, on any table, and a switch takes no column at all.
+    // `DEACTIVATED_COLUMN` only via its own routes: no create, update or import takes them; a switch takes no column
     #[test]
     fn no_object_write_takes_the_columns_that_switch_a_row_off() {
         let schema = crate::postgres::schema::read(&crate::core::repo_schema()).expect("the repo's schema.json is accepted");
@@ -555,7 +495,6 @@ mod tests {
         }
     }
 
-    // The keys a switch names: 1 to OBJECT_ID_MAX, each of the key's kind, each once.
     #[test]
     fn the_keys_a_switch_names_are_checked() {
         let given = |ids: serde_json::Value, is_number: bool| keys_given(ids.as_array().expect("a list"), is_number).map_err(|failure| failure.1);
