@@ -205,7 +205,7 @@ Outermost, so it covers answers for no route and no method.
 - Connections (`start::serve`): HTTP/1.1. Idle or slow-to-send past `CONNECTION_IDLE_SEC` (75): closed. On stop no new connections, requests finish, what is still open after `SHUTDOWN_WAIT_SEC` (30) is closed, and log lines are written.
 - A request: `REQUEST_TIMEOUT_SEC` (330) including its body (408); body at most `REQUEST_BODY_BYTES_MAX` (imports `IMPORT_BODY_BYTES_MAX`; project file routes `ROUTE_FILE_MB_MAX`).
 - Every pool connection (`postgres::pool_create`): statement `POSTGRES_STATEMENT_TIMEOUT_SEC` (30; 504), lock wait `POSTGRES_LOCK_TIMEOUT_SEC` (10; 503), idle transaction `POSTGRES_IDLE_TRANSACTION_TIMEOUT_SEC` (60) (`response::stopped`). Long work sets its own: export, import (`IMPORT_TIMEOUT_SEC`), schema, log cleanup. PgWeb's pool times its own work.
-- Exports: `EXPORT_CONCURRENT_MAX` (4) at once (each holds a connection); one more is 503; a caller leaving cancels the statement.
+- Exports: `EXPORT_CONCURRENT_MAX` (4) at once (each holds a connection); one more is 503; `EXPORT_CALLER_MAX` (1) per caller (`middleware::counted`: the user, else the address as the rate limit sees it), one more 429, freed when the file is whole; a caller leaving, or not reading for `EXPORT_STALLED_SEC` (20; the queue stays full), cancels the statement. One user's 4 unread exports held every turn.
 - Password hashing: `PASSWORD_HASH_CONCURRENT_MAX` at once; no connection is held while waiting.
 
 ## Postgres connections (`src/postgres/mod.rs`)

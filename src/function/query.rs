@@ -82,12 +82,12 @@ pub async fn read(app: &AppState, sql: &str) -> Result<Vec<u8>, Failure> {
 }
 
 // `POST /admin/query-export`: the rows as a CSV file, sent as an export sends a table's.
-pub async fn export(app: &AppState, sql: &str) -> Result<Response, Failure> {
+pub async fn export(app: &AppState, sql: &str, caller: crate::router::middleware::Counted) -> Result<Response, Failure> {
     let copy_sql = {
         let client = client(app).await?;
         format!("COPY ({}) TO STDOUT WITH (FORMAT csv, HEADER true)", rows_of(checked(&client, sql).await?, tuned().export_row_max))
     };
-    crate::function::export::csv(&app.pool, copy_sql, QUERY_FILE_NAME, true).await
+    crate::function::export::csv(&app.pool, copy_sql, QUERY_FILE_NAME, true, caller).await
 }
 
 #[cfg(test)]

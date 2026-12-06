@@ -2370,6 +2370,37 @@ fn the_log_is_read_by_its_user_and_by_the_monitor() {
     sql(&format!("BEGIN; ALTER TABLE users DISABLE TRIGGER electron_delete_disabled; DELETE FROM users WHERE id IN ({first_id}, {second_id}); ALTER TABLE users ENABLE TRIGGER electron_delete_disabled; COMMIT"));
 }
 
+// One caller runs one export at a time, so it cannot take every turn; an export whose caller
+// stops reading is ended after EXPORT_STALLED_SEC (20), and its turn given back.
+#[test]
+fn a_caller_runs_one_export_at_a_time_and_one_left_unread_is_ended() {
+    const PORT: u16 = 8094;
+    const STALLED_SEC: u64 = 20;
+    let deployment = Deployment::new("export_caller");
+    deployment.schema(SCHEMA_EMPTY);
+    let _server = deployment.serve(PORT);
+    let admin = root_token(PORT);
+    let (_, pair) = call(PORT, "POST", "/signup", None, json!({"username": format!("electron_test_export_caller_{}", std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()), "password": "password-1", "role": 2}));
+    let user = pair["message"]["access_token"].as_str().expect("the user signs up").to_string();
+    let export = |token: &str, query: &str| send(PORT, "POST", "/admin/query-export", &[("Authorization", &format!("Bearer {token}")), ("Content-Type", "application/json")], &json!({"query": query}).to_string());
+    // a file far larger than anything waiting on its way can hold, of which only the start is read
+    let body = json!({"query": "SELECT g, repeat('x', 200) FROM generate_series(1, 2000000) g"}).to_string();
+    let mut unread = TcpStream::connect(("127.0.0.1", PORT)).unwrap();
+    write!(unread, "POST /admin/query-export HTTP/1.1\r\nHost: localhost\r\nAuthorization: Bearer {admin}\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{body}", body.len()).unwrap();
+    let mut start = [0_u8; 1024];
+    let read = unread.read(&mut start).unwrap();
+    assert!(String::from_utf8_lossy(&start[..read]).starts_with("HTTP/1.1 200"), "{}", String::from_utf8_lossy(&start[..read]));
+
+    // the same caller is refused a second; another caller is not
+    assert_eq!(export(&admin, "SELECT 1"), (429, r#"{"status":0,"message":"1 export of yours is running, the most at once: try again when it ends"}"#.to_string()));
+    let (code, csv) = send(PORT, "GET", "/private/object-export/test?limit=1&column=id", &[("Authorization", &format!("Bearer {user}"))], "");
+    assert_eq!(code, 200, "{csv}");
+    // left unread, the first is ended: the caller exports again
+    std::thread::sleep(Duration::from_secs(STALLED_SEC + 5));
+    assert_eq!(export(&admin, "SELECT 1 AS one"), (200, "one\n1\n".to_string()));
+    drop(unread);
+}
+
 // GET /health asks Postgres on a connection of its own: with every connection of the pool held
 // by slow work, it still answers at once that Postgres does.
 #[test]

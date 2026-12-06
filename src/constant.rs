@@ -374,6 +374,11 @@ pub const EXPORT_QUEUE_CHUNKS: usize = 16;
 pub const EXPORT_TIMEOUT_SEC: u64 = 300;
 // how many exports run at once: each holds a connection while its caller reads, and the pool has POSTGRES_POOL_SIZE_MAX
 pub const EXPORT_CONCURRENT_MAX: usize = 4;
+// how many of those one caller runs at once (the user, or the address without a token), so one
+// caller cannot take every turn; and how long an export waits for a caller who stopped reading
+// before it is ended and its turn given back
+pub const EXPORT_CALLER_MAX: usize = 1;
+pub const EXPORT_STALLED_SEC: u64 = 20;
 // query: SQL an admin writes, run read-only (`query.rs`). How long a read may run (a file: as any
 // export), and the name of the file sent.
 pub const QUERY_TIMEOUT_SEC: u64 = 30;

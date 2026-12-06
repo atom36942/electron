@@ -370,6 +370,15 @@ fn caller(is_behind_proxy: bool, connecting: IpAddr, headers: &HeaderMap) -> IpA
     is_behind_proxy.then(forwarded).flatten().unwrap_or(connecting).to_canonical()
 }
 
+// Who a call is counted as, for a limit a route keeps itself (an export's, `export::csv`): the user
+// of a token route, else the address as the rate limit sees it.
+pub fn counted(is_behind_proxy: bool, user: Option<&User>, connecting: SocketAddr, headers: &HeaderMap) -> Counted {
+    match user {
+        Some(user) => Counted::User(user.id),
+        None => Counted::Address(network(caller(is_behind_proxy, connecting.ip(), headers))),
+    }
+}
+
 // Who an address is counted as: itself, or for IPv6 its network (the first 64 bits), since one
 // caller there holds a whole network of addresses and could take a new one for every call.
 fn network(address: IpAddr) -> IpAddr {

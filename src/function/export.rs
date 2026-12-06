@@ -11,17 +11,52 @@ use deadpool_postgres::Pool;
 use futures_util::{stream, StreamExt, TryStreamExt};
 use tokio::sync::mpsc;
 
-use crate::constant::{EXPORT_CHUNK_BYTES, EXPORT_CONCURRENT_MAX, EXPORT_QUEUE_CHUNKS, EXPORT_TIMEOUT_SEC};
+use crate::constant::{EXPORT_CALLER_MAX, EXPORT_CHUNK_BYTES, EXPORT_CONCURRENT_MAX, EXPORT_QUEUE_CHUNKS, EXPORT_STALLED_SEC, EXPORT_TIMEOUT_SEC};
+use crate::router::middleware::Counted;
 use crate::router::response::Failure;
 
 // An export holds a connection for as long as its caller reads, so only so many run at once:
 // the rest of the server always has connections left. One more is refused, to be asked again.
 static EXPORTING: std::sync::LazyLock<std::sync::Arc<tokio::sync::Semaphore>> = std::sync::LazyLock::new(|| std::sync::Arc::new(tokio::sync::Semaphore::new(EXPORT_CONCURRENT_MAX)));
 
+// How many exports each caller runs (counted as the rate limit counts: the user, or the address
+// without a token), so one caller cannot hold every turn and leave the others none.
+static CALLERS: std::sync::LazyLock<std::sync::Mutex<std::collections::HashMap<Counted, usize>>> = std::sync::LazyLock::new(std::sync::Mutex::default);
+
+// One caller's export while it runs; given back when dropped, with the connection.
+struct Running(Counted);
+
+impl Running {
+    fn take(caller: Counted) -> Option<Running> {
+        let mut callers = CALLERS.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        let running = callers.entry(caller).or_insert(0);
+        if *running >= EXPORT_CALLER_MAX {
+            return None;
+        }
+        *running += 1;
+        Some(Running(caller))
+    }
+}
+
+impl Drop for Running {
+    fn drop(&mut self) {
+        let mut callers = CALLERS.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        if let Some(running) = callers.get_mut(&self.0) {
+            *running -= 1;
+            if *running == 0 {
+                callers.remove(&self.0);
+            }
+        }
+    }
+}
+
 // `copy_sql`: the `COPY ... TO STDOUT` statement. `name`: the file's name, without `.csv`.
 // `is_callers_sql`: the statement holds SQL the caller wrote (`query.rs`), so whatever Postgres
-// refuses in it is answered in its own words.
-pub async fn csv(pool: &Pool, copy_sql: String, name: &str, is_callers_sql: bool) -> Result<Response, Failure> {
+// refuses in it is answered in its own words. `caller`: who asks (`middleware::counted`).
+pub async fn csv(pool: &Pool, copy_sql: String, name: &str, is_callers_sql: bool, caller: Counted) -> Result<Response, Failure> {
+    let Some(running) = Running::take(caller) else {
+        return Err(Failure::new(StatusCode::TOO_MANY_REQUESTS, format!("{EXPORT_CALLER_MAX} export of yours is running, the most at once: try again when it ends")));
+    };
     let Ok(turn) = EXPORTING.clone().try_acquire_owned() else {
         return Err(Failure::new(StatusCode::SERVICE_UNAVAILABLE, format!("{EXPORT_CONCURRENT_MAX} exports are running, the most at once: try again shortly")));
     };
@@ -41,15 +76,16 @@ pub async fn csv(pool: &Pool, copy_sql: String, name: &str, is_callers_sql: bool
             started?;
             let mut rows = std::pin::pin!(rows?);
             let mut chunk = Vec::with_capacity(EXPORT_CHUNK_BYTES + 4096);
+            // the caller went away, or stopped reading for EXPORT_STALLED_SEC (the queue stays
+            // full): the rest is not wanted, and the connection and the turn go back
+            let passed = |chunk: Vec<u8>| async { matches!(tokio::time::timeout(Duration::from_secs(EXPORT_STALLED_SEC), sender.send(Ok(chunk.into()))).await, Ok(Ok(()))) };
             while let Some(row) = rows.try_next().await? {
                 chunk.extend_from_slice(&row);
-                // the caller went away: the rest is not wanted
-                if chunk.len() >= EXPORT_CHUNK_BYTES && sender.send(Ok(std::mem::replace(&mut chunk, Vec::with_capacity(EXPORT_CHUNK_BYTES + 4096)).into())).await.is_err() {
+                if chunk.len() >= EXPORT_CHUNK_BYTES && !passed(std::mem::replace(&mut chunk, Vec::with_capacity(EXPORT_CHUNK_BYTES + 4096))).await {
                     return Ok(false);
                 }
             }
-            let _ = sender.send(Ok(chunk.into())).await;
-            Ok::<bool, tokio_postgres::Error>(true)
+            Ok::<bool, tokio_postgres::Error>(passed(chunk).await)
         };
         match tokio::time::timeout(Duration::from_secs(EXPORT_TIMEOUT_SEC), work).await {
             Ok(Ok(true)) => {}
@@ -62,8 +98,10 @@ pub async fn csv(pool: &Pool, copy_sql: String, name: &str, is_callers_sql: bool
                 let _ = sender.send(Err(Failure::new(StatusCode::GATEWAY_TIMEOUT, format!("the export was stopped after {EXPORT_TIMEOUT_SEC} seconds")))).await;
             }
         }
-        // the file is whole: its caller does not wait for the transaction to end
+        // the file is whole: its caller does not wait for the transaction to end, and may ask for
+        // another at once
         drop(sender);
+        drop(running);
         // the transaction ends here whatever happened, and with it anything the statement set
         let _ = client.batch_execute("ROLLBACK").await;
     });

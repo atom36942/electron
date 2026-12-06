@@ -589,7 +589,7 @@ Same from every route (in code via `Failure::postgres`):
 | 404 | `row not found`, `route is switched off`, `route not found` | Another user's row looks missing |
 | 409 | `already exists: <unique rule>`, `username already exists` | `unique` |
 | 409 | `conflicts with another row: <rule>` | Exclusion rule from `sql` |
-| 413, 429 | | Body too large; too many calls (`Retry-After`) |
+| 413, 429 | | Body too large; too many calls (`Retry-After`); a second export while the caller's first runs (`1 export of yours is running, ...`) |
 | 503, 504 | | Postgres out of reach or rows locked; statement stopped after 30 seconds |
 | 500 | `something went wrong` | Server or schema fault; the server output has Postgres's code, words, detail, rule |
 
@@ -687,6 +687,7 @@ answers `{"rows": [{"status": 1, "type": 2, "count": 4, "amount_sum": 90}], "is_
 - On `/my`, update, deactivate and delete reach only the caller's rows (`owner=` picks the column); another's row is 404 `row not found`.
 - Ids: 1 to 100, each once, all or none: if one is missing, not the caller's, or (deactivate/activate) already in that state, nothing changes (404 `1 of 3 rows not found: nothing is deleted`, `1 of 3 rows not found or already deactivated: nothing is changed`).
 - Deactivate writes `deactivated_at` (and `deactivated_by_id` if present); activate clears both.
+- Export (and `POST /admin/query-export`): one at a time per caller (the user, or the address without a token), 4 at once on a server (503 past it); one whose caller stops reading for 20 seconds is ended.
 - Import: all or none, 100,000 rows and 50 MB at most. Create: one row per line. Update: each line names its row by key and sets the other columns. Delete: the key alone. A bad line is named (400 `line 3: ...`).
 
 ### Buffered create

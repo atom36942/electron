@@ -230,6 +230,16 @@ fn admin(call: &Call) -> Result<&middleware::User, Failure> {
     call.user().ok_or_else(|| Failure::new(StatusCode::UNAUTHORIZED, "token missing"))
 }
 
+// Who the call is counted as, for a limit a route keeps itself (`middleware::counted`). Every
+// call passed the middleware, which reads who connected, so it is there.
+fn counted_as(call: &Call) -> Result<middleware::Counted, Failure> {
+    let connecting = call.address().ok_or_else(|| {
+        eprintln!("electron: route '{}' was called without the address that connected", call.key());
+        Failure::internal()
+    })?;
+    Ok(middleware::counted(call.app().config.config_is_behind_proxy, call.user(), connecting, call.headers()))
+}
+
 // One value of the body as the object a users update takes: the column and its new value.
 fn column(call: &mut Call, name: &str) -> Map<String, Value> {
     call.take(name).map(|value| (name.to_string(), value)).into_iter().collect()
@@ -364,7 +374,7 @@ async fn object_read(mut call: Call) -> Done {
     request.owner = owned(&call, route, &table.owner)?;
     if is_export {
         let copy_sql = read::export_sql(table, tables, &request).map_err(Failure::bad_request)?;
-        return done(crate::function::export::csv(&app.pool, copy_sql, name, false).await?);
+        return done(crate::function::export::csv(&app.pool, copy_sql, name, false, counted_as(&call)?).await?);
     }
     done(ok_raw(read::rows(&app.shared, tables, table, &request).await?))
 }
@@ -503,7 +513,7 @@ async fn admin_query_read(call: Call) -> Done {
 }
 
 async fn admin_query_export(call: Call) -> Done {
-    done(crate::function::query::export(call.app(), text(&call, "query")).await?)
+    done(crate::function::query::export(call.app(), text(&call, "query"), counted_as(&call)?).await?)
 }
 
 // The users, a page at a time: the columns, filter, order and limit the caller asks for; never
