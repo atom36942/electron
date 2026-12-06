@@ -1,7 +1,7 @@
 // The routes, Electron's own and a project's, all of one kind. A route is an entry of `api.json`:
 // Electron's in the file packed inside (the repo's own `api.json`), a project's in its own. Its work is one
 // of two things, and the entry says which: `sql` names one statement that answers rows
-// (`statement.rs`), a project's a file of the folder `sql` beside the four files (`"sql":
+// (`statement.rs`), a project's a file of the folder `sql` beside the three files (`"sql":
 // "task_summary"` is `sql/task_summary.sql`) and Electron's own one packed inside (the repo's `sql`);
 // `code` names a function registered by name, Electron's own in `router/mod.rs` and a project's
 // by its program (`electron::Project::route`). `input` names the values a caller

@@ -1,5 +1,5 @@
 // SQL an admin writes, run so that it can only read: `POST /admin/query-read` answers its rows,
-// `POST /admin/query-export` sends them as a CSV file. `access.json` does not apply here: the
+// `POST /admin/query-export` sends them as a CSV file. An entry's `access` does not apply here: the
 // statement reaches every table and column the database user does, so both routes ship switched
 // off and are for the root role alone.
 //

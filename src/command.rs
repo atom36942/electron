@@ -5,7 +5,7 @@
 
 use serde_json::{json, Value};
 
-use crate::constant::{COMMAND_CORE, COMMAND_FORMAT, COMMAND_FORMAT_CHECK, COMMAND_GUIDE, COMMAND_JSON, COMMAND_NEW, COMMAND_NEW_POSTGRES_URL, COMMAND_SCHEMA_PLAN, COMMAND_TEST, ENV_APP_KEY_PREFIX, ENV_CONSTANT_KEY_PREFIX, ENV_FILE, ENV_KEY_PREFIX, API_FILE, API_METHOD};
+use crate::constant::{ACCESS_KEY, COMMAND_CORE, COMMAND_FORMAT, COMMAND_FORMAT_CHECK, COMMAND_GUIDE, COMMAND_JSON, COMMAND_MIGRATE, COMMAND_NEW, COMMAND_NEW_POSTGRES_URL, COMMAND_SCHEMA_PLAN, COMMAND_TEST, ENV_APP_KEY_PREFIX, ENV_CONSTANT_KEY_PREFIX, ENV_FILE, ENV_KEY_PREFIX, API_FILE, API_METHOD};
 
 // What a start was asked to do.
 pub enum Word {
@@ -16,6 +16,7 @@ pub enum Word {
     Format { is_check: bool },
     Test,
     New { folder: String, postgres_url: Option<String> },
+    Migrate,
 }
 
 // The words after the program's name, `--json` left out (it may stand anywhere).
@@ -41,9 +42,10 @@ pub fn read() -> Result<Word, String> {
         Some(COMMAND_FORMAT) => match words.get(1).map(String::as_str) {
             None => (Word::Format { is_check: false }, None),
             Some(COMMAND_FORMAT_CHECK) => (Word::Format { is_check: true }, more(COMMAND_FORMAT, 2, "it takes one word at most")),
-            Some(other) => return Err(format!("'{other}' is not a word of '{COMMAND_FORMAT}': none to lay out the four files, or '{COMMAND_FORMAT_CHECK}' to change nothing and fail when one is not in layout")),
+            Some(other) => return Err(format!("'{other}' is not a word of '{COMMAND_FORMAT}': none to lay out the three files, or '{COMMAND_FORMAT_CHECK}' to change nothing and fail when one is not in layout")),
         },
         Some(COMMAND_TEST) => (Word::Test, more(COMMAND_TEST, 1, "it takes none")),
+        Some(COMMAND_MIGRATE) => (Word::Migrate, more(COMMAND_MIGRATE, 1, "it takes none")),
         Some(COMMAND_NEW) => {
             let usage = format!("'{COMMAND_NEW}' takes a new folder, then '{COMMAND_NEW_POSTGRES_URL} <url>' when the database is not the local one named after the folder");
             let Some(folder) = words.get(1).filter(|folder| !folder.starts_with('-')) else { return Err(usage) };
@@ -56,7 +58,7 @@ pub fn read() -> Result<Word, String> {
                 Some(_) => (Word::New { folder: folder.clone(), postgres_url: None }, more(COMMAND_NEW, 2, &usage)),
             }
         }
-        Some(other) => return Err(format!("'{other}' is not a command: start with no word to serve, with '{COMMAND_SCHEMA_PLAN}' to see what a start would change in the database, with '{COMMAND_CORE}' to see what every project inherits, with '{COMMAND_GUIDE}' to read how a project is built, with '{COMMAND_FORMAT}' to lay out the four JSON files, with '{COMMAND_TEST}' to run the project's tests.json, or with '{COMMAND_NEW} <folder>' to make a project")),
+        Some(other) => return Err(format!("'{other}' is not a command: start with no word to serve, with '{COMMAND_SCHEMA_PLAN}' to see what a start would change in the database, with '{COMMAND_CORE}' to see what every project inherits, with '{COMMAND_GUIDE}' to read how a project is built, with '{COMMAND_FORMAT}' to lay out the three JSON files, with '{COMMAND_TEST}' to run the project's tests.json, with '{COMMAND_NEW} <folder>' to make a project, or with '{COMMAND_MIGRATE}' to move a folder's access.json into its api.json")),
     };
     if let Some(extra) = extra {
         return Err(extra);
@@ -67,21 +69,21 @@ pub fn read() -> Result<Word, String> {
     Ok(word)
 }
 
-// What `electron core` prints: with no word, Electron's four files and statements whole; with
+// What `electron core` prints: with no word, Electron's three files and statements whole; with
 // `routes`, one line per route (key, id, who may call, its work, `off` when switched off); with a
-// route's key, its entry, its access rule and its statement; with a table's name, the table and
-// the access rule of each route that names it. Or why the word is none of these.
+// route's key, its entry (its `access` in it) and its statement; with a table's name, the table and
+// the `access` of each route that names it. Or why the word is none of these.
 pub fn core(word: Option<&str>) -> Result<String, String> {
-    use crate::constant::{ACCESS_FILE, META_FILE, ROUTE_FOLDER, SCHEMA_FILE};
-    use crate::core::{ACCESS, API, META, SCHEMA, STATEMENT};
+    use crate::constant::{META_FILE, ROUTE_FOLDER, SCHEMA_FILE};
+    use crate::core::{API, META, SCHEMA, STATEMENT};
     use crate::format::compact;
     let version = env!("CARGO_PKG_VERSION");
     let object = |text: &str| -> serde_json::Map<String, Value> { serde_json::from_str(text).unwrap_or_default() };
-    let (api, access) = (object(API), object(ACCESS));
+    let api = object(API);
     let table = object(SCHEMA).get("table").and_then(Value::as_object).cloned().unwrap_or_default();
     let line = |key: &str, value: &Value| format!("{}: {}", Value::from(key), compact(value));
     let Some(word) = word else {
-        let mut parts: Vec<String> = [(SCHEMA_FILE, SCHEMA), (API_FILE, API), (ACCESS_FILE, ACCESS), (META_FILE, META)].iter().map(|(name, text)| format!("# {name}: what Electron {version} holds, which every project inherits\n{}\n", text.trim_end())).collect();
+        let mut parts: Vec<String> = [(SCHEMA_FILE, SCHEMA), (API_FILE, API), (META_FILE, META)].iter().map(|(name, text)| format!("# {name}: what Electron {version} holds, which every project inherits\n{}\n", text.trim_end())).collect();
         // and the statements of its routes in SQL, each under the name its entry gives as `sql`
         parts.extend(STATEMENT.iter().map(|(name, text)| format!("# {name}.sql: the statement of the route of Electron's whose entry names it\n{}\n", text.trim_end())));
         return Ok(parts.join("\n"));
@@ -101,10 +103,6 @@ pub fn core(word: Option<&str>) -> Result<String, String> {
     }
     if let Some(entry) = api.get(word) {
         let mut parts = vec![format!("# {API_FILE}\n{}", line(word, entry))];
-        parts.push(match access.get(word) {
-            Some(rule) => format!("# {ACCESS_FILE}\n{}", line(word, rule)),
-            None => format!("# {ACCESS_FILE}: none (the route reaches no table through it)"),
-        });
         if let Some((name, text)) = entry["sql"].as_str().and_then(|name| STATEMENT.iter().find(|(packed, _)| *packed == name)) {
             parts.push(format!("# {ROUTE_FOLDER}/{name}.sql\n{}", text.trim_end()));
         }
@@ -113,8 +111,8 @@ pub fn core(word: Option<&str>) -> Result<String, String> {
     if let Some(columns) = table.get(word) {
         let laid = crate::format::layout(&json!({word: columns}).to_string(), crate::format::Layout::Schema).unwrap_or_default();
         let mut parts = vec![format!("# {SCHEMA_FILE}: table {word}\n{}", laid.trim_end())];
-        let reach: Vec<String> = access.iter().filter_map(|(key, rule)| rule.get(word).map(|rule| line(key, &json!({word: rule})))).collect();
-        parts.push(format!("# {ACCESS_FILE}: the routes that reach it ({})\n{}", reach.len(), reach.join("\n")));
+        let reach: Vec<String> = api.iter().filter_map(|(key, entry)| entry.get(ACCESS_KEY).and_then(|rule| rule.get(word)).map(|rule| line(key, &json!({ACCESS_KEY: {word: rule}})))).collect();
+        parts.push(format!("# {API_FILE}: the routes whose {ACCESS_KEY} reaches it ({})\n{}", reach.len(), reach.join("\n")));
         return Ok(parts.join("\n").trim_end().to_string());
     }
     Err(format!("'{word}' is no word of '{COMMAND_CORE}': '{CORE_ROUTES}' (one line per route), a route's key in quotes (\"GET /my/profile\"), or a table ({})", table.keys().cloned().collect::<Vec<_>>().join(", ")))
@@ -167,7 +165,7 @@ pub fn refused(problems: &[Problem]) -> Value {
 
 // One problem with what its line says of its place: the file (`'api.json': ...`, `.env line 3: ...`),
 // the key in it (`'GET /x': ...`, `table 'task' ...`, a setting), and the guide's topic (`see
-// 'electron guide code'`, else the file's). What is not said is null; the message keeps every
+// 'electron guide code'`, an entry's `access`, else the file's). What is not said is null; the message keeps every
 // word but the file and key it starts with.
 pub struct Problem {
     pub file: Option<String>,
@@ -178,6 +176,8 @@ pub struct Problem {
 
 const TOPIC_POINTER: &str = "see 'electron guide ";
 const KEY_TABLE: &str = "table '";
+// a problem of an entry's `access` (`access.rs`), said after the route's key
+const KEY_ACCESS: &str = "'access': ";
 // a setting's problem said without its file: by the key it names
 const SETTING_WORDING: [&str; 3] = ["missing key '", "unknown key '", "key '"];
 
@@ -216,8 +216,10 @@ impl Problem {
                 file = Some(API_FILE.to_string());
             }
         }
+        // an entry's `access` is a topic of its own within its file
         let topic = match line.split_once(TOPIC_POINTER).and_then(|(_, after)| after.split_once('\'')) {
             Some((topic, _)) => Some(topic.to_string()),
+            None if rest.starts_with(KEY_ACCESS) => Some(ACCESS_KEY.to_string()),
             None => file.as_deref().and_then(crate::guide::file_topic).map(str::to_string),
         };
         Problem { file, key, message: rest.to_string(), topic }
@@ -249,10 +251,10 @@ mod tests {
         assert!(index.lines().any(|line| line == "GET /health 2 public code") && index.lines().any(|line| line == "GET /my/profile 9 token code") && index.lines().any(|line| line == "GET /public/user-read 20 public code off"), "{index}");
         assert!(index.lines().any(|line| line.starts_with("PUT /admin/user-update ") && line.ends_with(" permission code")), "{index}");
         let route = core(Some("POST /my/message-send")).unwrap();
-        assert!(route.starts_with("# api.json\n\"POST /my/message-send\": {\"id\": 35,") && route.contains("\n# access.json: none") && route.contains("\n# sql/my_message_send.sql\n-- POST /my/message-send"), "{route}");
-        assert_eq!(core(Some("GET /my/profile")).unwrap().lines().nth(3), Some(r#""GET /my/profile": {"users": {"blocked_column": ["password"]}}"#));
+        assert!(route.starts_with("# api.json\n\"POST /my/message-send\": {\"id\": 35,") && !route.contains("\"access\"") && route.contains("\n# sql/my_message_send.sql\n-- POST /my/message-send"), "{route}");
+        assert!(core(Some("GET /my/profile")).unwrap().lines().nth(1).is_some_and(|line| line.starts_with(r#""GET /my/profile": {"id": 9,"#) && line.ends_with(r#", "access": {"users": {"blocked_column": ["password"]}}}"#)));
         let table = core(Some("users")).unwrap();
-        assert!(table.starts_with("# schema.json: table users\n{\n  \"users\": {") && table.contains("\n# access.json: the routes that reach it (5)\n\"GET /private/user-read\": {\"users\": "), "{table}");
+        assert!(table.starts_with("# schema.json: table users\n{\n  \"users\": {") && table.contains("\n# api.json: the routes whose access reaches it (5)\n\"GET /private/user-read\": {\"access\": {\"users\": "), "{table}");
         assert_eq!(core(Some("nope")).unwrap_err(), "'nope' is no word of 'core': 'routes' (one line per route), a route's key in quotes (\"GET /my/profile\"), or a table (users, log_api, message, test)");
         assert!(core(None).unwrap().starts_with("# schema.json: what Electron "));
     }
@@ -263,7 +265,8 @@ mod tests {
         assert_eq!(read("'api.json': 'GET /x': input must be an object of the values a caller may send ({} for none)"), json!({"file": "api.json", "key": "GET /x", "message": "input must be an object of the values a caller may send ({} for none)", "topic": "routes"}));
         assert_eq!(read("'api.json': 'GET /x': code 'y' is not a route of this program (see 'electron guide code')"), json!({"file": "api.json", "key": "GET /x", "message": "code 'y' is not a route of this program (see 'electron guide code')", "topic": "code"}));
         assert_eq!(read("'schema.json': table 'task' has no column"), json!({"file": "schema.json", "key": "task", "message": "table 'task' has no column", "topic": "schema"}));
-        assert_eq!(read("'access.json': unknown key 'x'"), json!({"file": "access.json", "key": null, "message": "unknown key 'x'", "topic": "access"}));
+        assert_eq!(read("'api.json': 'GET /my/profile': 'access': table 'users' has no column 'x'"), json!({"file": "api.json", "key": "GET /my/profile", "message": "'access': table 'users' has no column 'x'", "topic": "access"}));
+        assert_eq!(read("this folder holds access.json, which is no longer read: run 'electron migrate' to move it (see 'electron guide access')"), json!({"file": null, "key": null, "message": "this folder holds access.json, which is no longer read: run 'electron migrate' to move it (see 'electron guide access')", "topic": "access"}));
         assert_eq!(read("missing key 'config_postgres_url'"), json!({"file": ".env", "key": "config_postgres_url", "message": "missing key 'config_postgres_url'", "topic": "settings"}));
         assert_eq!(read("'constant_read_limit_max' must be a whole number from 1 to 10000 (rows), got '0'"), json!({"file": ".env", "key": "constant_read_limit_max", "message": "'constant_read_limit_max' must be a whole number from 1 to 10000 (rows), got '0'", "topic": "settings"}));
         assert_eq!(read(".env line 3: expected key=value"), json!({"file": ".env", "key": null, "message": "line 3: expected key=value", "topic": "settings"}));

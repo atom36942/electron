@@ -6,8 +6,7 @@ Electron is a Postgres-first HTTP server in Rust: one database and one server ar
 | `.env` | Settings (`settings`) |
 | `schema.json` | Tables (`schema`) |
 | `meta.json` | Words for codes, own keys (`meta`) |
-| `access.json` | What each route reaches (`access`) |
-| `api.json` | Every route's entry (`routes`) |
+| `api.json` | Every route's entry; `access` in it says what a route reaches (`routes`) |
 | `sql/` | Routes in SQL, optional (`sql`) |
 | `static/` | Pages, optional (`static`) |
 | `Cargo.toml`, `src/` | Only with code (`code`) |
@@ -21,25 +20,25 @@ A project is a folder of files (the table of `electron guide`), started by the p
 | Way | Get it | A project is | Run |
 |---|---|---|---|
 | 1. Try it, or use only its built-ins | `git clone https://github.com/atom36942/electron` | The repo: its root runs as the empty project, with a `.env` there | `cargo run --release` in the root |
-| 2. Files only | `cargo install --git https://github.com/atom36942/electron --tag <version> electron` | A folder of its own, made by `electron new <folder>`: `.env`, the four JSON files; `sql/`, `static/` when needed | `electron schema-plan`, then `electron`, in that folder |
+| 2. Files only | `cargo install --git https://github.com/atom36942/electron --tag <version> electron` | A folder of its own, made by `electron new <folder>`: `.env`, the three JSON files; `sql/`, `static/` when needed | `electron schema-plan`, then `electron`, in that folder |
 | 3. With code | Electron as a library in the project's `Cargo.toml` (`electron guide code`) | Way 2's files plus `src/` | `cargo run --release` in that folder |
 
 First steps:
-1. `electron new <folder> [--postgres-url <url>]` (Electron is installed apart, never copied in): a new folder holding a ready project. `.env` with the eight settings, its two secrets generated, `config_postgres_url` the local database named after the folder (`postgresql://localhost/<folder>`) or the URL of `--postgres-url <url>` (`settings`); the four JSON files empty; `tests.json` with one test (`test`); `AGENTS.md` with the line "Run `electron guide` and read the topics you need. After editing a JSON file run `electron format`, then `electron test`."; `.gitignore` (`.env`); the files-only `Dockerfile` at this version (`deploy`). It refuses a folder that holds anything, and prints the files and the next commands, never a secret.
+1. `electron new <folder> [--postgres-url <url>]` (Electron is installed apart, never copied in): a new folder holding a ready project. `.env` with the eight settings, its two secrets generated, `config_postgres_url` the local database named after the folder (`postgresql://localhost/<folder>`) or the URL of `--postgres-url <url>` (`settings`); the three JSON files empty; `tests.json` with one test (`test`); `AGENTS.md` with the line "Run `electron guide` and read the topics you need. After editing a JSON file run `electron format`, then `electron test`."; `.gitignore` (`.env`); the files-only `Dockerfile` at this version (`deploy`). It refuses a folder that holds anything, and prints the files and the next commands, never a secret.
 2. `createdb <folder>` (the local database; a throwaway one, never a real one), `electron schema-plan`, then `electron`: it serves on port 3000. Check `/health`; on `/page/api` (every route with its inputs and a runner) log in as `admin`, role `1`, with `config_root_user_password` of `.env`.
-3. Then edit: `schema.json` the tables (`schema`), `meta.json` words for coded columns and keys pages need (`meta`), `access.json` what each object route reaches (`access`), `api.json` changes to Electron's routes and the project's own (`routes`); `sql/` one file per route in SQL (`sql`), code only when Postgres cannot (`code`); `static/` pages (`static`). After each change: `electron format`, `electron schema-plan`, `electron`, `electron test`. Before the first user: `electron guide security`.
+3. Then edit: `schema.json` the tables (`schema`), `meta.json` words for coded columns and keys pages need (`meta`), `api.json` changes to Electron's routes and the project's own (`routes`), and what each object route reaches (`access`); `sql/` one file per route in SQL (`sql`), code only when Postgres cannot (`code`); `static/` pages (`static`). After each change: `electron format`, `electron schema-plan`, `electron`, `electron test`. Before the first user: `electron guide security`.
 
 Rules:
 - Postgres first: data, types, rules, filters, sums. No other store, no other server.
 - Electron's routes first, then a route in SQL, then code (`electron guide routes`).
-- Every key of every file is written, even empty (`null`, `false`, `[]`, `{}`). An unknown, missing or repeated key (at any depth) stops the start. The four JSON files always exist.
+- Every key of every file is written, even empty (`null`, `false`, `[]`, `{}`). An unknown, missing or repeated key (at any depth) stops the start. The three JSON files always exist.
 - Never change what Electron holds (its tables' columns, guards, a route's work or id); what is missing is asked of Electron and comes with a version. `electron core` output is read, never copied: a `schema.json` that is Electron's own stops the start.
-- Anything wrong stops the start, named, all problems at once. Files are read only at start. Commands: `schema-plan`, `guide`, `core`, `format`, `test`, `new`; any other word stops. `--json`: `electron guide errors`.
-- The four JSON files are always in `electron format` layout (one route, column, index, label table per line, as the examples here): run it after editing; `electron format --check` changes nothing and fails naming the files not in it. Values and key order are kept; a file that is not JSON is refused. Never checked at start.
+- Anything wrong stops the start, named, all problems at once. Files are read only at start. Commands: `schema-plan`, `guide`, `core`, `format`, `test`, `new`, `migrate` (`access`); any other word stops. `--json`: `electron guide errors`.
+- The three JSON files are always in `electron format` layout (one route, column, index, label table per line, as the examples here): run it after editing; `electron format --check` changes nothing and fails naming the files not in it. Values and key order are kept; a file that is not JSON is refused. Never checked at start.
 - Names (tables, columns, checks, `sql` entries and files, inputs, `code`, settings, jobs): lowercase letters, digits, `_`, starting with a letter; tables, columns, checks 63 characters at most.
 - Users are deactivated, never deleted. `users` and `log_api` are never written through an object route.
 - Try things on a throwaway local database, never a real one.
-- The folder may hold other folders and files of its own (`docs/`, `data/`): a start reads only `.env`, the four JSON files, `sql/` and `static/`, and ignores the rest; `tests.json` is read only by `electron test`.
+- The folder may hold other folders and files of its own (`docs/`, `data/`): a start reads only `.env`, the three JSON files, `sql/` and `static/`, and ignores the rest; `tests.json` is read only by `electron test`.
 - Files at run time: a route in SQL cannot read one (it runs in Postgres). Without code, data needed at run time goes into a table (a CSV through `POST /admin/object-import-create/{table}`, `electron guide write`), public files into `static/`; private files need code (`electron guide code`).
 
 ## settings — `.env`: the eight settings, the port, tunable constants
@@ -198,20 +197,20 @@ Anything that is not a table, a route or access is a key here; a project never n
 - Every other key is the project's, any JSON (a dropdown list, a limit, a switch); Electron does not read it. 1 MB at most.
 - `GET /info` answers anyone `version`, `signup_role`, `permission` (id and route of each permission route) and `meta` (labels laid on Electron's): a page reads `message.meta.label.task.status`. Nothing secret here; nothing here touches the database.
 
-## access — `access.json`: what each route reaches; the four tiers
-A table is reached only by the routes it is written under. A route written here replaces Electron's entry whole (see `electron core`; keep what is still wanted).
+## access — `access` in `api.json`: what each route reaches; the four tiers
+`access` is a key of the `api.json` entry of the routes that reach tables through it: object routes, user reads, `GET /my/profile`, the two `users` updates. A table is reached only by the routes whose `access` writes it. Electron's entry of each has one (`electron core "GET /my/profile"`); written, it replaces Electron's whole (keep what is still wanted). On any other route, a project's own included, it stops the start: a route in SQL or code decides in its statement or code.
 
 ```json
 {
-  "GET /private/object-read/{table}":   {"task": {"blocked_column": []}, "task_comment": {"blocked_column": []}, "users": {"allowed_column": ["id", "name"]}},
-  "GET /my/object-read/{table}":        {"task": {"blocked_column": [], "owner_column": ["created_by_id"]}},
-  "POST /my/object-create/{table}":     {"task": {"blocked_column": ["status"]}},
-  "PUT /my/object-update/{table}":      {"task": {"blocked_column": [], "owner_column": ["created_by_id"]}},
-  "PUT /my/object-deactivate/{table}":  {"task": {"blocked_column": [], "owner_column": ["created_by_id"]}},
-  "PUT /admin/object-activate/{table}": {"task": {"blocked_column": []}},
-  "DELETE /my/object-delete/{table}":   {"task": {"blocked_column": [], "owner_column": ["created_by_id"]}},
-  "GET /private/user-read":             {"users": {"allowed_column": ["id", "username", "name", "city"]}},
-  "PUT /my/profile-update":             {"users": {"allowed_column": ["name", "email", "mobile", "city"]}}
+  "GET /private/object-read/{table}":   {"access": {"task": {"blocked_column": []}, "task_comment": {"blocked_column": []}, "users": {"allowed_column": ["id", "name"]}}},
+  "GET /my/object-read/{table}":        {"access": {"task": {"blocked_column": [], "owner_column": ["created_by_id"]}}},
+  "POST /my/object-create/{table}":     {"access": {"task": {"blocked_column": ["status"]}}},
+  "PUT /my/object-update/{table}":      {"access": {"task": {"blocked_column": [], "owner_column": ["created_by_id"]}}},
+  "PUT /my/object-deactivate/{table}":  {"access": {"task": {"blocked_column": [], "owner_column": ["created_by_id"]}}},
+  "PUT /admin/object-activate/{table}": {"access": {"task": {"blocked_column": []}}},
+  "DELETE /my/object-delete/{table}":   {"access": {"task": {"blocked_column": [], "owner_column": ["created_by_id"]}}},
+  "GET /private/user-read":             {"access": {"users": {"allowed_column": ["id", "username", "name", "city"]}}},
+  "PUT /my/profile-update":             {"access": {"users": {"allowed_column": ["name", "email", "mobile", "city"]}}}
 }
 ```
 
@@ -234,9 +233,10 @@ A table is reached only by the routes it is written under. A route written here 
 - A column added to `users` is seen and changed by nobody, the user included, until listed. List it under `PUT /my/profile-update` only if a user may set it themselves (a company, plan, level: no).
 - Deactivated users are hidden from others, unless `deactivated_at` is in a user read's `allowed_column`: then all are answered, and the page filters `["deactivated_at", "is null"]` where it wants active ones (assignee list) and keeps them to show names on old work.
 - `users` is never under an object write, group or export route; `log_api` never under an object write.
-- Only routes reaching a table through this file take an entry: object routes, user reads, `GET /my/profile`, the two `users` updates. Refused: any other key; a table or column missing from `schema.json`; a column listed twice; a table other than `users` under `GET /my/profile` or a `users` update. `users` is always written under `GET /private/user-read`, `GET /admin/user-read`, `GET /my/profile` and the two updates.
+- Refused: an unknown key; a table or column missing from `schema.json`; a column listed twice; a table other than `users` under `GET /my/profile` or a `users` update. `users` is always written under `GET /private/user-read`, `GET /admin/user-read`, `GET /my/profile` and the two updates.
 - `/public/object-...` routes ship off; switch one on (`{"is_active": true}` in `api.json`) only when anyone without login must reach a table, and write the table under it.
 - No `/my/object-activate`: only an admin reactivates a row, as for a user.
+- Before 6.0.0 these rules were the file `access.json`; a folder holding it stops the start. `electron migrate` moves each route's rule into `api.json` as its `access` (beside the keys written, or `{"access": ...}` for a route not written), deletes `access.json`, lays out `api.json` and names each route moved; it refuses, changing nothing, when a route's `access` is in both files.
 
 | Tier | Who may call (`api.json`) | Which rows |
 |---|---|---|
@@ -269,7 +269,7 @@ Every route has exactly one entry with every key; Electron checks each request a
 - SQL: the tasks of a project for its members (a join on `:caller`); close a task unless already closed (`electron_refuse`); totals per status for a dashboard.
 - Code: send an email or call a payment service; import a file then write rows by what each line says; answer a generated PDF or a file from disk.
 
-Electron's routes are already there (`electron core`), each naming its work and `input`. `electron core` prints all it holds; narrower: `electron core routes`, one line per route (`GET /my/profile 9 token code`: key, id, who calls (`public`, `token`, `role:2,3`, `permission`, `role:1+permission`), work (`sql`, `code`), `off` when switched off); `electron core "GET /my/profile"`, its entry, access rule and statement; `electron core users`, a table and each route's access rule naming it. Write one only to change it, with only the changed keys:
+Electron's routes are already there (`electron core`), each naming its work and `input`. `electron core` prints all it holds; narrower: `electron core routes`, one line per route (`GET /my/profile 9 token code`: key, id, who calls (`public`, `token`, `role:2,3`, `permission`, `role:1+permission`), work (`sql`, `code`), `off` when switched off); `electron core "GET /my/profile"`, its entry (`access` in it) and statement; `electron core users`, a table and each route's `access` naming it. Write one only to change it, with only the changed keys:
 
 ```json
 {
@@ -303,6 +303,7 @@ A project route writes all thirteen keys, `null` where one does not apply.
 | `"postgres"` | The user row, every call | Refused at once everywhere: deactivated 403, a token older than the last password change or logout 401 | Required with `is_permission`; wherever it must hold at once |
 
 - `sql`, `code`, `input`, `is_one_row` are the route's work: never written on a route of Electron's. A project route has exactly one of `sql` and `code`.
+- `access`, what the route reaches, is a key of the routes that reach tables through it, and of no other (`electron guide access`).
 - Key: `METHOD /path` (GET, POST, PUT, DELETE). Path parts: lowercase letters, digits, `-`, `_`, or a value name in braces (`/task/{id}/close`).
 - Refused paths: under `/page/` or `/static/`; one an Electron route could answer (`/my/object-read/task`; `/my/{thing}` could be `/my/profile`); two differing only in value names (`/task/{id}` and `/task/{task}`: write it one way).
 
@@ -333,7 +334,7 @@ RETURNING id, status, title
 ```
 
 - `:name` is an `input` value (null when not sent), `:caller` the caller's id, `:role` their role; never `$1`. A `:name` not in `input` stops the start. `:caller` or `:role` need `is_token: true`, and `is_per_user: true` if cached.
-- `access.json` does not apply: the statement decides what a caller sees (`WHERE created_by_id = :caller`) and bounds rows (`LIMIT`).
+- No `access`: the statement decides what a caller sees (`WHERE created_by_id = :caller`) and bounds rows (`LIMIT`).
 - One statement answering rows (`SELECT`, or a write with `RETURNING`), 64 KB at most, prepared at start: one Postgres rejects stops the start, and so does an answered column Electron cannot write as JSON (range, interval): cast it (`::text`, `::jsonb`). Answers JSON rows only; a file answer is a route in code.
 - Values are checked against their datatype first (`electron guide inputs`), then reach Postgres as written: a `numeric` keeps every digit.
 - A `.sql` file no route names, or a named file missing, stops the start.
@@ -560,7 +561,7 @@ GET /my/object-read/task?column=id,title,status&filter=[["status","in",[1,2]],["
 - Refused, 400: an unreadable column, answered, filtered or ordered by (`column 'email' cannot be read`); an unknown key; an operator unfit for the column; a value Postgres cannot cast (its words); an `after` of another list.
 
 ### Export
-`GET /<tier>/object-export/<table>` answers a CSV file (`text/csv`, named after the table) of every row found. Keys: a read's `column`, `filter`, `order`, `limit` (default and most `constant_export_row_max`); `after` and `relation` refused. Each tier has its own `access.json` entry, so a table can be read but not exported; the private export ships on, reaching only `test`.
+`GET /<tier>/object-export/<table>` answers a CSV file (`text/csv`, named after the table) of every row found. Keys: a read's `column`, `filter`, `order`, `limit` (default and most `constant_export_row_max`); `after` and `relation` refused. Each tier has its own `access`, so a table can be read but not exported; the private export ships on, reaching only `test`.
 - One at a time per caller (the user, or the address without a token; 429 `1 export of yours is running, ...`), 4 at once on a server (503 past it), also counting `POST /admin/query-export`; one whose caller stops reading for 20 seconds is ended. Never cached.
 
 ## relation — another table's rows, count or sum in each row read
@@ -581,7 +582,7 @@ A relation is `{"table", "from", "to", "take"}`: the other table, this table's c
 | `count` | | `<table>_count` | How many |
 | `sum`, `avg`, `min`, `max` | `of`, the column (a number for `sum`, `avg`) | `<table>_sum`, ... | That value |
 
-- The other table must be under the same route in `access.json`; only its readable columns are reached, else 400 `relation: table 'x' cannot be read`.
+- The other table must be in the same route's `access`; only its readable columns are reached, else 400 `relation: table 'x' cannot be read`.
 - Under `/my`, only the caller's own rows of the other table (its first `owner_column`): others' comments on the caller's task need the `/private` read or a project route.
 - `users` here gives only its allowed columns, never a deactivated user except to an admin.
 - `to` is looked up once per row, so it must start a btree index (`"on": "task_id, id"`, `where` null), a unique rule or the primary key of the other table; else 400 `relation: 'task_comment.task_id' has no index that starts with it, ...`, naming the index to add in `schema.json`.
@@ -604,7 +605,7 @@ answers `{"rows": [{"status": 1, "type": 2, "count": 4, "amount_sum": 90}], "is_
 | `owner` | `/my`, as for a read |
 
 - No pages or `after`: narrow with `filter`. Reads every matching row; stopped after 5 seconds (504): on a large table set `cache` on the route (`electron guide cache`).
-- The table must be under the group route in `access.json` (its own entry).
+- The table must be in the group route's `access` (its own).
 - Refused, 400: a column named `count`, or a taken value named like a grouped column or the count.
 
 ## write — create, update, deactivate, delete, import, buffer
@@ -728,7 +729,7 @@ A page to browse and edit tables, run SQL, download results (CSV, SQL dump, JSON
 | Behind any reverse proxy, even on the same host, every request looks local unless `config_is_behind_proxy=true`: rate limits count the proxy, and PgWeb (which connects to any address the host reaches) opens to callers | `config_is_behind_proxy=true` behind every proxy |
 | `POST /signup` answers 409 `username already exists` for a taken name: who has an account can be learned, at its rate limit (by design) | Keep the `rate_limit` on `/signup`; `config_signup_role` `none` where accounts are private |
 | `GET /my/message-inbox` shows each conversation partner's `name` | Nothing private in `users.name`, or switch the message routes off |
-| Electron's table `test` is under its object routes (the private export ships on) wherever `access.json` does not write that route | In production write each object route in `access.json` with only the project's tables |
+| Electron's table `test` is under its object routes (the private export ships on) wherever the project does not write that route's `access` | In production write each object route's `access` with only the project's tables |
 | Electron caps no open connections and gives a body up to 330 seconds to arrive | Run behind a proxy that limits connections and slow requests |
 
 ## deploy — a server image, files only or with code
@@ -741,7 +742,7 @@ RUN cargo install --locked --git https://github.com/atom36942/electron --tag v5.
 FROM debian:stable-slim
 COPY --from=build /out/bin/electron /usr/local/bin/electron
 WORKDIR /app
-COPY schema.json meta.json api.json access.json ./
+COPY schema.json meta.json api.json ./
 COPY sql ./sql
 COPY static ./static
 CMD ["electron"]
@@ -759,7 +760,7 @@ RUN cargo build --release --locked
 FROM debian:stable-slim
 COPY --from=build /src/target/release/myproject /usr/local/bin/myproject
 WORKDIR /app
-COPY schema.json meta.json api.json access.json ./
+COPY schema.json meta.json api.json ./
 COPY sql ./sql
 COPY static ./static
 CMD ["myproject"]
@@ -784,6 +785,8 @@ With code:
 4. `cargo run --release`; `GET /info` answers the new `version`.
 
 Two versions on one machine (a project pinned to an older one): `cargo install --git https://github.com/atom36942/electron --tag <old> --root <dir> electron`, then run `<dir>/bin/electron` in that project's folder.
+
+From 5.x to 6.0.0: `access.json` became each route's `access` in `api.json`; run `electron migrate` in the project's folder (`electron guide access`), and drop `access.json` from a `Dockerfile`'s `COPY`. Nothing else changes.
 
 From 4.x to 5.0.0 no project file changes, except:
 - `is_token` set to `false` on `POST /my/message-send`, `PUT /my/message-mark-read` or `DELETE /my/message-thread-delete` stops the start (they use `:caller`): switch the route off (`is_active`) instead.
@@ -859,7 +862,7 @@ Every answer is `{"status": 1, "message": ...}`, or `{"status": 0, "message": "<
 | 504 | `the database took too long and the statement was stopped: narrow the request` | A statement past 30 seconds (a group past 5) |
 | 500 | `something went wrong` | Server or schema fault; the server output has Postgres's code, words, detail, rule |
 
-On the command line a refused command prints `electron: <problem>` lines on stderr and exits 1. With `--json` (anywhere among the words; a start, `schema-plan`, `format`, `test`, `new`) stdout is one JSON object, exit codes the same:
+On the command line a refused command prints `electron: <problem>` lines on stderr and exits 1. With `--json` (anywhere among the words; a start, `schema-plan`, `format`, `test`, `new`, `migrate`) stdout is one JSON object, exit codes the same:
 
 | Case | stdout |
 |---|---|
@@ -869,3 +872,4 @@ On the command line a refused command prints `electron: <problem>` lines on stde
 | `format` | `{"ok": true, "laid_out": ["api.json"]}`; with `--check` each file not in layout is a problem, `laid_out` empty when none |
 | `test` | `electron guide test` |
 | `new` | `{"ok": true, "folder": "shop", "files": [".env", "schema.json", ...]}` |
+| `migrate` | `{"ok": true, "moved": [{"route": "GET /my/profile", "is_new_entry": true}], "deleted": "access.json"}` |

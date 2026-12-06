@@ -1,9 +1,9 @@
 // Loads the settings declared in `config.rs` and the tunable constants a deployer set (`constant.rs`,
-// TUNABLE), and the project's four files beside them: `schema.json`, `meta.json`, `api.json` and
-// `access.json`, each laid on Electron's own (`core`) before it is read and checked.
+// TUNABLE), and the project's three files beside them: `schema.json`, `meta.json` and `api.json`
+// (with each route's `access`), each laid on Electron's own (`core`) before it is read and checked.
 
 use crate::config::Config;
-use crate::constant::{Tunable, Tuned, ACCESS_FILE, CACHE_TTL_SEC_MAX, API_FILE, API_METHOD, ENV_APP_KEY_PREFIX, ENV_CONSTANT_KEY_PREFIX, ENV_FILE, ENV_KEY_PREFIX, META_FILE, ROOT_USER_PASSWORD_LENGTH_MIN, ROOT_USER_ROLE, ROUTE_FOLDER, SCHEMA_FILE, SIGNUP_ROLE_NONE, STATIC_FOLDER, TOKEN_SECRET_KEY_LENGTH_MIN, TUNABLE};
+use crate::constant::{Tunable, Tuned, ACCESS_FILE, ACCESS_KEY, CACHE_TTL_SEC_MAX, API_FILE, API_METHOD, ENV_APP_KEY_PREFIX, ENV_CONSTANT_KEY_PREFIX, ENV_FILE, ENV_KEY_PREFIX, META_FILE, ROOT_USER_PASSWORD_LENGTH_MIN, ROOT_USER_ROLE, ROUTE_FOLDER, SCHEMA_FILE, SIGNUP_ROLE_NONE, STATIC_FOLDER, TOKEN_SECRET_KEY_LENGTH_MIN, TUNABLE};
 use crate::router::middleware::{Api, Entry, UserCheckMode};
 use crate::postgres::schema::{self, Schema};
 
@@ -33,7 +33,7 @@ pub struct Declared<'a> {
     pub electron: &'a [String],
 }
 
-// What startup gets: the settings, and the four files beside them.
+// What startup gets: the settings, and the three files beside them.
 pub struct Loaded {
     pub config: Config,
     // the project's own settings (`app_...`), each declared by its program and written
@@ -46,6 +46,7 @@ pub struct Loaded {
     pub folder: Folder,
     pub postgres_schema: Schema,
     pub api: Api,
+    // the `access` of the routes that take one, by route
     pub access: crate::function::access::Access,
     // `meta.json` whole, its labels laid on Electron's (`core::meta`): what /info sends as `meta`
     pub meta: serde_json::Map<String, serde_json::Value>,
@@ -57,32 +58,37 @@ pub struct Loaded {
 
 pub fn read(declared: &Declared) -> Result<Loaded, Vec<String>> {
     let folder = folder()?;
+    // the file of earlier versions: its rules are now the entries' `access`, and a folder holding
+    // it would have them read nowhere
+    if matches!(folder, Folder::Project) && std::path::Path::new(ACCESS_FILE).exists() {
+        return Err(vec![format!("this folder holds {ACCESS_FILE}, which is no longer read: access moved into {API_FILE}, as the key \"{ACCESS_KEY}\" of each route's entry; run 'electron {}' to move it (see 'electron guide access')", crate::constant::COMMAND_MIGRATE)]);
+    }
     let (pairs, source) = match std::fs::read_to_string(ENV_FILE) {
         Ok(text) => (file_pairs(&text)?, Source::File),
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => (environment_pairs(), Source::Environment),
         Err(error) => return Err(vec![format!("{ENV_FILE} cannot be read: {error}")]),
     };
     let Checked { config, setting, signup_role, tuned, tuned_changed } = check(pairs, declared.setting)?;
-    // the four files: the folder's, or in Electron's repo the empty project's (its own are packed)
+    // the three files: the folder's, or in Electron's repo the empty project's (its own are packed)
     let text = |path: &str, empty: &str| match folder {
         Folder::Project => file_text(path),
         Folder::Electron => Ok(empty.to_string()),
     };
     let postgres_schema = crate::core::schema(&text(SCHEMA_FILE, crate::core::EMPTY_SCHEMA)?).and_then(|whole| schema::read(&whole)).map_err(|errors| named(SCHEMA_FILE, errors))?;
     let meta = crate::core::meta(&text(META_FILE, crate::core::EMPTY_META)?, &postgres_schema).map_err(|errors| named(META_FILE, errors))?;
-    let (api, route) = api_read(&text(API_FILE, crate::core::EMPTY_API)?, declared.electron, declared.code).map_err(|errors| named(API_FILE, errors))?;
+    let (api, route, reach) = api_read(&text(API_FILE, crate::core::EMPTY_API)?, declared.electron, declared.code).map_err(|errors| named(API_FILE, errors))?;
     if matches!(folder, Folder::Project) {
         let unused = crate::function::statement::unused(std::path::Path::new(ROUTE_FOLDER), &route);
         if !unused.is_empty() {
             return Err(unused);
         }
     }
-    let access = crate::core::access(&text(ACCESS_FILE, crate::core::EMPTY_ACCESS)?).and_then(|whole| crate::function::access::parse(&whole, &postgres_schema)).map_err(|errors| named(ACCESS_FILE, errors))?;
+    let access = crate::function::access::parse(&serde_json::Value::Object(reach).to_string(), &postgres_schema).map_err(|errors| named(API_FILE, errors))?;
     Ok(Loaded { config, setting, tuned, tuned_changed, source, folder, postgres_schema, meta, api, access, route, signup_role })
 }
 
 // What the folder a start is in holds (AGENTS.md, Layout). The root of Electron's own repo is laid
-// out as a project's folder, but its four files, `sql` and `static` are Electron's, already packed in
+// out as a project's folder, but its three files, `sql` and `static` are Electron's, already packed in
 // the program: a start there runs as the empty project, laying nothing of the folder on Electron's
 // (laid on themselves, every table and route would be refused as written twice).
 #[derive(Clone, Copy)]
@@ -269,7 +275,7 @@ pub fn written<'de, D: serde::Deserializer<'de>, T: serde::Deserialize<'de>>(des
     <Option<T> as serde::Deserialize>::deserialize(deserializer)
 }
 
-// One of the project's four files, as text.
+// One of the project's three files, as text.
 fn file_text(path: &str) -> Result<String, Vec<String>> {
     std::fs::read_to_string(path).map_err(|error| vec![format!("'{path}' cannot be read: {error}")])
 }
@@ -291,22 +297,32 @@ fn answers(route: &str, key: &str) -> bool {
 // work a statement or a function registered by name, Electron's own (`electron`) or the
 // project's (`code`: the names its program registered), and its input what a caller may send. A
 // key of Electron's file is its route; any other is a route of the project's own. The routes are
-// answered in the order of the file, Electron's first.
-pub fn api_read(project: &str, electron: &[String], code: &[String]) -> Result<(Api, Vec<crate::function::route::Written>), Vec<String>> {
+// answered in the order of the file, Electron's first. Each entry's `access` is taken out of it,
+// written on exactly the routes that reach tables through it (`access::ROUTE`), and answered
+// apart by route, for `access::parse`.
+pub fn api_read(project: &str, electron: &[String], code: &[String]) -> Result<(Api, Vec<crate::function::route::Written>, crate::function::access::Reach), Vec<String>> {
     let whole = crate::core::api(project)?;
     let entries: serde_json::Map<String, serde_json::Value> = serde_json::from_str(&whole).map_err(|error| vec![format!("not a valid api file: {error}")])?;
     let core_keys = crate::core::api_keys();
     let mut api = Api::new();
     let mut route = Vec::new();
+    let mut reach = crate::function::access::Reach::new();
     let mut errors = Vec::new();
     // Each entry is read alone, so a wrong one is named by its route.
-    for (key, value) in entries {
+    for (key, mut value) in entries {
         let is_own = !core_keys.contains(&key);
         // an address that one of Electron's routes already answers (`/my/object-read/task`
-        // is `/my/object-read/{table}`) would take that route's place for it, past `access.json`
+        // is `/my/object-read/{table}`) would take that route's place for it, past its `access`
         if let Some(taken) = core_keys.iter().filter(|_| is_own).find(|route| answers(route, &key)) {
             errors.push(format!("'{key}': Electron's route '{taken}' answers this path: a route of the project's own needs a path of its own"));
             continue;
+        }
+        match (value.as_object_mut().and_then(|entry| entry.remove(ACCESS_KEY)), crate::function::access::route(&key).is_some()) {
+            (Some(rule), true) => drop(reach.insert(key.clone(), rule)),
+            (None, true) => errors.push(format!("'{key}': missing field `{ACCESS_KEY}`, the tables the route reaches (see 'electron guide access')")),
+            (Some(_), false) if is_own => errors.push(format!("'{key}': '{ACCESS_KEY}' is not written on a route of the project's own: its statement or code decides what it reaches (see 'electron guide access')")),
+            (Some(_), false) => errors.push(format!("'{key}': '{ACCESS_KEY}' is written only on a route that reaches tables through it (see 'electron guide access')")),
+            (None, false) => {}
         }
         match serde_json::from_value::<Entry>(value).map(|entry| crate::function::route::written(&key, entry, !is_own)) {
             Ok(Ok(written)) => {
@@ -320,7 +336,7 @@ pub fn api_read(project: &str, electron: &[String], code: &[String]) -> Result<(
     }
     errors.extend(crate::function::route::together(&route, electron, code, &crate::core::statement_names()));
     errors.extend(api_check(&api));
-    if errors.is_empty() { Ok((api, route)) } else { Err(errors) }
+    if errors.is_empty() { Ok((api, route, reach)) } else { Err(errors) }
 }
 
 // What holds for an entry whatever its route does: its key, its id, and that the keys the
@@ -599,7 +615,7 @@ mod tests {
     // /my is the logged-in user: every route under it needs the access token.
     #[test]
     fn every_my_route_needs_a_token() {
-        let entries: BTreeMap<String, Entry> = serde_json::from_str(&crate::core::repo_api()).unwrap();
+        let entries = api_read(crate::core::EMPTY_API, &crate::router::electron_names(), &[]).unwrap().0;
         for (key, entry) in entries.iter().filter(|(key, _)| key.split_once(' ').is_some_and(|(_, path)| path.starts_with("/my/"))) {
             assert!(entry.is_token, "{key}");
         }
@@ -612,7 +628,7 @@ mod tests {
         let electron = crate::router::electron_names();
         let own = |work: &str| format!(r#"{{"id": 1000, "is_active": true, "is_token": false, "role": null, "is_permission": false, "user_check_mode": null, "rate_limit": null, "is_log": false, "cache": null, {work}}}"#);
         let sql = own(r#""sql": "a", "code": null, "input": {}, "is_one_row": false"#);
-        let Ok((api, route)) = api_read(&format!(r#"{{"GET /health": {{"is_active": false}}, "GET /task/{{id}}": {}}}"#, own(r#""sql": "task", "code": null, "input": {"id": {"datatype": "bigint", "is_required": true, "in": "path"}}, "is_one_row": true"#)), &electron, &[]) else { panic!("the file is accepted") };
+        let Ok((api, route, _)) = api_read(&format!(r#"{{"GET /health": {{"is_active": false}}, "GET /task/{{id}}": {}}}"#, own(r#""sql": "task", "code": null, "input": {"id": {"datatype": "bigint", "is_required": true, "in": "path"}}, "is_one_row": true"#)), &electron, &[]) else { panic!("the file is accepted") };
         assert!(api.len() == crate::core::api_keys().len() + 1 && route.len() == api.len() && !api["GET /health"].is_active && api["GET /task/{id}"].id == 1000);
         assert!(route[0].route.key == "GET /" && route[0].route.is_core && route.last().is_some_and(|last| last.route.key == "GET /task/{id}" && !last.route.is_core));
         let refused = |text: &str, code: &[String]| api_read(text, &electron, code).err().expect("the file is refused").join("; ");
@@ -642,6 +658,23 @@ mod tests {
         assert_eq!(api_read("{}", &more, &[]).err().unwrap(), ["Electron's function 'nothing' is registered (router/mod.rs) and no entry of its api.json names it: a route is served only with its entry"]);
     }
 
+    // `access` is a key of exactly the routes that reach tables through it: Electron's entry of each
+    // writes it, a project's written replaces it whole, and on any other route it is refused.
+    #[test]
+    fn access_is_written_on_exactly_the_routes_that_reach_tables() {
+        let electron = crate::router::electron_names();
+        let (_, _, reach) = api_read("{}", &electron, &[]).unwrap();
+        assert_eq!(reach.keys().map(String::as_str).collect::<Vec<_>>().len(), crate::function::access::ROUTE.len());
+        assert!(crate::function::access::ROUTE.iter().all(|route| reach.contains_key(route.key)));
+        let (_, _, reach) = api_read(r#"{"GET /my/profile": {"access": {"users": {"blocked_column": ["password", "mobile"]}}}}"#, &electron, &[]).unwrap();
+        assert_eq!(reach["GET /my/profile"], serde_json::json!({"users": {"blocked_column": ["password", "mobile"]}}));
+        let own = r#"{"id": 1000, "is_active": true, "is_token": false, "role": null, "is_permission": false, "user_check_mode": null, "rate_limit": null, "is_log": false, "cache": null, "sql": "a", "code": null, "input": {}, "is_one_row": false, "access": {}}"#;
+        assert_eq!(api_read(&format!(r#"{{"GET /health": {{"access": {{}}}}, "GET /mine": {own}}}"#), &electron, &[]).err().unwrap(), [
+            "'GET /health': 'access' is written only on a route that reaches tables through it (see 'electron guide access')",
+            "'GET /mine': 'access' is not written on a route of the project's own: its statement or code decides what it reaches (see 'electron guide access')",
+        ]);
+    }
+
     // A route of Electron's is declared as a project's is: its entry names its work, a function
     // (`code`) or a statement (`sql`, with `is_one_row`), and what it takes, each value with its
     // datatype, whether it must be sent and where.
@@ -649,6 +682,7 @@ mod tests {
     fn every_route_of_electrons_names_its_work_and_its_input() {
         let entries: serde_json::Map<String, serde_json::Value> = serde_json::from_str(crate::core::API).unwrap();
         for (key, entry) in &entries {
+            assert_eq!(entry.get(ACCESS_KEY).is_some_and(serde_json::Value::is_object), crate::function::access::route(key).is_some(), "{key}: access");
             let is_work_named = if entry["sql"].is_string() { entry["code"].is_null() && entry["is_one_row"].is_boolean() } else { entry["sql"].is_null() && entry["code"].is_string() && entry["is_one_row"].is_null() };
             assert!(is_work_named && entry["input"].is_object(), "{key}");
             for (name, taken) in entry["input"].as_object().unwrap() {
@@ -675,7 +709,7 @@ mod tests {
     // The api.json of this repo is accepted whole, with the functions of this build.
     #[test]
     fn the_repo_api_file_matches_the_routes() {
-        assert!(api(&crate::core::repo_api()).is_empty());
+        assert!(api_check(&api_read(crate::core::EMPTY_API, &crate::router::electron_names(), &[]).unwrap().0).is_empty());
         assert_eq!(repo_routes().len(), crate::router::electron_names().len() + crate::core::statement_names().len());
     }
 }

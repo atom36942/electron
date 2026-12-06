@@ -239,14 +239,10 @@ const SCHEMA_EMPTY: &str = r#"{"extension": [], "table": {}, "extend": {}, "sql"
 const ACCESS_EMPTY: &str = "{}";
 const META_EMPTY: &str = r#"{"label": {}}"#;
 
-// Electron's access with the empty project's entries laid on it: the whole a test changes a part of.
+// Electron's `access` of every route that has one, by route: the whole a test changes a part of.
 fn access_whole() -> Value {
-    let mut whole: Value = serde_json::from_str(include_str!("../access.json")).unwrap();
-    let own: Value = serde_json::from_str(ACCESS_EMPTY).unwrap();
-    for (route, entry) in own.as_object().unwrap() {
-        whole[route] = entry.clone();
-    }
-    whole
+    let api: Value = serde_json::from_str(include_str!("../api.json")).unwrap();
+    Value::Object(api.as_object().unwrap().iter().filter_map(|(route, entry)| entry.get("access").map(|rule| (route.clone(), rule.clone()))).collect())
 }
 
 // A deployment in its own empty folder: no .env there, so the settings come from the environment.
@@ -259,6 +255,9 @@ struct Deployment {
     root_page: String,
     // more lines of the settings: the optional `constant_*` keys, and a project's own `app_*`
     more: Vec<(&'static str, &'static str)>,
+    // what `api.json` is written from: its entries, and the `access` laid in them by route
+    api: std::cell::RefCell<String>,
+    access: std::cell::RefCell<String>,
 }
 
 impl Deployment {
@@ -267,21 +266,24 @@ impl Deployment {
         // Empty on every run: a file left by an earlier run would change the result.
         let _ = std::fs::remove_dir_all(&folder);
         std::fs::create_dir_all(&folder).unwrap();
-        let deployment = Deployment { folder, program: PathBuf::from(env!("CARGO_BIN_EXE_electron")), is_read_only: false, cors_origin: "none".to_string(), root_page: "none".to_string(), more: Vec::new() };
+        let deployment = Deployment { folder, program: PathBuf::from(env!("CARGO_BIN_EXE_electron")), is_read_only: false, cors_origin: "none".to_string(), root_page: "none".to_string(), more: Vec::new(), api: std::cell::RefCell::new("{}".to_string()), access: std::cell::RefCell::new(ACCESS_EMPTY.to_string()) };
         deployment.api(&api_unlogged());
         deployment.access(ACCESS_EMPTY);
         deployment.meta(META_EMPTY);
         deployment
     }
 
-    // With the schema goes an access file that writes nothing: every route keeps Electron's entry.
+    // With the schema goes an access that writes nothing: every route keeps Electron's.
     fn schema(&self, text: &str) {
         std::fs::write(self.folder.join("schema.json"), text).unwrap();
         self.access(ACCESS_EMPTY);
     }
 
+    // The `access` of routes, by route, laid in their entries of `api.json` (an entry made for a
+    // route the entries do not write); a route not named keeps the entries' own, or Electron's.
     fn access(&self, text: &str) {
-        std::fs::write(self.folder.join("access.json"), text).unwrap();
+        *self.access.borrow_mut() = text.to_string();
+        self.api_write();
     }
 
     fn meta(&self, text: &str) {
@@ -289,6 +291,23 @@ impl Deployment {
     }
 
     fn api(&self, text: &str) {
+        *self.api.borrow_mut() = text.to_string();
+        self.api_write();
+    }
+
+    // `api.json` as written: the entries as they are when no access is named (so a file that is no
+    // JSON, or writes a key twice, is written as it is), else with each `access` laid in.
+    fn api_write(&self) {
+        let (api, access) = (self.api.borrow(), self.access.borrow());
+        let text = match (serde_json::from_str::<Value>(&api), serde_json::from_str::<Value>(&access)) {
+            (Ok(Value::Object(mut entries)), Ok(Value::Object(rules))) if !rules.is_empty() => {
+                for (route, rule) in rules {
+                    entries.entry(route).or_insert_with(|| json!({}))["access"] = rule;
+                }
+                Value::Object(entries).to_string()
+            }
+            _ => api.clone(),
+        };
         std::fs::write(self.folder.join("api.json"), text).unwrap();
     }
 
@@ -396,9 +415,10 @@ fn schema_file_problems_stop_startup() {
     let message = deployment.stops(&postgres_url()).1;
     assert!(message.contains("electron: 'schema.json': not a valid schema: key 'electron_test_none' is written twice"), "got: {message}");
     deployment.schema(&schema_plain("electron_test_none"));
-    deployment.access(r#"{"GET /my/profile": {}, "GET /my/profile": {}}"#);
+    deployment.api(r#"{"GET /my/profile": {"access": {"users": {}, "users": {}}}}"#);
     let message = deployment.stops(&postgres_url()).1;
-    assert!(message.contains("electron: 'access.json': not a valid access file: key 'GET /my/profile' is written twice"), "got: {message}");
+    assert!(message.contains("electron: 'api.json': not a valid api file: key 'users' is written twice"), "got: {message}");
+    deployment.api(&api_unlogged());
     deployment.meta(r#"{"label": {}, "label": {}}"#);
     let message = deployment.stops(&postgres_url()).1;
     assert!(message.contains("electron: 'meta.json': not a valid meta file: key 'label' is written twice"), "got: {message}");
@@ -1423,28 +1443,30 @@ fn an_admin_reads_users_with_filters_order_and_pages() {
     sql(&format!("BEGIN; ALTER TABLE users DISABLE TRIGGER electron_delete_disabled; DELETE FROM users WHERE username LIKE '{prefix}%'; ALTER TABLE users ENABLE TRIGGER electron_delete_disabled; COMMIT"));
 }
 
-// access.json: what a users route reads and takes. This deployment opens less than the repo's
-// file: the owner does not read their mobile and cannot change their email.
+// `access`: what a users route reads and takes. This deployment opens less than Electron's: the
+// owner does not read their mobile and cannot change their email.
 #[test]
-fn the_access_file_decides_what_the_users_routes_read_and_take() {
+fn access_decides_what_the_users_routes_read_and_take() {
     const PORT: u16 = 8063;
     let deployment = Deployment::new("access");
     deployment.schema(SCHEMA_EMPTY);
     let mut access: Value = access_whole();
 
-    // a problem in the file stops startup, named: a column that has its own route among the
-    // allowed, a column the table does not have, the file missing (an entry left out keeps Electron's)
+    // a problem in an access stops startup, named: a column that has its own route among the
+    // allowed, a column the table does not have (a route left out keeps Electron's); and a folder
+    // still holding the file of earlier versions, which is read nowhere
     let mut wrong = access.clone();
     wrong["PUT /my/profile-update"]["users"]["allowed_column"] = json!(["name", "role"]);
     deployment.access(&wrong.to_string());
     let message = deployment.stops(&postgres_url()).1;
-    assert!(message.contains("'access.json': 'PUT /my/profile-update': table 'users' cannot allow 'role' (it has its own route)"), "got: {message}");
+    assert!(message.contains("'api.json': 'PUT /my/profile-update': 'access': table 'users' cannot allow 'role' (it has its own route)"), "got: {message}");
     wrong["PUT /my/profile-update"]["users"]["allowed_column"] = json!(["name", "nothing"]);
     deployment.access(&wrong.to_string());
     let message = deployment.stops(&postgres_url()).1;
-    assert!(message.contains("'access.json': 'PUT /my/profile-update': table 'users' has no column 'nothing'"), "got: {message}");
+    assert!(message.contains("'api.json': 'PUT /my/profile-update': 'access': table 'users' has no column 'nothing'"), "got: {message}");
+    std::fs::write(deployment.folder.join("access.json"), "{}").unwrap();
+    assert_eq!(deployment.stops(&postgres_url()).1, "electron: this folder holds access.json, which is no longer read: access moved into api.json, as the key \"access\" of each route's entry; run 'electron migrate' to move it (see 'electron guide access')\n");
     std::fs::remove_file(deployment.folder.join("access.json")).unwrap();
-    assert!(deployment.stops(&postgres_url()).1.contains("'access.json' cannot be read"));
 
     access["GET /my/profile"]["users"]["blocked_column"] = json!(["password", "mobile"]);
     access["PUT /my/profile-update"]["users"]["allowed_column"] = json!(["name", "mobile"]);
@@ -1476,7 +1498,7 @@ fn the_access_file_decides_what_the_users_routes_read_and_take() {
     sql(&format!("BEGIN; ALTER TABLE users DISABLE TRIGGER electron_delete_disabled; DELETE FROM users WHERE username = '{username}'; ALTER TABLE users ENABLE TRIGGER electron_delete_disabled; COMMIT"));
 }
 
-// Users are shown to others by the columns access.json allows. As shipped: to a logged-in caller
+// Users are shown to others by the columns its access allows. As shipped: to a logged-in caller
 // `id`, `username` and `name` (/private/user-read); to nobody without a token (/public/user-read
 // is off and names no table, until a project writes which columns). Never a deactivated user.
 #[test]
@@ -1521,10 +1543,10 @@ fn users_are_shown_to_others_only_when_switched_on() {
     sql(&format!("BEGIN; ALTER TABLE users DISABLE TRIGGER electron_delete_disabled; DELETE FROM users WHERE id = {id}; ALTER TABLE users ENABLE TRIGGER electron_delete_disabled; COMMIT"));
 }
 
-// The object routes: a table is read only where access.json writes it under the route, without
+// The object routes: a table is read only where its access writes it under the route, without
 // its blocked columns; /my answers the caller's own rows; `users` is never the table read.
 #[test]
-fn a_table_is_read_where_the_access_file_writes_it() {
+fn a_table_is_read_where_its_access_writes_it() {
     const PORT: u16 = 8065;
     let deployment = Deployment::new("object_read");
     deployment.schema(SCHEMA_EMPTY);
@@ -1591,10 +1613,10 @@ fn a_table_is_read_where_the_access_file_writes_it() {
     sql(&format!("BEGIN; ALTER TABLE users DISABLE TRIGGER electron_delete_disabled; DELETE FROM users WHERE id IN ({first_id}, {second_id}); ALTER TABLE users ENABLE TRIGGER electron_delete_disabled; COMMIT"));
 }
 
-// The create routes: one new row of a table written under the route in access.json. The body is
+// The create routes: one new row of a table written under the route's access. The body is
 // the table's columns; what Electron fills itself, and what the route blocks, is refused.
 #[test]
-fn a_row_is_created_where_the_access_file_writes_the_table() {
+fn a_row_is_created_where_its_access_writes_the_table() {
     const PORT: u16 = 8066;
     let deployment = Deployment::new("object_create");
     deployment.schema(SCHEMA_EMPTY);
@@ -1657,10 +1679,10 @@ fn a_row_is_created_where_the_access_file_writes_the_table() {
     sql(&format!("BEGIN; ALTER TABLE users DISABLE TRIGGER electron_delete_disabled; DELETE FROM users WHERE id = {user_id}; ALTER TABLE users ENABLE TRIGGER electron_delete_disabled; COMMIT"));
 }
 
-// The update routes: a row named by its key, changed where access.json writes the table under
+// The update routes: a row named by its key, changed where its access writes the table under
 // the route. On /my the row must be the caller's by the route's owner_column for that table.
 #[test]
-fn a_row_is_updated_only_by_who_the_access_file_lets() {
+fn a_row_is_updated_only_by_who_its_access_lets() {
     const PORT: u16 = 8067;
     let deployment = Deployment::new("object_update");
     deployment.schema(SCHEMA_EMPTY);
@@ -1728,10 +1750,10 @@ fn a_row_is_updated_only_by_who_the_access_file_lets() {
     sql(&format!("BEGIN; ALTER TABLE users DISABLE TRIGGER electron_delete_disabled; DELETE FROM users WHERE id IN ({first_id}, {second_id}); ALTER TABLE users ENABLE TRIGGER electron_delete_disabled; COMMIT"));
 }
 
-// The delete routes: rows named by their key in the query string, removed where access.json
+// The delete routes: rows named by their key in the query string, removed where its access
 // writes the table under the route. On /my they must all be the caller's; all or nothing.
 #[test]
-fn rows_are_deleted_only_by_who_the_access_file_lets() {
+fn rows_are_deleted_only_by_who_its_access_lets() {
     const PORT: u16 = 8068;
     let deployment = Deployment::new("object_delete");
     deployment.schema(SCHEMA_EMPTY);
@@ -1739,7 +1761,7 @@ fn rows_are_deleted_only_by_who_the_access_file_lets() {
     deployment.api(&api_unlogged());
     let _server = deployment.serve(PORT);
     let document: Value = serde_json::from_str(&request(PORT, "GET", "/openapi.json").1).expect("the API list is JSON");
-    // an object route lists the tables access.json writes under it: its table box is a list of
+    // an object route lists the tables its access writes: its table box is a list of
     // them, and for each the body's fields (a write) and the owner columns (a /my route)
     let update = &document["paths"]["/my/object-update/{table}"]["put"];
     assert_eq!(update["parameters"][0], json!({"name": "table", "in": "path", "required": true, "schema": {"type": "string", "enum": ["test"], "default": "test"}}));
@@ -2121,7 +2143,7 @@ fn users_message_each_other() {
     sql(&format!("BEGIN; ALTER TABLE users DISABLE TRIGGER electron_delete_disabled; DELETE FROM users WHERE id IN ({a_id}, {b_id}, {c_id}); ALTER TABLE users ENABLE TRIGGER electron_delete_disabled; COMMIT"));
 }
 
-// The group routes: the rows of a table counted by the values of columns, where access.json
+// The group routes: the rows of a table counted by the values of columns, where its access
 // writes the table under the route.
 #[test]
 fn rows_are_counted_by_the_values_of_their_columns() {
@@ -2621,7 +2643,7 @@ fn every_answer_is_protected_named_and_a_large_one_compressed() {
 fn a_folder_of_electrons_own_files_runs_as_the_empty_project_or_stops_when_changed() {
     let deployment = Deployment::new("own");
     let root = std::path::Path::new(PROJECT);
-    for path in ["schema.json", "api.json", "access.json", "meta.json", "sql", "static"] {
+    for path in ["schema.json", "api.json", "meta.json", "sql", "static"] {
         let (from, to) = (root.join(path), deployment.folder.join(path));
         if from.is_dir() {
             std::fs::create_dir_all(&to).unwrap();
@@ -2669,7 +2691,7 @@ fn the_schema_plan_shows_what_a_start_would_change() {
     assert!(output.status.code() == Some(1) && refused["ok"] == json!(false) && refused["problems"][0]["message"].as_str().unwrap().starts_with("'plan' is not a command"), "{refused}");
     // `electron core` prints what every project inherits: Electron's tables, routes and access
     let (code, out, _) = run("core");
-    assert!(code == Some(0) && out.contains("# schema.json") && out.contains(r#""users": {"#) && out.contains("# api.json") && out.contains(r#""GET /health":"#) && out.contains("# access.json") && out.contains(r#""GET /my/profile":"#), "{out}");
+    assert!(code == Some(0) && out.contains("# schema.json") && out.contains(r#""users": {"#) && out.contains("# api.json") && out.contains(r#""GET /health":"#) && out.contains(r#""access": {"users": {"blocked_column": ["password"]}}"#) && out.contains(r#""GET /my/profile":"#), "{out}");
     // and the statement of each of its routes in SQL
     assert!(out.contains("# my_message_send.sql") && out.contains("INSERT INTO message AS m"), "{out}");
     // `electron guide` prints how a project is built on this version, for the agent that builds
@@ -2689,10 +2711,10 @@ fn the_schema_plan_shows_what_a_start_would_change() {
     assert!(code == Some(1) && error.contains("'nothing' is not a topic of the guide: start, settings,"), "{error}");
 }
 
-// `electron format` lays out the four JSON files, values kept, and says which it changed;
-// `--check` changes nothing and fails naming them; a file that is not JSON leaves all four as written.
+// `electron format` lays out the three JSON files, values kept, and says which it changed;
+// `--check` changes nothing and fails naming them; a file that is not JSON leaves all three as written.
 #[test]
-fn format_lays_out_the_four_files_and_check_names_those_not_in_layout() {
+fn format_lays_out_the_three_files_and_check_names_those_not_in_layout() {
     let deployment = Deployment::new("format");
     deployment.schema(r#"{"extension": [], "table": {}, "extend": {}, "sql": {"seed": "SELECT 1"}}"#);
     deployment.api("{}\n");
@@ -2702,21 +2724,21 @@ fn format_lays_out_the_four_files_and_check_names_those_not_in_layout() {
         (output.status.code(), String::from_utf8_lossy(&output.stdout).to_string(), String::from_utf8_lossy(&output.stderr).to_string())
     };
     let read = |name: &str| std::fs::read_to_string(deployment.folder.join(name)).unwrap();
-    let before: Vec<Value> = ["schema.json", "meta.json", "access.json"].iter().map(|name| serde_json::from_str(&read(name)).unwrap()).collect();
+    let before: Vec<Value> = ["schema.json", "meta.json", "api.json"].iter().map(|name| serde_json::from_str(&read(name)).unwrap()).collect();
     let (code, _, error) = run(&["format", "--check"]);
-    assert_eq!((code, error.as_str()), (Some(1), "electron: not in layout (run 'electron format'): schema.json, meta.json, access.json\n"));
+    assert_eq!((code, error.as_str()), (Some(1), "electron: not in layout (run 'electron format'): schema.json, meta.json, api.json\n"));
     let (code, out, _) = run(&["format", "--check", "--json"]);
     let problem = |file: &str| json!({"file": file, "key": null, "message": "not in layout (run 'electron format')", "topic": "start"});
-    assert_eq!((code, serde_json::from_str::<Value>(&out).unwrap()), (Some(1), json!({"ok": false, "problems": [problem("schema.json"), problem("meta.json"), problem("access.json")]})));
+    assert_eq!((code, serde_json::from_str::<Value>(&out).unwrap()), (Some(1), json!({"ok": false, "problems": [problem("schema.json"), problem("meta.json"), problem("api.json")]})));
     assert_eq!(read("meta.json"), META_EMPTY);
     let (code, out, _) = run(&["format"]);
-    assert_eq!((code, out.as_str()), (Some(0), "electron: laid out: schema.json, meta.json, access.json\n"));
-    assert_eq!(read("access.json"), "{\n  \"GET /private/user-read\": {\"users\": {\"allowed_column\": [\"id\"]}}\n}\n");
+    assert_eq!((code, out.as_str()), (Some(0), "electron: laid out: schema.json, meta.json, api.json\n"));
+    assert_eq!(read("api.json"), "{\n  \"GET /private/user-read\": {\"access\": {\"users\": {\"allowed_column\": [\"id\"]}}}\n}\n");
     assert_eq!(read("meta.json"), "{\n  \"label\": {}\n}\n");
-    let after: Vec<Value> = ["schema.json", "meta.json", "access.json"].iter().map(|name| serde_json::from_str(&read(name)).unwrap()).collect();
+    let after: Vec<Value> = ["schema.json", "meta.json", "api.json"].iter().map(|name| serde_json::from_str(&read(name)).unwrap()).collect();
     assert_eq!(before, after);
     let (code, out, _) = run(&["format", "--check"]);
-    assert_eq!((code, out.as_str()), (Some(0), "electron: the four files are in layout\n"));
+    assert_eq!((code, out.as_str()), (Some(0), "electron: the three files are in layout\n"));
     let (code, out, _) = run(&["--json", "format", "--check"]);
     assert_eq!((code, out.as_str()), (Some(0), "{\"ok\":true,\"laid_out\":[]}\n"));
     // the files still start a server: a plan reads them all
@@ -2729,6 +2751,36 @@ fn format_lays_out_the_four_files_and_check_names_those_not_in_layout() {
     assert_eq!(read("meta.json"), META_EMPTY);
     let (code, _, error) = run(&["format", "--fix"]);
     assert!(code == Some(1) && error.contains("'--fix' is not a word of 'format'"), "{error}");
+}
+
+// `electron migrate` moves a folder's access.json into its api.json as each route's `access`,
+// deletes it and lays api.json out; then the folder starts. With `--json`, one object.
+#[test]
+fn migrate_moves_access_into_api_and_the_folder_starts() {
+    let deployment = Deployment::new("migrate");
+    deployment.schema(SCHEMA_EMPTY);
+    deployment.api(r#"{"GET /private/user-read": {"is_active": false}}"#);
+    std::fs::write(deployment.folder.join("access.json"), r#"{"GET /private/user-read": {"users": {"allowed_column": ["id"]}}, "GET /my/profile": {"users": {"blocked_column": ["password", "mobile"]}}}"#).unwrap();
+    let run = |words: &[&str]| {
+        let output = Command::new(env!("CARGO_BIN_EXE_electron")).current_dir(&deployment.folder).env_clear().args(words).output().expect("the server binary starts");
+        (output.status.code(), String::from_utf8_lossy(&output.stdout).to_string(), String::from_utf8_lossy(&output.stderr).to_string())
+    };
+    // a start says what to run
+    let (code, error) = deployment.stops(&postgres_url());
+    assert!(code == Some(1) && error.contains("run 'electron migrate' to move it"), "{error}");
+    let (code, out, error) = run(&["migrate", "--json"]);
+    assert_eq!((code, serde_json::from_str::<Value>(&out).unwrap()), (Some(0), json!({"ok": true, "moved": [{"route": "GET /private/user-read", "is_new_entry": false}, {"route": "GET /my/profile", "is_new_entry": true}], "deleted": "access.json"})), "{error}");
+    assert!(!deployment.folder.join("access.json").exists());
+    assert_eq!(std::fs::read_to_string(deployment.folder.join("api.json")).unwrap(), "{\n  \"GET /private/user-read\": {\"is_active\": false, \"access\": {\"users\": {\"allowed_column\": [\"id\"]}}},\n  \"GET /my/profile\":        {\"access\": {\"users\": {\"blocked_column\": [\"password\", \"mobile\"]}}}\n}\n");
+    let plan = deployment.command(&postgres_url()).arg("schema-plan").output().expect("the server binary starts");
+    assert_eq!(plan.status.code(), Some(0), "{}", String::from_utf8_lossy(&plan.stderr));
+    // nothing left to move
+    let (code, _, error) = run(&["migrate"]);
+    assert!(code == Some(1) && error.starts_with("electron: this folder holds no access.json: nothing to move"), "{error}");
+    // said as text: each route, then the file
+    std::fs::write(deployment.folder.join("access.json"), r#"{"GET /admin/user-read": {"users": {"blocked_column": ["password"]}}}"#).unwrap();
+    let (code, out, _) = run(&["migrate"]);
+    assert_eq!((code, out.as_str()), (Some(0), "electron: 'GET /admin/user-read': access moved into api.json, in an entry of its own\nelectron: access.json deleted, api.json laid out (routes moved: 1)\nelectron: next: electron schema-plan, then electron\n"));
 }
 
 // `electron test` runs tests.json on a database it makes beside the one of the settings and drops,
@@ -2812,7 +2864,7 @@ fn electron_new_makes_a_project_that_starts_at_once() {
         let output = Command::new(env!("CARGO_BIN_EXE_electron")).current_dir(folder).env_clear().args(words).output().expect("the server binary starts");
         (output.status.code(), String::from_utf8_lossy(&output.stdout).to_string(), String::from_utf8_lossy(&output.stderr).to_string())
     };
-    let files = ".env, schema.json, meta.json, api.json, access.json, tests.json, AGENTS.md, .gitignore, Dockerfile";
+    let files = ".env, schema.json, meta.json, api.json, tests.json, AGENTS.md, .gitignore, Dockerfile";
     // on a database apart: the new project's root password is its own
     let (code, out, error) = run(&place, &["new", "shop", "--postgres-url", &postgres_url_apart("new")]);
     assert_eq!((code, error.as_str()), (Some(0), ""), "{out}");
@@ -2859,7 +2911,7 @@ fn a_row_goes_with_its_parent() {
     note["primary_key"] = json!(["id"]);
     note["parent"] = json!([{"column": "post_id", "table": POST}]);
     let deployment = Deployment::new("parent");
-    // the access file goes after the schema, which writes an empty one
+    // the access goes after the schema, which writes none
     let reach = || {
         let both = json!({POST: {"blocked_column": []}, NOTE: {"blocked_column": []}});
         deployment.access(&json!({"POST /admin/object-create/{table}": both, "DELETE /admin/object-delete/{table}": both}).to_string());
@@ -3313,7 +3365,7 @@ fn a_project_serves_its_own_pages() {
 // that many wait or every few seconds, each with who created it; a row the table refuses is left out alone and takes no
 // other with it; and a server asked to stop writes every row that waits before it does.
 #[test]
-fn rows_are_written_later_where_the_access_file_buffers_the_table() {
+fn rows_are_written_later_where_its_access_buffers_the_table() {
     const PORT: u16 = 8081;
     let deployment = Deployment::new("buffer");
     deployment.schema(SCHEMA_EMPTY);
@@ -3359,7 +3411,7 @@ fn rows_are_written_later_where_the_access_file_buffers_the_table() {
     // the rows are checked as they come, and what is wrong is told to the caller
     assert_eq!(refused(PORT, "POST", "/my/object-create/test?mode=later", Some(&token), json!({"title": mark})), (400, "'mode' is now or buffer".to_string()));
     assert_eq!(refused(PORT, "POST", "/my/object-create/test?mode=buffer", Some(&token), json!({"title": mark, "nothing": 1})).0, 400);
-    assert_eq!(refused(PORT, "POST", "/public/object-create/test?mode=buffer", None, json!({"title": mark})), (400, "table 'test' is not written later here: its entry in access.json has no buffer_rows".to_string()));
+    assert_eq!(refused(PORT, "POST", "/public/object-create/test?mode=buffer", None, json!({"title": mark})), (400, "table 'test' is not written later here: the route's access has no buffer_rows".to_string()));
     // a column that holds no null and has no default (`title`), left out or sent as null, is
     // refused as it arrives, in the words of a create written at once: nothing is "buffered" and dropped later
     let at_once = refused(PORT, "POST", "/my/object-create/test", Some(&token), json!({"description": mark}));
@@ -3426,7 +3478,7 @@ fn the_example_project_runs_its_routes_in_code_and_its_job() {
 
     let mut deployment = Deployment::new("example");
     deployment.program = target.join(profile).join("example");
-    for file in ["schema.json", "api.json", "access.json", "meta.json", "tests.json", "sql/note_title.sql"] {
+    for file in ["schema.json", "api.json", "meta.json", "tests.json", "sql/note_title.sql"] {
         std::fs::create_dir_all(deployment.folder.join("sql")).unwrap();
         std::fs::copy(PathBuf::from("example").join(file), deployment.folder.join(file)).unwrap();
     }
@@ -3579,7 +3631,7 @@ fn the_example_project_runs_its_routes_in_code_and_its_job() {
 }
 
 // The deactivate and activate routes: rows named by their key in the body, switched off and on
-// again where access.json writes the table under the route. On /my they must all be the caller's;
+// again where its access writes the table under the route. On /my they must all be the caller's;
 // all or nothing; no other object write takes the two columns.
 #[test]
 fn rows_are_switched_off_and_on_only_by_their_own_routes() {
@@ -3590,7 +3642,7 @@ fn rows_are_switched_off_and_on_only_by_their_own_routes() {
     deployment.access(r#"{"PUT /admin/object-deactivate/{table}": {"message": {"blocked_column": []}}, "PUT /my/object-deactivate/{table}": {"test": {"blocked_column": ["title"]}}}"#);
     let (code, stderr) = deployment.stops(&postgres_url());
     assert_eq!(code, Some(1), "{stderr}");
-    for problem in ["'PUT /admin/object-deactivate/{table}': table 'message' needs a column 'deactivated_at' of type timestamptz, which says a row is switched off", "'PUT /my/object-deactivate/{table}': table 'test': blocked_column is empty for a deactivate or activate, which takes no column", "'PUT /my/object-deactivate/{table}': table 'test' needs owner_column, the columns that make a row the caller's"] {
+    for problem in ["'PUT /admin/object-deactivate/{table}': 'access': table 'message' needs a column 'deactivated_at' of type timestamptz, which says a row is switched off", "'PUT /my/object-deactivate/{table}': 'access': table 'test': blocked_column is empty for a deactivate or activate, which takes no column", "'PUT /my/object-deactivate/{table}': 'access': table 'test' needs owner_column, the columns that make a row the caller's"] {
         assert!(stderr.contains(problem), "{problem} in {stderr}");
     }
     deployment.access(ACCESS_EMPTY);
@@ -3784,11 +3836,11 @@ fn a_logout_ends_the_tokens_made_before_it() {
     sql(&format!("BEGIN; ALTER TABLE users DISABLE TRIGGER electron_delete_disabled; DELETE FROM users WHERE id IN ({id}, {other_id}, {third_id}); ALTER TABLE users ENABLE TRIGGER electron_delete_disabled; COMMIT"));
 }
 
-// A column a project adds to `users` is closed until `access.json` opens it: neither update
+// A column a project adds to `users` is closed until an `access` opens it: neither update
 // route takes it (a user wrote their own tenant, and joined another, while these were block
 // lists), and another user reached by a relation under /my is shown by the columns allowed alone.
 #[test]
-fn a_column_added_to_users_is_closed_until_the_access_file_opens_it() {
+fn a_column_added_to_users_is_closed_until_an_access_opens_it() {
     const PORT: u16 = 8089;
     const CLEAN: &str = "DROP TABLE IF EXISTS electron_test_doc; ALTER TABLE IF EXISTS users DROP COLUMN IF EXISTS electron_test_company_id";
     sql(CLEAN);
@@ -3805,18 +3857,18 @@ fn a_column_added_to_users_is_closed_until_the_access_file_opens_it() {
     // a block list for another user's row is refused, and the refusal says what to write
     deployment.access(&access.to_string());
     let message = deployment.stops(&postgres_url()).1;
-    assert!(message.contains(r#"'access.json': 'GET /my/object-read/{table}': table 'users' is shown to others here, so it names allowed_column, the only columns answered, and no blocked_column: write {"users": {"allowed_column": ["id", "name"]}}"#), "got: {message}");
+    assert!(message.contains(r#"'api.json': 'GET /my/object-read/{table}': 'access': table 'users' is shown to others here, so it names allowed_column, the only columns answered, and no blocked_column: write {"users": {"allowed_column": ["id", "name"]}}"#), "got: {message}");
     access["GET /my/object-read/{table}"]["users"] = json!({"allowed_column": ["id", "name"]});
     // so is one for a route that changes a user's row, and a column that has its own route among the allowed
     access["PUT /my/profile-update"] = json!({"users": {"blocked_column": ["username", "password", "role", "permissions", "deactivated_at", "deactivated_by_id", "deactivated_reason"]}});
     access["PUT /admin/user-update"] = json!({"users": {"allowed_column": ["name", "permissions"]}});
     deployment.access(&access.to_string());
     let message = deployment.stops(&postgres_url()).1;
-    assert!(message.contains(r#"'access.json': 'PUT /my/profile-update': table 'users' is changed here, so it names allowed_column, the only columns the route takes, and no blocked_column: write {"users": {"allowed_column": ["name", "email", "mobile"]}}"#), "got: {message}");
+    assert!(message.contains(r#"'api.json': 'PUT /my/profile-update': 'access': table 'users' is changed here, so it names allowed_column, the only columns the route takes, and no blocked_column: write {"users": {"allowed_column": ["name", "email", "mobile"]}}"#), "got: {message}");
     access.as_object_mut().unwrap().remove("PUT /my/profile-update");
     deployment.access(&access.to_string());
     let message = deployment.stops(&postgres_url()).1;
-    assert!(message.contains("'access.json': 'PUT /admin/user-update': table 'users' cannot allow 'permissions' (it has its own route)"), "got: {message}");
+    assert!(message.contains("'api.json': 'PUT /admin/user-update': 'access': table 'users' cannot allow 'permissions' (it has its own route)"), "got: {message}");
     access.as_object_mut().unwrap().remove("PUT /admin/user-update");
     deployment.access(&access.to_string());
 

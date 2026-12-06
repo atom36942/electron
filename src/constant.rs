@@ -107,12 +107,14 @@ pub fn tuned() -> &'static Tuned {
 // together with it (the shared lanes of the pool, the sizes that are a list's length).
 
 // the words Electron may be started with; each prints and ends: what a start would change in the
-// database, what every project inherits, how a project is built, and the four files laid out
+// database, what every project inherits, how a project is built, and the three files laid out
 pub const COMMAND_SCHEMA_PLAN: &str = "schema-plan";
 pub const COMMAND_CORE: &str = "core";
 pub const COMMAND_GUIDE: &str = "guide";
 pub const COMMAND_FORMAT: &str = "format";
 pub const COMMAND_TEST: &str = "test";
+// `electron migrate` moves the folder's `access.json` into `api.json` (`migrate.rs`)
+pub const COMMAND_MIGRATE: &str = "migrate";
 // `electron new <folder>` makes a project instead (`new.rs`); with this word and a URL after the
 // folder, the URL is its `config_postgres_url`
 pub const COMMAND_NEW: &str = "new";
@@ -122,7 +124,7 @@ pub const COMMAND_FORMAT_CHECK: &str = "--check";
 // the guide's topic that says the layout (a file not in it is a problem of that topic, not the file's)
 pub const FORMAT_TOPIC: &str = "start";
 // with this word, anywhere, a command that an agent reads answers one JSON object on stdout
-// (`command.rs`): a start, `schema-plan`, `format`, `test`, `new`
+// (`command.rs`): a start, `schema-plan`, `format`, `test`, `new`, `migrate`
 pub const COMMAND_JSON: &str = "--json";
 // `electron guide` by topic: each topic of `GUIDE.md` starts at a heading `## <name> — <line>`;
 // this word prints them all
@@ -184,9 +186,14 @@ pub const ENV_KEY_PREFIX: &str = "config_";
 pub const ENV_CONSTANT_KEY_PREFIX: &str = "constant_";
 // a project's own settings: a key behind this, accepted only when its program declared it
 pub const ENV_APP_KEY_PREFIX: &str = "app_";
-// The four files beside `.env`, in the folder Electron is started from.
+// The three files beside `.env`, in the folder Electron is started from.
 pub const SCHEMA_FILE: &str = "schema.json";
 pub const API_FILE: &str = "api.json";
+// the key of an `api.json` entry that says which tables the route reaches (`access.rs`), written
+// on exactly the routes that reach tables through it
+pub const ACCESS_KEY: &str = "access";
+// the file that held those rules before they were entries' keys: a folder holding it stops the
+// start, and `electron migrate` moves it into `api.json`
 pub const ACCESS_FILE: &str = "access.json";
 // everything of a project that is not its tables, its routes or who reaches what; /info sends it whole
 pub const META_FILE: &str = "meta.json";
@@ -314,7 +321,7 @@ pub const PASSWORD_HASH_PARALLELISM: u32 = 1;
 // logins can take: 4 x 19 MB. A login beyond that waits its turn.
 pub const PASSWORD_HASH_CONCURRENT_MAX: usize = 4;
 // The columns Electron or Postgres fills itself, on every table that has them: no route takes one
-// from a caller. Everything else a route may or may not read and write is in `access.json`.
+// from a caller. Everything else a route may or may not read and write is in the `access` key of its `api.json` entry.
 pub const SYSTEM_COLUMN: [&str; 5] = ["id", "created_at", "created_by_id", "updated_at", "updated_by_id"];
 // Two of them by name: who made a row and who last changed it, set by Electron to the caller.
 pub const CREATOR_COLUMN: &str = "created_by_id";
@@ -324,7 +331,7 @@ pub const UPDATER_COLUMN: &str = "updated_by_id";
 pub const OBJECT_LIST_KEY: &str = "obj_list";
 pub const OBJECT_LIST_MAX: usize = 100;
 // a create that asks to be written later (`buffer.rs`): what the caller sends for it; the most a
-// table's `buffer_rows` in access.json may be (that many of its rows waiting are written at
+// table's `buffer_rows` in an entry's `access` may be (that many of its rows waiting are written at
 // once; how often they are written whatever their number is OBJECT_BUFFER_FLUSH_SEC, tunable); how
 // many one statement writes; the most that may wait in all (a create past it is refused, never
 // dropped); and how often the last write is tried as the server stops, with what pause
@@ -359,7 +366,7 @@ pub const DEACTIVATED_BY_DATATYPE: &str = "bigint";
 // `last_active_at` is written when the profile is opened, at most once in this long: opening it again sooner only reads
 pub const USERS_LAST_ACTIVE_SEC: i32 = 60;
 pub const USERS_SYSTEM_COLUMN: [&str; 3] = ["password_changed_at", "session_ended_at", "last_active_at"];
-// What `access.json` can never allow on `users` for the two update routes (/my/profile-update,
+// What `access` can never allow on `users` for the two update routes (/my/profile-update,
 // /admin/user-update): each has its own route (the login name, the password, the role, the
 // permissions, deactivating and activating), so the server does not start when one is allowed there.
 pub const USERS_OWN_ROUTE_COLUMN: [&str; 7] = ["username", "password", "role", "permissions", "deactivated_at", "deactivated_by_id", "deactivated_reason"];
@@ -445,7 +452,7 @@ pub const MONITOR_GROUP: [(&str, &str, &str); 3] = [("day", "6 days", "1 day"), 
 // the memory held is written down this often, and this many times are kept (a day)
 pub const MEMORY_SAMPLE_SEC: u64 = 60;
 pub const MEMORY_HISTORY_MAX: usize = 1440;
-// what no route reads of `users`: `access.json` must block it, and cannot allow it, wherever `users` is read
+// what no route reads of `users`: `access` must block it, and cannot allow it, wherever `users` is read
 pub const USERS_READ_BLOCKED_COLUMN: [&str; 1] = ["password"];
 // what a route that shows users to others reads of `users` (a user read or an object read of
 // /public and /private, an object read of /my): never a deactivated user (`{t}` is the table's

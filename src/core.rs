@@ -1,9 +1,8 @@
 // What every project has without writing it: Electron's own tables, routes and access rules,
-// packed inside the program: the four files at the repo's root, the statements of `sql` (the
+// packed inside the program: the three files at the repo's root, the statements of `sql` (the
 // work of Electron's routes in SQL) and its pages in `static`, the repo laid out as a project's
-// folder is. A project's `schema.json`, `api.json` and `access.json` hold only what is its own,
-// and are laid on these at start. Each
-// function here answers the whole file as text, which the rest of Electron reads and checks as
+// folder is. A project's `schema.json` and `api.json` hold only what is its own, and are laid on
+// these at start. Each function here answers the whole file as text, which the rest of Electron reads and checks as
 // if the project had written all of it. So a new version brings its tables and routes with it,
 // and nothing of Electron's can be taken out of a project's files: it is not in them.
 
@@ -13,7 +12,6 @@ use crate::constant::{META_BYTES_MAX, META_KEY_LABEL, ROUTE_KEY};
 
 pub const SCHEMA: &str = include_str!("../schema.json");
 pub const API: &str = include_str!("../api.json");
-pub const ACCESS: &str = include_str!("../access.json");
 pub const META: &str = include_str!("../meta.json");
 // Electron's own statements: each a file of the repo's `sql`, under the name one entry of `api.json`
 // gives as its `sql`. They are no files of a project's folder `sql`: the two are apart.
@@ -23,19 +21,18 @@ pub const STATEMENT: [(&str, &str); 3] = [
     ("my_message_thread_delete", include_str!("../sql/my_message_thread_delete.sql")),
 ];
 
-// The empty project: the four files of a project that holds nothing of its own. What a start in
+// The empty project: the three files of a project that holds nothing of its own. What a start in
 // the root of Electron's repo runs as (`load::Folder::Electron`), and what the tests lay the other
 // files on.
 pub const EMPTY_SCHEMA: &str = r#"{"extension": [], "table": {}, "extend": {}, "sql": {}}"#;
 pub const EMPTY_API: &str = "{}";
-pub const EMPTY_ACCESS: &str = "{}";
 pub const EMPTY_META: &str = r#"{"label": {}}"#;
 
-// Every file packed in the program, by its path in the repo's root, as it was when built: the four
+// Every file packed in the program, by its path in the repo's root, as it was when built: the three
 // files, the statements of `sql` and the pages of `static`. How a start knows the root of the repo.
 pub fn packed() -> Vec<(String, &'static str)> {
-    use crate::constant::{ACCESS_FILE, API_FILE, META_FILE, ROUTE_FOLDER, SCHEMA_FILE, STATIC_FOLDER};
-    let mut packed: Vec<(String, &'static str)> = [(SCHEMA_FILE, SCHEMA), (API_FILE, API), (ACCESS_FILE, ACCESS), (META_FILE, META)].into_iter().map(|(name, text)| (name.to_string(), text)).collect();
+    use crate::constant::{API_FILE, META_FILE, ROUTE_FOLDER, SCHEMA_FILE, STATIC_FOLDER};
+    let mut packed: Vec<(String, &'static str)> = [(SCHEMA_FILE, SCHEMA), (API_FILE, API), (META_FILE, META)].into_iter().map(|(name, text)| (name.to_string(), text)).collect();
     packed.extend(STATEMENT.iter().map(|(name, text)| (format!("{ROUTE_FOLDER}/{name}.sql"), *text)));
     for (name, text) in [(crate::router::openapi::PAGE_NAME, crate::router::openapi::PAGE), (crate::function::pgweb::PAGE_NAME, crate::function::pgweb::PAGE), (crate::function::monitor::PAGE_NAME, crate::function::monitor::PAGE)] {
         packed.push((format!("{STATIC_FOLDER}/{name}.html"), text));
@@ -49,7 +46,7 @@ const LABEL_DATATYPE: [&str; 3] = ["smallint", "integer", "bigint"];
 const EXTEND_KEY: [&str; 4] = ["column", "unique", "index", "check"];
 const ID_KEY: &str = "id";
 
-// One of the four files packed inside: checked by the tests, so it is always an object.
+// One of the three files packed inside: checked by the tests, so it is always an object.
 fn own(text: &str) -> Map<String, Value> {
     match serde_json::from_str(text) {
         Ok(Value::Object(map)) => map,
@@ -122,7 +119,7 @@ impl<'de> serde::Deserialize<'de> for Once {
     }
 }
 
-// One of a project's four files: an object, no key of it written twice.
+// One of a project's three files: an object, no key of it written twice.
 pub fn written(text: &str, kind: &str) -> Result<Map<String, Value>, Vec<String>> {
     match serde_json::from_str::<Once>(text).map(|Once(value)| value) {
         Ok(Value::Object(map)) => Ok(map),
@@ -269,9 +266,11 @@ fn label(project: Value, schema: &crate::postgres::schema::Schema) -> Result<Val
 }
 
 // `api.json`. A project writes a route of Electron's only to change it, with only the keys it
-// changes (`{"is_active": false}`); the route's id is Electron's and stays, and so do its work
-// and what it takes (ROUTE_KEY: Electron's own entry names its function and declares its input,
-// as a project's route in code does). Any other key is a route of the project's own, written whole.
+// changes (`{"is_active": false}`); a key written takes the place of Electron's whole, `access`
+// too (the tables written under it are the ones the route reaches). The route's id is Electron's
+// and stays, and so do its work and what it takes (ROUTE_KEY: Electron's own entry names its
+// function and declares its input, as a project's route in code does). Any other key is a route
+// of the project's own, written whole.
 pub fn api(project: &str) -> Result<String, Vec<String>> {
     let file = written(project, "api file")?;
     let mut whole = own(API);
@@ -313,31 +312,17 @@ pub fn api_keys() -> Vec<String> {
     own(API).into_iter().map(|(key, _)| key).collect()
 }
 
-// `access.json`. A route a project writes takes the place of Electron's entry for it, whole: the
-// tables written under it are the ones it reaches. A route it does not write keeps Electron's.
-pub fn access(project: &str) -> Result<String, Vec<String>> {
-    let file = written(project, "access file")?;
-    let mut whole = own(ACCESS);
-    for (route, value) in file {
-        whole.insert(route, value);
-    }
-    Ok(Value::Object(whole).to_string())
-}
-
 // The empty project laid on Electron's, whole: what the tests of the other files read.
 #[cfg(test)]
 pub fn repo_schema() -> String {
     schema(EMPTY_SCHEMA).expect("the empty project's schema.json is a project's")
 }
 
-#[cfg(test)]
-pub fn repo_api() -> String {
-    api(EMPTY_API).expect("the empty project's api.json is a project's")
-}
-
+// The `access` of every entry of Electron's that has one, by route: what `access::parse` reads.
 #[cfg(test)]
 pub fn repo_access() -> String {
-    access(EMPTY_ACCESS).expect("the empty project's access.json is a project's")
+    let reach: Map<String, Value> = own(API).into_iter().filter_map(|(key, mut entry)| entry.get_mut(crate::constant::ACCESS_KEY).map(Value::take).map(|rule| (key, rule))).collect();
+    Value::Object(reach).to_string()
 }
 
 #[cfg(test)]
@@ -415,15 +400,16 @@ mod tests {
     }
 
     #[test]
-    fn a_route_written_in_access_takes_the_place_of_electrons() {
-        let whole: Value = serde_json::from_str(&access(r#"{"GET /private/user-read": {}, "GET /my/object-read/{table}": {"task": {"blocked_column": []}}}"#).unwrap()).unwrap();
-        assert_eq!(whole["GET /private/user-read"], serde_json::json!({}));
-        assert!(whole["GET /my/object-read/{table}"].get("task").is_some());
-        // one not written keeps Electron's
-        assert_eq!(whole["GET /my/profile"], own(ACCESS)["GET /my/profile"]);
+    fn an_access_written_takes_the_place_of_electrons_whole() {
+        let whole: Value = serde_json::from_str(&api(r#"{"GET /private/user-read": {"access": {}}, "GET /my/object-read/{table}": {"access": {"task": {"blocked_column": []}}}}"#).unwrap()).unwrap();
+        assert_eq!(whole["GET /private/user-read"]["access"], serde_json::json!({}));
+        assert!(whole["GET /my/object-read/{table}"]["access"].get("task").is_some() && whole["GET /my/object-read/{table}"]["access"].get("test").is_none());
+        // the entry's other keys, and a route not written, keep Electron's
+        assert_eq!(whole["GET /private/user-read"]["id"], own(API)["GET /private/user-read"]["id"]);
+        assert_eq!(whole["GET /my/profile"]["access"], own(API)["GET /my/profile"]["access"]);
     }
 
-    // A key written twice is refused in each of the four files, at any depth: a table, a column
+    // A key written twice is refused in each of the three files, at any depth: a table, a column
     // list, a route, a route's key, a label. What is read otherwise is what serde_json reads.
     #[test]
     fn a_key_written_twice_is_refused() {
@@ -432,14 +418,14 @@ mod tests {
         assert_eq!(schema(r#"{"extension": [], "table": {}, "extend": {"users": {"column": [], "unique": [], "index": [], "check": [], "column": []}}, "sql": {}}"#).unwrap_err(), ["not a valid schema: key 'column' is written twice at line 1 column 114"]);
         assert_eq!(api("{\n  \"GET /health\": {\"is_active\": false},\n  \"GET /health\": {\"is_active\": true}\n}").unwrap_err(), ["not a valid api file: key 'GET /health' is written twice at line 3 column 15"]);
         assert_eq!(api(r#"{"GET /health": {"is_active": false, "is_active": true}}"#).unwrap_err(), ["not a valid api file: key 'is_active' is written twice at line 1 column 48"]);
-        assert_eq!(access(r#"{"GET /my/profile": {}, "GET /my/profile": {}}"#).unwrap_err(), ["not a valid access file: key 'GET /my/profile' is written twice at line 1 column 41"]);
+        assert_eq!(api(r#"{"GET /my/profile": {"access": {"users": {}, "users": {}}}}"#).unwrap_err(), ["not a valid api file: key 'users' is written twice at line 1 column 52"]);
         let plain = crate::postgres::schema::read(&schema(PLAIN).unwrap()).unwrap();
         assert_eq!(meta(r#"{"label": {}, "country": {"in": "India", "in": "Indonesia"}}"#, &plain).unwrap_err(), ["not a valid meta file: key 'in' is written twice at line 1 column 45"]);
         // the same key in two objects is two keys; and every kind of value comes through as it is written
         let text = r#"{"a": {"id": 1}, "b": {"id": -2}, "c": [1.5, "x", true, null, {"id": 18446744073709551615}]}"#;
         assert_eq!(Value::Object(written(text, "file").unwrap()), serde_json::from_str::<Value>(text).unwrap());
-        // Electron's own four files hold none
-        for own in [SCHEMA, API, ACCESS, META] {
+        // Electron's own three files hold none
+        for own in [SCHEMA, API, META] {
             assert!(written(own, "file").is_ok());
         }
     }
@@ -500,21 +486,23 @@ mod tests {
         let with_sql = crate::postgres::schema::read(&self::schema(own_sql).unwrap()).unwrap();
         assert!(with_sql.sql["booking_no_overlap"].contains("IF NOT EXISTS") && with_sql.control.extension == ["btree_gist"]);
         assert_eq!(meta(words, &schema).unwrap()["label"]["task"]["status"]["2"], "Done");
-        // `users` by the columns allowed, where it is shown to others and where it is changed
-        let reached = crate::function::access::parse(&access(reach).unwrap(), &schema).unwrap();
-        assert_eq!(crate::function::access::users_update_column(&reached, &schema, crate::function::access::MY_PROFILE_UPDATE).into_iter().map(|(name, _)| name).collect::<Vec<_>>(), ["name", "email", "mobile", "city"]);
-        // each file of routes goes through the whole check of a project's api.json: Electron's
-        // routes changed, a route in SQL with a value of its path, a route in code that is registered
+        // each file of routes goes through the whole check of a project's api.json: what routes of
+        // Electron's reach, Electron's routes changed, a route in SQL with a value of its path, a
+        // route in code that is registered
         let keys = crate::router::electron_names();
-        let Ok((api, _)) = crate::load::api_read(changed, &keys, &[]) else { panic!("the guide's changed routes are refused") };
+        // `users` by the columns allowed, where it is shown to others and where it is changed
+        let Ok((_, _, reach)) = crate::load::api_read(reach, &keys, &[]) else { panic!("the guide's access is refused") };
+        let reached = crate::function::access::parse(&Value::Object(reach).to_string(), &schema).unwrap();
+        assert_eq!(crate::function::access::users_update_column(&reached, &schema, crate::function::access::MY_PROFILE_UPDATE).into_iter().map(|(name, _)| name).collect::<Vec<_>>(), ["name", "email", "mobile", "city"]);
+        let Ok((api, _, _)) = crate::load::api_read(changed, &keys, &[]) else { panic!("the guide's changed routes are refused") };
         assert_eq!(api["POST /signup"].rate_limit.map(|rate_limit| rate_limit.limit), Some(5));
-        let Ok((api, route)) = crate::load::api_read(in_sql, &keys, &[]) else { panic!("the guide's routes in SQL are refused") };
+        let Ok((api, route, _)) = crate::load::api_read(in_sql, &keys, &[]) else { panic!("the guide's routes in SQL are refused") };
         assert_eq!((api["GET /task/summary"].id, api["PUT /task/{id}/close"].sql.as_deref(), route.iter().filter(|written| !written.route.is_core).count()), (1000, Some("task_close"), 2));
-        let Ok((api, route)) = crate::load::api_read(in_code, &keys, &["report_import".to_string()]) else { panic!("the guide's route in code is refused") };
+        let Ok((api, route, _)) = crate::load::api_read(in_code, &keys, &["report_import".to_string()]) else { panic!("the guide's route in code is refused") };
         let file = route.iter().find(|written| written.route.key == "POST /report/import").is_some_and(|written| written.route.input.body == crate::router::input::Body::File);
         assert!(api["POST /report/import"].code.as_deref() == Some("report_import") && file);
         // the tests call the routes in SQL above and Electron's own
-        let Ok((api, _)) = crate::load::api_read(in_sql, &keys, &[]) else { panic!("the guide's routes in SQL are refused") };
+        let Ok((api, _, _)) = crate::load::api_read(in_sql, &keys, &[]) else { panic!("the guide's routes in SQL are refused") };
         assert_eq!(crate::test::parse_count(tests, &api), Ok((1, 2)));
     }
 }

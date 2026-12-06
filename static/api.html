@@ -1286,7 +1286,7 @@ const createCommandFromOperation = (path, method, op) => {
   const bodyContent = op.requestBody?.content;
   command.j = getBodyRows(bodyContent, "application/json", mapSchemaType);
   command.f = getBodyRows(bodyContent, "multipart/form-data", s => s.format === "binary" || s.type === "file" ? "file" : "string");
-  // an object route: the tables access.json writes under it (x-tables). The table box is a list of them (its schema's enum), and what depends on the table follows the one chosen: the body's fields, and the owner column used when none is named
+  // an object route: the tables its access writes (x-tables). The table box is a list of them (its schema's enum), and what depends on the table follows the one chosen: the body's fields, and the owner column used when none is named
   // a route whose body is a file (a media type that is neither JSON nor a form): the runner shows a file box, and the file is sent as it is
   command._file = Object.keys(bodyContent || {}).find(media => media !== "application/json" && media !== "multipart/form-data") || null;
   command.tables = op["x-tables"] && typeof op["x-tables"] === "object" ? op["x-tables"] : null;

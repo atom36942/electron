@@ -263,7 +263,7 @@ impl Call {
     }
 
     // What only Electron's own routes use of a request: what every request shares, the route's
-    // key (the name of its rules in `access.json`), the request's headers (a kept answer, the
+    // key (the name its `access` is read by), the request's headers (a kept answer, the
     // refresh token), who connected (PgWeb), and a value, the open body's keys or the file taken
     // out whole, so none is copied on its way to the function that uses it.
     pub(crate) fn app(&self) -> &App {

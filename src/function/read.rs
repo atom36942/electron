@@ -31,7 +31,7 @@ pub struct Table {
     // table's name in the statement goes (`{t}."deactivated_at" IS NULL`); none: every row
     pub only: Option<&'static str>,
     // the columns that say whose row it is, the one used by default first (the table's
-    // `owner_column` in access.json); none: the table has no owner, and is read whole where rows are owned
+    // `owner_column` in the route's access); none: the table has no owner, and is read whole where rows are owned
     pub owner: Vec<String>,
     // the columns its rows are found by without reading the whole table (`schema::is_found_by`):
     // a relation looks rows up by its `to` once per row read, so it must be one of these

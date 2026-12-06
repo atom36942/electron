@@ -328,7 +328,7 @@ async fn not_written(client: &deadpool_postgres::Object, id: i64, changer: Chang
 
 // `PUT /my/profile-update` and `PUT /admin/user-update`: the columns the body gave, each
 // with its new value, or null to clear it. Which columns a body may hold is the route's
-// declaration: the columns `access.json` allows for that route (and for the routes that change
+// declaration: the columns the `access` of that route allows (and for the routes that change
 // one column each, that column). Postgres turns each JSON value into its column's type, so a
 // column added to `schema.json` needs no code. Answers the row as the changer reads it.
 pub async fn update(app: &AppState, id: i64, changer: Changer<'_>, given: &serde_json::Map<String, serde_json::Value>) -> Result<Vec<u8>, Failure> {

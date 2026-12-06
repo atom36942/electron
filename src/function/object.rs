@@ -1,5 +1,5 @@
 // Writing the rows of a table through the object routes: the table and its columns are the
-// route's entry in `access.json`. Nothing here knows about a particular table; `users` and the
+// route's `access` in `api.json`. Nothing here knows about a particular table; `users` and the
 // log are never written here (startup refuses them under these routes).
 
 use std::collections::HashMap;
@@ -212,7 +212,7 @@ pub async fn create(app: &AppState, route: &Route, table: &str, given: serde_jso
         return Err(Failure::bad_request("send at least one column"));
     }
     if is_buffered {
-        let rows_wanted = writable.buffer_rows.ok_or_else(|| Failure::bad_request(format!("table '{table}' is not written later here: its entry in access.json has no buffer_rows")))?;
+        let rows_wanted = writable.buffer_rows.ok_or_else(|| Failure::bad_request(format!("table '{table}' is not written later here: the route's access has no buffer_rows")))?;
         // who creates a row goes with it: the rows of many callers are written by one statement
         if let (true, Some(caller)) = (writable.is_creator_set, caller) {
             for row in &mut rows {
@@ -532,7 +532,7 @@ mod tests {
     #[test]
     fn no_object_write_takes_the_columns_that_switch_a_row_off() {
         let schema = crate::postgres::schema::read(&crate::core::repo_schema()).expect("the repo's schema.json is accepted");
-        let access = crate::function::access::parse(&crate::core::repo_access(), &schema).expect("the repo's access.json is accepted");
+        let access = crate::function::access::parse(&crate::core::repo_access(), &schema).expect("Electron's access is accepted");
         let all = writables(&access, &schema);
         assert!(DEACTIVATED_COLUMN.iter().all(|name| schema.table["test"].column.iter().any(|column| column.name == *name)));
         for (route, write) in ROUTE.iter().filter_map(|route| Some((route.key, route.write()?))) {

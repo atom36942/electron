@@ -1,11 +1,11 @@
-// `electron format`: the four JSON files of the folder rewritten in the one layout every project
+// `electron format`: the three JSON files of the folder rewritten in the one layout every project
 // and Electron's own root use, values and key order as written, so a diff shows what changed and
 // nothing else. Never checked at start: a difference of whitespace must not stop a server.
 //
 // The layout, by file (two spaces per level, `", "` and `": "` inside a line, a newline at the end,
 // `{}` and `[]` when empty):
-// - `api.json`, `access.json`: one line per route, its value on that line; the values start in one
-//   column, after the longest key.
+// - `api.json`: one line per route, its whole entry on that line (`access` too); the values start
+//   in one column, after the longest key.
 // - `schema.json`: every object one key per line, down to the lists; a list of objects one item per
 //   line, a list of plain values on its key's line.
 // - `meta.json`: one line per key, `label` one line per table.
@@ -14,7 +14,7 @@
 
 use serde_json::Value;
 
-use crate::constant::{ACCESS_FILE, API_FILE, META_FILE, META_KEY_LABEL, SCHEMA_FILE, TESTS_FILE};
+use crate::constant::{API_FILE, META_FILE, META_KEY_LABEL, SCHEMA_FILE, TESTS_FILE};
 
 const INDENT: &str = "  ";
 
@@ -26,8 +26,8 @@ pub enum Layout {
     Tests,
 }
 
-// the four files, in the order they are read at start
-pub const FILES: [(&str, Layout); 4] = [(SCHEMA_FILE, Layout::Schema), (META_FILE, Layout::Meta), (API_FILE, Layout::Routes), (ACCESS_FILE, Layout::Routes)];
+// the three files, in the order they are read at start
+pub const FILES: [(&str, Layout); 3] = [(SCHEMA_FILE, Layout::Schema), (META_FILE, Layout::Meta), (API_FILE, Layout::Routes)];
 
 // A file's text in its layout; refused when it is not a JSON object or writes a key twice in one
 // object (laid out, the first would be lost without a word).
@@ -93,7 +93,7 @@ fn tests(value: &Value) -> String {
 }
 
 // `electron format [--check]` in the current folder: every file read and laid out before any is
-// written, so a refused file leaves all four as they were. Answers the files not in layout
+// written, so a refused file leaves all three as they were. Answers the files not in layout
 // (rewritten unless `is_check`), or every problem.
 pub fn run(is_check: bool) -> Result<Vec<&'static str>, Vec<String>> {
     let mut problems = Vec::new();
@@ -169,11 +169,11 @@ mod tests {
         }
     }
 
-    // Electron's own four files, `example/`'s and the guide's examples (each a whole file) are in
+    // Electron's own three files, `example/`'s and the guide's examples (each a whole file) are in
     // layout: what every project reads and copies cannot drift from it
     #[test]
     fn electrons_files_and_the_guides_examples_are_in_layout() {
-        for ((name, kind), text) in FILES.iter().zip([crate::core::SCHEMA, crate::core::META, crate::core::API, crate::core::ACCESS]) {
+        for ((name, kind), text) in FILES.iter().zip([crate::core::SCHEMA, crate::core::META, crate::core::API]) {
             assert!(layout(text, *kind).unwrap() == text, "{name} is not in layout: run `electron format` in the repo's root");
             let example = std::fs::read_to_string(std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("example").join(name)).unwrap();
             assert!(layout(&example, *kind).unwrap() == example, "example/{name} is not in layout: run `electron format` in example/");

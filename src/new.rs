@@ -1,13 +1,13 @@
 // `electron new <folder> [--postgres-url <url>]`: a project of files only, made in a new folder and
 // ready to start (`electron guide start`): `.env` with the eight settings (its two secrets
-// generated, never printed), the four JSON files empty and `tests.json` with one test, all in
+// generated, never printed), the three JSON files empty and `tests.json` with one test, all in
 // `electron format` layout, the project's `AGENTS.md`, `.gitignore` and the `Dockerfile` of the
 // guide's topic `deploy` at this version. Nothing is written into a folder that holds anything.
 
 use argon2::password_hash::rand_core::{OsRng, RngCore};
 use serde_json::json;
 
-use crate::constant::{ACCESS_FILE, API_FILE, CORS_ORIGIN_NONE, ENV_FILE, META_FILE, NEW_POSTGRES_SERVER, NEW_ROOT_USER_PASSWORD_BYTES, NEW_TOKEN_SECRET_KEY_BYTES, POSTGRES_NAME_LENGTH_MAX, ROUTE_FOLDER, SCHEMA_FILE, SIGNUP_ROLE_NONE, STATIC_FOLDER, TESTS_FILE};
+use crate::constant::{API_FILE, CORS_ORIGIN_NONE, ENV_FILE, META_FILE, NEW_POSTGRES_SERVER, NEW_ROOT_USER_PASSWORD_BYTES, NEW_TOKEN_SECRET_KEY_BYTES, POSTGRES_NAME_LENGTH_MAX, ROUTE_FOLDER, SCHEMA_FILE, SIGNUP_ROLE_NONE, STATIC_FOLDER, TESTS_FILE};
 use crate::format::{layout, Layout};
 use crate::load::{KEY_CORS_ORIGIN, KEY_IS_BEHIND_PROXY, KEY_IS_READ_ONLY, KEY_POSTGRES_URL, KEY_ROOT_PAGE, KEY_ROOT_USER_PASSWORD, KEY_SIGNUP_ROLE, KEY_TOKEN_SECRET_KEY};
 
@@ -117,7 +117,6 @@ fn files(postgres_url: &str, token_secret_key: &str, root_user_password: &str) -
         (SCHEMA_FILE, laid(crate::core::EMPTY_SCHEMA, Layout::Schema)),
         (META_FILE, laid(crate::core::EMPTY_META, Layout::Meta)),
         (API_FILE, laid(crate::core::EMPTY_API, Layout::Routes)),
-        (ACCESS_FILE, laid(crate::core::EMPTY_ACCESS, Layout::Routes)),
         (TESTS_FILE, laid(&tests.to_string(), Layout::Tests)),
         (AGENTS_FILE, format!("{AGENTS_LINE}\n")),
         (GITIGNORE_FILE, format!("{ENV_FILE}\n")),
@@ -181,7 +180,7 @@ mod tests {
         assert_eq!(layout(&text(TESTS_FILE), Layout::Tests).unwrap(), text(TESTS_FILE));
         let api = crate::load::api_read(crate::core::EMPTY_API, &crate::router::electron_names(), &[]).unwrap().0;
         assert_eq!(crate::test::parse_count(&text(TESTS_FILE), &api), Ok((0, 1)));
-        assert_eq!(files.iter().map(|(name, _)| *name).collect::<Vec<_>>(), [".env", "schema.json", "meta.json", "api.json", "access.json", "tests.json", "AGENTS.md", ".gitignore", "Dockerfile"]);
+        assert_eq!(files.iter().map(|(name, _)| *name).collect::<Vec<_>>(), [".env", "schema.json", "meta.json", "api.json", "tests.json", "AGENTS.md", ".gitignore", "Dockerfile"]);
         assert_eq!(text(GITIGNORE_FILE), ".env\n");
     }
 
@@ -190,7 +189,7 @@ mod tests {
     fn the_dockerfile_is_the_guides_at_this_version() {
         let file = dockerfile();
         assert!(file.contains(&format!(" --tag v{} --root /out electron\n", env!("CARGO_PKG_VERSION"))), "{file}");
-        assert!(file.starts_with("FROM rust:1 AS build\n") && file.ends_with("CMD [\"electron\"]\n") && file.contains("COPY schema.json meta.json api.json access.json ./\n"), "{file}");
+        assert!(file.starts_with("FROM rust:1 AS build\n") && file.ends_with("CMD [\"electron\"]\n") && file.contains("COPY schema.json meta.json api.json ./\n"), "{file}");
         assert!(!file.contains("COPY sql") && !file.contains("COPY static"), "{file}");
     }
 

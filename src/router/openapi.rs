@@ -32,8 +32,8 @@ const USERS_ORDER_DEFAULT: &str = "id desc";
 // The one table of what is only shown, by the route's key and the value's name: the defaults of
 // a read (what `read.rs` does when a key is not sent; a test holds the two together), of a page
 // of messages, of a count of groups and of the caller's usage; the choices of `mode`, and of the
-// monitor's `view` and `group`; the keys of the rows to switch off or on. What a route of
-// `access.json` does is its route there (`access::route`).
+// monitor's `view` and `group`; the keys of the rows to switch off or on. What a route that takes
+// an `access` does is its route there (`access::route`).
 pub fn shown(key: &str, name: &str) -> Shown {
     let (_, path) = key.split_once(' ').unwrap_or_default();
     let work = access::route(key).map(|route| route.work);
@@ -92,7 +92,7 @@ fn schema(taken: &Taken, shown: Shown) -> Value {
     schema
 }
 
-// The tables `access.json` writes under each object route, by the route's key: for each table the
+// The tables each object route's `access` writes, by the route's key: for each table the
 // columns its body takes (a write route) and its owner columns (a /my route). The page makes the
 // `table` box a list of them, and fills what depends on the table chosen.
 pub type Tables = std::collections::BTreeMap<String, Value>;

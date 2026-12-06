@@ -1,5 +1,5 @@
 // The example project's program: Electron, started with what this project adds in code. Its
-// files (`schema.json`, `api.json`, `access.json`, `meta.json`, `sql/`) are read from the folder
+// files (`schema.json`, `api.json`, `meta.json`, `sql/`) are read from the folder
 // it is started in, as for any project.
 
 mod job;

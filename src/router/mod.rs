@@ -58,7 +58,7 @@ pub fn electron() -> Vec<(&'static str, Handler)> {
         // public and private: the users as others may see them (the public one off in api.json until a project needs it)
         named("public_user_read", user_read),
         named("private_user_read", user_read),
-        // the rows of a table written under the route in access.json; never `users`, which has its
+        // the rows of a table written under the route's access; never `users`, which has its
         // own routes. What each does, and whether its rows are the caller's own, is its route in
         // `access::ROUTE`
         named("public_object_read", object_read),
@@ -330,7 +330,7 @@ async fn pgweb_action(mut call: Call) -> Done {
     done(pgweb::action(&call.app().pgweb, address, call.headers(), text(&call, "action"), &body).await?)
 }
 
-// object: the rows of a table written under the route in access.json, which names its rules by
+// object: the rows of a table written under the route's access, which names its rules by
 // the route's key
 
 // The route in `access::ROUTE` of an object function: its work and whether its rows are the caller's.
@@ -392,7 +392,7 @@ async fn object_group(mut call: Call) -> Done {
 
 // New rows of a table: its columns in the body, which is checked against the table's own fields
 // (`object.rs`). `mode` in the query string: `now` (when not sent), or `buffer`: written later
-// with other rows, where the table's entry in access.json has `buffer_rows`. Answers the row.
+// with other rows, where the table's rule in the route's access has `buffer_rows`. Answers the row.
 async fn object_create(mut call: Call) -> Done {
     let is_buffered = match call.text(OBJECT_MODE_KEY) {
         None | Some(OBJECT_MODE_NOW) => false,
@@ -466,7 +466,7 @@ async fn my_profile(call: Call) -> Done {
     done(ok_raw(users::profile(call.app(), caller(&call)?).await?))
 }
 
-// The user's own profile columns: the body's keys, each a column `access.json` allows for the
+// The user's own profile columns: the body's keys, each a column the route's `access` allows for the
 // route (`allowed_column`). Answers the row as it is now.
 async fn my_profile_update(mut call: Call) -> Done {
     let given = call.take_rest();
@@ -517,13 +517,13 @@ async fn admin_query_export(call: Call) -> Done {
 }
 
 // The users, a page at a time: the columns, filter, order and limit the caller asks for; never
-// the password. Which columns, and which other tables through `relation`, is the route's entry in
-// `access.json`. For others (/public, /private) never a deactivated one.
+// the password. Which columns, and which other tables through `relation`, is the route's
+// `access`. For others (/public, /private) never a deactivated one.
 async fn user_read(mut call: Call) -> Done {
     let request = read_request(&mut call, false);
     let app = call.app();
     let tables = app.read.get(call.key()).ok_or_else(|| Failure::new(StatusCode::NOT_FOUND, "the route reads no table"))?;
-    let table = tables.get(crate::postgres::schema::TABLE_USERS).ok_or_else(|| Failure::new(StatusCode::NOT_FOUND, "table users is not written under this route in access.json"))?;
+    let table = tables.get(crate::postgres::schema::TABLE_USERS).ok_or_else(|| Failure::new(StatusCode::NOT_FOUND, "table users is not written under this route's access"))?;
     done(ok_raw(read::rows(&app.shared, tables, table, &request).await?))
 }
 
@@ -532,8 +532,8 @@ async fn admin_user_create(call: Call) -> Done {
     done(ok_raw(users::create(call.app(), caller(&call)?, text(&call, "username"), text(&call, "password"), int(&call, "role")).await?))
 }
 
-// Another user's columns: the body's keys beside `id`, each a column the route's entry in
-// `access.json` allows. Answers their row as it is now.
+// Another user's columns: the body's keys beside `id`, each a column the route's
+// `access` allows. Answers their row as it is now.
 async fn admin_user_update(mut call: Call) -> Done {
     let given = call.take_rest();
     input::check(&call.app().users.admin_update, &given)?;
@@ -638,7 +638,7 @@ mod tests {
         }
     }
 
-    // The two user updates take the columns their entries in access.json allow, each of its
+    // The two user updates take the columns their entries' access allows, each of its
     // column's kind: a column added to `users` is a field once the entry names it, with no code,
     // and never before.
     #[test]
@@ -648,12 +648,12 @@ mod tests {
         let text = crate::core::repo_schema().replace(r#"{"name":"parent_id","datatype":"bigint","#, r#"{"name": "city", "datatype": "text", "is_not_null": false, "default": null, "identity": null, "old_name": null}, {"name": "tags", "datatype": "text[]", "is_not_null": false, "default": null, "identity": null, "old_name": null}, {"name": "parent_id", "datatype": "bigint","#);
         let schema = crate::postgres::schema::read(&text).expect("the schema with two more columns is accepted");
         let names = |access: &crate::function::access::Access, route: &str| users_update_taken(access, &schema, route).iter().map(|field| field.name.clone()).collect::<Vec<_>>();
-        let shipped = parse(&crate::core::repo_access(), &schema).expect("the repo's access.json is accepted");
+        let shipped = parse(&crate::core::repo_access(), &schema).expect("Electron's access is accepted");
         assert_eq!(names(&shipped, MY_PROFILE_UPDATE), ["name", "email", "mobile"]);
         assert_eq!(names(&shipped, ADMIN_USER_UPDATE), ["name", "email", "mobile", "parent_id"]);
         let mut whole: Value = serde_json::from_str(&crate::core::repo_access()).unwrap();
         whole[ADMIN_USER_UPDATE] = serde_json::json!({"users": {"allowed_column": ["name", "city", "tags", "parent_id"]}});
-        let access = parse(&whole.to_string(), &schema).expect("the changed access.json is accepted");
+        let access = parse(&whole.to_string(), &schema).expect("the changed access is accepted");
         let fields = users_update_taken(&access, &schema, ADMIN_USER_UPDATE);
         let kind = |name: &str| fields.iter().find(|field| field.name == name).map(|field| Kind::of(&field.datatype));
         assert!(kind("city") == Some(Kind::Text) && kind("tags") == Some(Kind::List) && fields.iter().all(|field| !field.is_required && field.place == Place::Body));

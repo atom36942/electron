@@ -2,6 +2,16 @@
 
 Every version of Electron, the newest first: what is new, what a project must change, and what a caller sees differently. `GUIDE.md` (`electron guide`) and `README.md` describe only the present version.
 
+## Unreleased (a major version: 6.0.0)
+`access.json` is gone: what a route reaches is the key `access` of its `api.json` entry.
+
+**What a project must change**
+- Run `electron migrate` in the project's folder: each route of `access.json` moves into `api.json` as `"access"` (beside the keys written, or `{"access": ...}` for a route not written), `access.json` is deleted and `api.json` laid out. A folder still holding `access.json` stops the start, saying so. Drop `access.json` from a `Dockerfile`'s `COPY`.
+- `access` is written only on the routes that took an entry in `access.json` (object routes, user reads, `GET /my/profile`, the two `users` updates); on any other route, a project's own included, it stops the start. Written, it replaces Electron's whole, as before.
+
+**What changes otherwise**
+- Problems of an `access` are named `'api.json': '<route>': 'access': ...` (with `--json`, topic `access`). `electron core "<route>"` shows the entry with its `access`; `electron core <table>` the routes whose `access` reaches it. `electron new` writes no `access.json`. Nothing a caller sees changes.
+
 ## 5.1.0 (2026-12-06)
 Security fixes, docs and code for AI readers, and three additions.
 

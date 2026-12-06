@@ -13,11 +13,12 @@ use crate::{constant, load, postgres, App, AppState};
 // `electron test` runs the same start on a database of its own (`test.rs`).
 pub async fn run(project: Project) {
     // `electron` serves; `electron schema-plan` shows what a start would change in the database and
-    // ends; `electron core` prints the four files every project inherits and ends; `electron guide` prints
+    // ends; `electron core` prints the three files every project inherits and ends; `electron guide` prints
     // how a project is built on this version, by topic (`guide.rs`), and ends; `electron format` lays
-    // out the folder's four files (`format.rs`), or with `--check` only fails when one is not, and ends;
-    // `electron new <folder>` makes a project of files only there (`new.rs`) and ends.
-    // With `--json` a start, a plan and `format` answer one JSON object on stdout (`command.rs`)
+    // out the folder's three files (`format.rs`), or with `--check` only fails when one is not, and ends;
+    // `electron new <folder>` makes a project of files only there (`new.rs`) and ends; `electron
+    // migrate` moves the folder's `access.json` into its `api.json` (`migrate.rs`) and ends.
+    // With `--json` a start, a plan, `format` and `migrate` answer one JSON object on stdout (`command.rs`)
     let is_schema_plan = match command::read() {
         Err(problem) => stop(&[problem]),
         Ok(Word::Serve) => false,
@@ -45,6 +46,10 @@ pub async fn run(project: Project) {
             new(&folder, postgres_url.as_deref());
             return;
         }
+        Ok(Word::Migrate) => {
+            migrate_access();
+            return;
+        }
     };
     let read = read(project).unwrap_or_else(|errors| stop(&errors));
     let (pool, health) = connect(&read.loaded.config).await.unwrap_or_else(|errors| stop(&errors));
@@ -66,7 +71,7 @@ pub async fn run(project: Project) {
     serve_until(ready, listener, stop_asked(), true).await;
 }
 
-// What step 1 reads: the program's declarations, the settings and the four files, the static files.
+// What step 1 reads: the program's declarations, the settings and the three files, the static files.
 pub struct Read {
     pub loaded: load::Loaded,
     registered: Vec<(String, crate::project::Handler)>,
@@ -76,7 +81,7 @@ pub struct Read {
 }
 
 // 1. What the program declared (its settings, its routes in code and its jobs), the settings and
-// the four files, and the static files; each said as it is read.
+// the three files, and the static files; each said as it is read.
 pub fn read(project: Project) -> Result<Read, Vec<String>> {
     let problems = project.problems();
     if !problems.is_empty() {
@@ -116,8 +121,7 @@ pub fn read(project: Project) -> Result<Read, Vec<String>> {
     }
     say(&format!("config_is_read_only={}", config.config_is_read_only));
     say(&format!("{} read (tables: {})", constant::SCHEMA_FILE, loaded.postgres_schema.table.len()));
-    say(&format!("{} read (routes: {})", constant::API_FILE, loaded.api.len()));
-    say(&format!("{} read (routes: {})", constant::ACCESS_FILE, loaded.access.len()));
+    say(&format!("{} read (routes: {}; with access: {})", constant::API_FILE, loaded.api.len(), loaded.access.len()));
     say(&format!("{} read (keys: {})", constant::META_FILE, loaded.meta.len()));
     say(&format!("config_signup_role={}", config.config_signup_role));
     say(&format!("config_is_behind_proxy={}", config.config_is_behind_proxy));
@@ -213,7 +217,7 @@ pub async fn prepare(read: Read, pool: deadpool_postgres::Pool, health: deadpool
     said.insert("meta".to_string(), serde_json::Value::Object(meta));
     let info = response::Kept::new(serde_json::json!({"status": constant::RESPONSE_STATUS_OK, "message": said}).to_string(), "application/json");
     let users = access::Users::new(&access, &postgres_schema);
-    // the two users updates take the columns their entries in access.json allow: listed with them
+    // the two users updates take the columns their entries' access allows: listed with them
     let open: [(&str, &[router::input::Taken]); 2] = [(access::MY_PROFILE_UPDATE, &users.my_update), (access::ADMIN_USER_UPDATE, &users.admin_update)];
     let openapi = response::Kept::new(openapi::document(&route.iter().map(|ready| &*ready.route).collect::<Vec<_>>(), &api, &openapi::tables(&read, &write), &page_name, &open), "application/json");
     let app: App = Arc::new(AppState { config, setting, job: job.iter().map(|(name, _, _)| name.clone()).collect(), buffer: buffer::Buffer::new(), shared: postgres::Shared::new(pool.clone()), pool, health, pgweb: pgweb::Pgweb::new(port), api, signup_role, openapi, info, page, file, rate_limit_counters: middleware::RateLimitCounters::new(), ended: function::token::Ended::new(), log: log::Buffer::new(), read, users, write, cache: cache::Store::new(constant::CACHE_BYTES_MAX, constant::CACHE_ANSWER_BYTES_MAX), cors, started: std::time::Instant::now(), memory: monitor::MemoryHistory::default() });
@@ -248,7 +252,7 @@ pub async fn serve_until(ready: Ready, listener: tokio::net::TcpListener, until:
     say("stopped");
 }
 
-// `electron format [--check]`: the folder's four files laid out, or with `--check` only named when
+// `electron format [--check]`: the folder's three files laid out, or with `--check` only named when
 // not in layout. With `--json`, each file not in layout under `--check` is a problem of its own.
 fn format(is_check: bool) {
     let differ = match crate::format::run(is_check) {
@@ -263,7 +267,7 @@ fn format(is_check: bool) {
         }
         (true, false) => command::answer(&serde_json::json!({"ok": true, "laid_out": if is_check { Vec::new() } else { differ }})),
         (false, true) => stop(&[format!("{not_in_layout}: {}", differ.join(", "))]),
-        (false, false) if differ.is_empty() => say("the four files are in layout"),
+        (false, false) if differ.is_empty() => say("the three files are in layout"),
         (false, false) => say(&format!("laid out: {}", differ.join(", "))),
     }
 }
@@ -281,6 +285,20 @@ fn new(folder: &str, postgres_url: Option<&str>) {
         None => say(&format!("{}: config_postgres_url as given; config_token_secret_key and config_root_user_password generated, read them there", constant::ENV_FILE)),
     }
     say(&format!("next: {}", crate::new::next(&made).join(", then ")));
+}
+
+// `electron migrate`: each route moved, said, and the file deleted.
+fn migrate_access() {
+    let moved = crate::migrate::run(std::path::Path::new(".")).unwrap_or_else(|problems| stop(&problems));
+    if command::is_json() {
+        command::answer(&serde_json::json!({"ok": true, "moved": moved.iter().map(|moved| serde_json::json!({"route": moved.route, "is_new_entry": moved.is_new_entry})).collect::<Vec<_>>(), "deleted": constant::ACCESS_FILE}));
+        return;
+    }
+    for moved in &moved {
+        say(&format!("'{}': access moved into {}, {}", moved.route, constant::API_FILE, if moved.is_new_entry { "in an entry of its own" } else { "beside the keys written" }));
+    }
+    say(&format!("{} deleted, {} laid out (routes moved: {})", constant::ACCESS_FILE, constant::API_FILE, moved.len()));
+    say(&format!("next: electron {}, then electron", constant::COMMAND_SCHEMA_PLAN));
 }
 
 // Every connection is served by itself. One that sends no request within CONNECTION_IDLE_SEC is

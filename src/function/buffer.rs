@@ -1,7 +1,7 @@
 // Rows a create was asked to write later (`mode=buffer`): the caller is answered at once and the
 // rows are written together. For rows that arrive in great number and are each worth little
 // (events, readings): many small writes become a few large ones. The price is the caller's to
-// take, and is why a table is written later only where `access.json` says so (`buffer_rows`): the
+// take, and is why a table is written later only where a route's `access` says so (`buffer_rows`): the
 // answer holds no row and no id, and a row the table refuses when it is written (a check, a
 // unique rule, a parent, a value Postgres cannot read) is said in the server's output, not to its
 // caller. What can be known as the row arrives is refused then (`object::create`: a column that
