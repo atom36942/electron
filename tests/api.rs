@@ -211,12 +211,31 @@ fn api_shipped() -> Value {
     api
 }
 
+// The table `test` under the object routes of /public, /private and /my, as a project trying them
+// writes it: Electron ships it only under /admin, so these routes reach no table of Electron's.
+fn access_tried(route: &str) -> Option<Value> {
+    let tier = route.split('/').nth(1)?;
+    if !["public", "private", "my"].contains(&tier) || !route.contains("/object-") {
+        return None;
+    }
+    let mut rule = json!({"blocked_column": []});
+    if route.contains("/object-create/") {
+        rule["buffer_rows"] = json!(100);
+    } else if tier == "my" {
+        rule["owner_column"] = json!(["created_by_id"]);
+    }
+    Some(json!({"test": rule}))
+}
+
 // The repo's api.json with the log switched off on every route: a deployment whose schema has no
 // log_api table can then start.
 fn api_unlogged() -> String {
     let mut api = api_shipped();
     for (key, entry) in api.as_object_mut().unwrap() {
         entry["is_log"] = json!(false);
+        if let Some(access) = access_tried(key) {
+            entry["access"] = access;
+        }
         // and the message routes off, which need the table `message`; the test of them switches them on
         // (and the two that read the log, which need the table `log_api`)
         // the two shared group routes ship kept for a few seconds; the tests read a count right after a write
@@ -239,9 +258,9 @@ const SCHEMA_EMPTY: &str = r#"{"extension": [], "table": {}, "extend": {}, "sql"
 const ACCESS_EMPTY: &str = "{}";
 const META_EMPTY: &str = r#"{"label": {}}"#;
 
-// Electron's `access` of every route that has one, by route: the whole a test changes a part of.
+// The `access` of every route that has one, by route, as `api_unlogged` writes it: the whole a test changes a part of.
 fn access_whole() -> Value {
-    let api: Value = serde_json::from_str(include_str!("../api.json")).unwrap();
+    let api: Value = serde_json::from_str(&api_unlogged()).unwrap();
     Value::Object(api.as_object().unwrap().iter().filter_map(|(route, entry)| entry.get("access").map(|rule| (route.clone(), rule.clone()))).collect())
 }
 
@@ -1039,6 +1058,13 @@ fn a_user_signs_up_logs_in_and_owns_their_row() {
     assert_eq!(call(PORT, "PUT", "/my/profile-update", Some(&access), json!({"email": null})).1["message"]["email"], Value::Null);
     assert_eq!(refused(PORT, "PUT", "/my/profile-update", Some(&access), json!({})), (400, "send at least one column to change".to_string()));
     assert_eq!(refused(PORT, "PUT", "/my/profile-update", Some(&access), json!({"role": 1})), (400, "'role' is not accepted".to_string()));
+
+    // Electron ships its table `test` only under /admin: until a project writes their access, the
+    // other tiers' object routes reach no table
+    for path in ["/my/object-read/test", "/private/object-read/test", "/private/object-export/test"] {
+        assert_eq!(refused(PORT, "GET", path, Some(&access), Value::Null), (400, "table 'test' cannot be read".to_string()), "{path}");
+    }
+    assert_eq!(refused(PORT, "POST", "/my/object-create/test", Some(&access), json!({"title": "x"})), (400, "table 'test' cannot be created in".to_string()));
 
     // refresh: the refresh token, never the access token, for a new pair
     assert_eq!(refused(PORT, "POST", "/token-refresh", Some(&access), Value::Null), (401, "token invalid".to_string()));
@@ -2681,9 +2707,10 @@ fn every_answer_is_protected_named_and_a_large_one_compressed() {
     let deployment = Deployment::new("outer");
     deployment.schema(SCHEMA_EMPTY);
     deployment.access(ACCESS_EMPTY);
-    // Electron's own entries, logged as shipped, with the public read switched on
+    // Electron's own entries, logged as shipped, with the public read switched on and reaching `test`
     let mut api = api_shipped();
     api["GET /public/object-read/{table}"]["is_active"] = json!(true);
+    api["GET /public/object-read/{table}"]["access"] = access_tried("GET /public/object-read/{table}").unwrap();
     deployment.api(&api.to_string());
     let _server = deployment.serve(PORT);
     let gzip = [("Accept-Encoding", "gzip")];

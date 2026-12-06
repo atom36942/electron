@@ -7,6 +7,7 @@ Every version of Electron, the newest first: what is new, what a project must ch
 
 **What a project must change**
 - Run `electron migrate` in the project's folder: each route of `access.json` moves into `api.json` as `"access"` (beside the keys written, or `{"access": ...}` for a route not written), `access.json` is deleted and `api.json` laid out. A folder still holding `access.json` stops the start, saying so. Drop `access.json` from a `Dockerfile`'s `COPY`.
+- Electron's table `test` ships only under the `/admin` object routes: the `/public`, `/private` and `/my` object routes reach no table until a project writes their `access` (400 `table 'test' cannot be read` there). A project that used `test` through /my or /private writes it in that route's access.
 - `access` is written only on the routes that took an entry in `access.json` (object routes, user reads, `GET /my/profile`, the two `users` updates); on any other route, a project's own included, it stops the start. Written, it replaces Electron's whole, as before.
 
 **New**

@@ -238,6 +238,7 @@ A column not open is never answered, asked for, filtered, ordered, grouped or re
 - Deactivated users are hidden from others, unless `deactivated_at` is in a user read's `allowed_column`: then all are answered, and the page filters `["deactivated_at", "is null"]` where it wants active ones (assignee list) and keeps them to show names on old work.
 - `users` is never under an object write, group or export route; `log_api` never under an object write.
 - Refused: an unknown key; a table or column missing from `schema.json`; a column listed twice; a table other than `users` under `GET /my/profile` or a `users` update. `users` is always written under `GET /private/user-read`, `GET /admin/user-read`, `GET /my/profile` and the two updates.
+- What ships: Electron's table `test` under every `/admin` object route (so they can be tried); the `/public`, `/private` and `/my` object routes reach no table (`"access": {}`, answering 400 `table '<table>' cannot be read`) until the project writes theirs.
 - `/public/object-...` routes ship off; switch one on (`{"is_active": true}` in `api.json`) only when anyone without login must reach a table, and write the table under it.
 - No `/my/object-activate`: only an admin reactivates a row, as for a user.
 - Before 6.0.0 these rules were the file `access.json`; a folder holding it stops the start. `electron migrate` moves each route's rule into `api.json` as its `access` (beside the keys written, or `{"access": ...}` for a route not written), deletes `access.json`, lays out `api.json` and names each route moved; it refuses, changing nothing, when a route's `access` is in both files.
@@ -733,7 +734,7 @@ A page to browse and edit tables, run SQL, download results (CSV, SQL dump, JSON
 | Behind any reverse proxy, even on the same host, every request looks local unless `config_is_behind_proxy=true`: rate limits count the proxy, and PgWeb (which connects to any address the host reaches) opens to callers | `config_is_behind_proxy=true` behind every proxy |
 | `POST /signup` answers 409 `username already exists` for a taken name: who has an account can be learned, at its rate limit (by design) | Keep the `rate_limit` on `/signup`; `config_signup_role` `none` where accounts are private |
 | `GET /my/message-inbox` shows each conversation partner's `name` | Nothing private in `users.name`, or switch the message routes off |
-| Electron's table `test` is under its object routes (the private export ships on) wherever the project does not write that route's `access` | In production write each object route's `access` with only the project's tables |
+| Electron's table `test` is under its `/admin` object routes wherever the project does not write that route's `access` | In production write each `/admin` object route's `access` with only the project's tables |
 | Electron caps no open connections and gives a body up to 330 seconds to arrive | Run behind a proxy that limits connections and slow requests |
 
 ## deploy — a server image, files only or with code

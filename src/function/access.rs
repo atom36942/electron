@@ -514,7 +514,7 @@ mod tests {
     // under /my, as under /public and /private, is another user's row: the columns allowed.
     #[test]
     fn a_table_written_under_an_object_route_is_reached() {
-        let text = crate::core::repo_access().replace(r#""GET /my/object-read/{table}":{"test":{"blocked_column":[],"owner_column":["created_by_id"]}}"#, r#""GET /my/object-read/{table}": {"message": {"blocked_column": ["description"], "owner_column": ["received_by_id", "created_by_id"]}, "users": {"allowed_column": ["id", "name"]}}"#);
+        let text = crate::core::repo_access().replace(r#""GET /my/object-read/{table}":{}"#, r#""GET /my/object-read/{table}": {"message": {"blocked_column": ["description"], "owner_column": ["received_by_id", "created_by_id"]}, "users": {"allowed_column": ["id", "name"]}}"#);
         let (schema, access) = (schema(), parse(&text, &schema()).expect("the changed file is accepted"));
         let tables = read_tables(&access, &schema, MY_OBJECT_READ);
         // another user reached by a relation is shown by the columns allowed, and no other
@@ -523,10 +523,13 @@ mod tests {
         assert_eq!(tables["message"].owner, ["received_by_id", "created_by_id"]);
         assert!(!tables["message"].column.iter().any(|(name, _)| name == "description") && tables["message"].only.is_none());
         assert!(tables[TABLE_USERS].owner.is_empty() && tables[TABLE_USERS].only == Some(USERS_ACTIVE_ONLY) && !tables.contains_key("test"));
-        // Electron's api.json opens the table `test` on every tier, whole, so the routes can be tried
-        for route in [PUBLIC_OBJECT_READ, PRIVATE_OBJECT_READ, ADMIN_OBJECT_READ] {
-            let tables = read_tables(&access, &schema, route);
-            assert!(tables.len() == 1 && tables["test"].column.len() == schema.table["test"].column.len(), "{route}");
+        // Electron's api.json opens the table `test` whole under /admin alone, so the routes can be
+        // tried; the other tiers reach no table of Electron's until a project writes their access
+        let tables = read_tables(&access, &schema, ADMIN_OBJECT_READ);
+        assert!(tables.len() == 1 && tables["test"].column.len() == schema.table["test"].column.len());
+        let shipped = parse(&crate::core::repo_access(), &schema).expect("Electron's access is accepted");
+        for route in ROUTE.iter().filter(|route| route.tier != Tier::Admin && !matches!(route.work, Work::UserRead | Work::Profile | Work::ProfileUpdate)) {
+            assert!(shipped[route.key].is_empty(), "{}", route.key);
         }
     }
 
@@ -551,7 +554,7 @@ mod tests {
         assert_eq!(refused(&with(r#"{"users": {"allowed_column": ["id", "password", "nothing", "id"]}}"#)), ["'GET /private/user-read': 'access': table 'users' has no column 'nothing'", "'GET /private/user-read': 'access': table 'users' allows 'id' twice"]);
         assert_eq!(refused(&with(r#"{"users": {"allowed_column": ["id", "password"]}}"#)), ["'GET /private/user-read': 'access': table 'users' cannot allow 'password' (it is never read)"]);
         // a user reached by a relation under /my is another user too: a block list there is refused, with what to write
-        let related = |rule: &str| crate::core::repo_access().replace(r#""GET /my/object-read/{table}":{"test":{"blocked_column":[],"owner_column":["created_by_id"]}}"#, &format!(r#""GET /my/object-read/{{table}}": {{"test": {{"blocked_column": [], "owner_column": ["created_by_id"]}}, "users": {rule}}}"#));
+        let related = |rule: &str| crate::core::repo_access().replace(r#""GET /my/object-read/{table}":{}"#, &format!(r#""GET /my/object-read/{{table}}": {{"users": {rule}}}"#));
         assert!(parse(&related(r#"{"allowed_column": ["id", "name"]}"#), &schema).is_ok());
         assert_eq!(refused(&related(r#"{"blocked_column": ["password"]}"#)), ["'GET /my/object-read/{table}': 'access': table 'users' is shown to others here, so it names allowed_column, the only columns answered, and no blocked_column: write {\"users\": {\"allowed_column\": [\"id\", \"name\"]}}"]);
         // the caller's own row and an admin's reads name what is blocked, as every other table does everywhere
@@ -753,9 +756,9 @@ mod tests {
         }
         assert!(parse(&with(MY_OBJECT_DEACTIVATE, r#"{"task": {"blocked_column": [], "owner_column": ["user_id"]}}"#), &schema).is_ok());
         assert_eq!(refused(MY_OBJECT_DEACTIVATE, r#"{"task": {"blocked_column": [], "buffer_rows": 5}}"#), ["'PUT /my/object-deactivate/{table}': 'access': table 'task': buffer_rows is only for a table under an object create route", "'PUT /my/object-deactivate/{table}': 'access': table 'task' needs owner_column, the columns that make a row the caller's"]);
-        // `users` and the log are never written here; Electron's api.json ships the table `test` under each
+        // `users` and the log are never written here; Electron's api.json ships the table `test` under the admin's
         let (schema, access) = (self::schema(), parse(&crate::core::repo_access(), &self::schema()).expect("Electron's access is accepted"));
-        for route in [MY_OBJECT_DEACTIVATE, ADMIN_OBJECT_DEACTIVATE, ADMIN_OBJECT_ACTIVATE] {
+        for route in [ADMIN_OBJECT_DEACTIVATE, ADMIN_OBJECT_ACTIVATE] {
             assert_eq!(access[route].keys().collect::<Vec<_>>(), ["test"], "{route}");
             let text = crate::core::repo_access().replace(&format!(r#""{route}":{{"test":"#), &format!(r#""{route}":{{"users":{{"blocked_column":[]}},"log_api":{{"blocked_column":[]}},"message":{{"blocked_column":[]}},"test":"#));
             let errors = parse(&text, &schema).err().expect("the access is refused");

@@ -525,16 +525,22 @@ fn refused_line(error: tokio_postgres::Error) -> Failure {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::function::access::{ADMIN_OBJECT_ACTIVATE, ADMIN_OBJECT_DEACTIVATE, MY_OBJECT_DEACTIVATE, ROUTE};
+    use crate::function::access::{ADMIN_OBJECT_ACTIVATE, ADMIN_OBJECT_DEACTIVATE, MY_OBJECT_CREATE, MY_OBJECT_DEACTIVATE, MY_OBJECT_DELETE, MY_OBJECT_UPDATE, PUBLIC_OBJECT_CREATE, ROUTE};
 
     // The two columns that say a row is switched off are written by their own routes alone: no
     // create, update or import takes them, on any table, and a switch takes no column at all.
     #[test]
     fn no_object_write_takes_the_columns_that_switch_a_row_off() {
         let schema = crate::postgres::schema::read(&crate::core::repo_schema()).expect("the repo's schema.json is accepted");
-        let access = crate::function::access::parse(&crate::core::repo_access(), &schema).expect("Electron's access is accepted");
-        let all = writables(&access, &schema);
         assert!(DEACTIVATED_COLUMN.iter().all(|name| schema.table["test"].column.iter().any(|column| column.name == *name)));
+        // Electron ships `test` under the admin's write routes; under the others a project writes it, as here
+        let tried = |text: String, route: &&str| {
+            let rule = if route.starts_with("POST ") { r#"{"blocked_column":[]}"# } else { r#"{"blocked_column":[],"owner_column":["created_by_id"]}"# };
+            text.replace(&format!(r#""{route}":{{}}"#), &format!(r#""{route}":{{"test":{rule}}}"#))
+        };
+        let text = [PUBLIC_OBJECT_CREATE, MY_OBJECT_CREATE, MY_OBJECT_UPDATE, MY_OBJECT_DEACTIVATE, MY_OBJECT_DELETE].iter().fold(crate::core::repo_access(), tried);
+        let access = crate::function::access::parse(&text, &schema).expect("the access is accepted");
+        let all = writables(&access, &schema);
         for (route, write) in ROUTE.iter().filter_map(|route| Some((route.key, route.write()?))) {
             let table = &all[route]["test"];
             let names: Vec<&str> = table.fields().iter().map(|field| field.name.as_str()).collect();
