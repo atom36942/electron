@@ -93,7 +93,7 @@ impl Project {
     pub fn start(self) -> ! {
         let runtime = match tokio::runtime::Builder::new_multi_thread().enable_all().build() {
             Ok(runtime) => runtime,
-            Err(error) => crate::start::stop(&[format!("the runtime cannot be started: {error}")]),
+            Err(error) => crate::command::stop(&[format!("the runtime cannot be started: {error}")]),
         };
         runtime.block_on(crate::start::run(self));
         std::process::exit(0)

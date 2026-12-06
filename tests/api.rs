@@ -726,6 +726,11 @@ fn api_file_problems_stop_startup() {
     assert!(code == Some(1) && message.contains("'api.json': 'GET /nothing': is not a route of Electron's, so it is the project's own and needs its work: sql (a file of the folder 'sql') or code (a route of the project's program)"), "got: {message}");
     let (code, message) = own(json!({"sql": null, "code": "nothing_read", "input": {}, "is_one_row": null}));
     assert!(code == Some(1) && message.contains("'api.json': 'GET /nothing': code 'nothing_read' is not a route of this program: a project with routes in code is started by its own program, which names each with .route(\"nothing_read\", ...) (see 'electron guide code')"), "got: {message}");
+    // with `--json` the same problems are one object on stdout, each with its file, key and topic; nothing on stderr
+    let Output { status, stdout, stderr } = deployment.command(&postgres_url()).arg("--json").output().expect("the server binary starts");
+    let answer: Value = serde_json::from_slice(&stdout).expect("one JSON object");
+    assert_eq!((status.code(), stderr.is_empty()), (Some(1), true));
+    assert_eq!(answer, json!({"ok": false, "problems": [{"file": "api.json", "key": "GET /nothing", "message": "code 'nothing_read' is not a route of this program: a project with routes in code is started by its own program, which names each with .route(\"nothing_read\", ...) (see 'electron guide code')", "topic": "code"}]}));
     // the work of a route of Electron's is Electron's: none of its four keys is a project's to write
     deployment.api(&api_with("GET /health", r#"{"is_active": true, "sql": null, "input": {}}"#));
     let message = deployment.stops(&postgres_url()).1;
@@ -762,6 +767,19 @@ fn api_file_problems_stop_startup() {
     std::fs::remove_file(deployment.folder.join("api.json")).unwrap();
     assert!(deployment.stops(&postgres_url()).1.contains("'api.json' cannot be read"));
     assert_eq!(sql("SELECT to_regclass('electron_test_api_file')::text IS NULL"), ["t"]);
+}
+
+// A start with `--json` says one object on stdout once it listens; its own lines go to stderr.
+#[test]
+fn a_start_with_json_says_one_object_when_it_listens() {
+    const PORT: u16 = 8061;
+    let mut command = electron();
+    command.arg("--json").env("PORT", PORT.to_string()).stdout(Stdio::piped()).stderr(Stdio::null());
+    let mut server = Server(command.spawn().expect("the server binary starts"));
+    let mut line = String::new();
+    std::io::BufRead::read_line(&mut std::io::BufReader::new(server.0.stdout.take().unwrap()), &mut line).unwrap();
+    assert_eq!(line, format!("{{\"ok\":true,\"port\":{PORT}}}\n"));
+    assert_eq!(request(PORT, "GET", "/health").0, 200);
 }
 
 #[test]
@@ -2639,8 +2657,16 @@ fn the_schema_plan_shows_what_a_start_would_change() {
     let (code, out, _) = run("schema-plan");
     assert!(code == Some(0) && out.contains("schema plan: a start would change 2 (nothing is applied now):") && out.contains(&format!("CREATE TABLE \"{name}\"")), "{out}");
     assert_eq!(sql(&format!("SELECT count(*) FROM information_schema.tables WHERE table_name = '{name}'")), ["0"]);
+    // with `--json`: one object, the start's own lines on stderr
+    let output = deployment.command(&postgres_url()).args(["schema-plan", "--json"]).output().expect("the server binary starts");
+    let plan: Value = serde_json::from_slice(&output.stdout).expect("one JSON object");
+    assert_eq!((output.status.code(), &plan["ok"], plan["changes"].as_array().map(Vec::len), &plan["sql"]), (Some(0), &json!(true), Some(2), &json!([])), "{plan}");
+    assert!(plan["statements"][0].as_str().is_some_and(|statement| statement.starts_with(&format!("CREATE TABLE \"{name}\""))), "{plan}");
     let (code, _, error) = run("plan");
     assert!(code == Some(1) && error.contains("'plan' is not a command"), "{error}");
+    let output = deployment.command(&postgres_url()).args(["plan", "--json"]).output().expect("the server binary starts");
+    let refused: Value = serde_json::from_slice(&output.stdout).expect("one JSON object");
+    assert!(output.status.code() == Some(1) && refused["ok"] == json!(false) && refused["problems"][0]["message"].as_str().unwrap().starts_with("'plan' is not a command"), "{refused}");
     // `electron core` prints what every project inherits: Electron's tables, routes and access
     let (code, out, _) = run("core");
     assert!(code == Some(0) && out.contains("# schema.json") && out.contains(r#""users": {"#) && out.contains("# api.json") && out.contains(r#""GET /health":"#) && out.contains("# access.json") && out.contains(r#""GET /my/profile":"#), "{out}");
@@ -2679,6 +2705,9 @@ fn format_lays_out_the_four_files_and_check_names_those_not_in_layout() {
     let before: Vec<Value> = ["schema.json", "meta.json", "access.json"].iter().map(|name| serde_json::from_str(&read(name)).unwrap()).collect();
     let (code, _, error) = run(&["format", "--check"]);
     assert_eq!((code, error.as_str()), (Some(1), "electron: not in layout (run 'electron format'): schema.json, meta.json, access.json\n"));
+    let (code, out, _) = run(&["format", "--check", "--json"]);
+    let problem = |file: &str| json!({"file": file, "key": null, "message": "not in layout (run 'electron format')", "topic": "start"});
+    assert_eq!((code, serde_json::from_str::<Value>(&out).unwrap()), (Some(1), json!({"ok": false, "problems": [problem("schema.json"), problem("meta.json"), problem("access.json")]})));
     assert_eq!(read("meta.json"), META_EMPTY);
     let (code, out, _) = run(&["format"]);
     assert_eq!((code, out.as_str()), (Some(0), "electron: laid out: schema.json, meta.json, access.json\n"));
@@ -2688,6 +2717,8 @@ fn format_lays_out_the_four_files_and_check_names_those_not_in_layout() {
     assert_eq!(before, after);
     let (code, out, _) = run(&["format", "--check"]);
     assert_eq!((code, out.as_str()), (Some(0), "electron: the four files are in layout\n"));
+    let (code, out, _) = run(&["--json", "format", "--check"]);
+    assert_eq!((code, out.as_str()), (Some(0), "{\"ok\":true,\"laid_out\":[]}\n"));
     // the files still start a server: a plan reads them all
     let plan = deployment.command(&postgres_url()).arg("schema-plan").output().expect("the server binary starts");
     assert_eq!(plan.status.code(), Some(0), "{}", String::from_utf8_lossy(&plan.stderr));

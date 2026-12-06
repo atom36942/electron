@@ -6,6 +6,7 @@ use crate::function::{self, access, buffer, cache, log, monitor, object, page, p
 use crate::postgres::migrate;
 use crate::project::Project;
 use crate::router::{self, middleware, openapi, response};
+use crate::command::{self, say, stop, Word};
 use crate::{constant, core, load, postgres, App, AppState};
 
 // The whole start, in the order of AGENTS.md "Startup"; it returns when the server has stopped.
@@ -13,11 +14,13 @@ pub async fn run(project: Project) {
     // `electron` serves; `electron schema-plan` shows what a start would change in the database and
     // ends; `electron core` prints the four files every project inherits and ends; `electron guide` prints
     // how a project is built on this version, by topic (`guide.rs`), and ends; `electron format` lays
-    // out the folder's four files (`format.rs`), or with `--check` only fails when one is not, and ends
-    let is_schema_plan = match std::env::args().nth(1).as_deref() {
-        None => false,
-        Some(constant::COMMAND_SCHEMA_PLAN) => true,
-        Some(constant::COMMAND_CORE) => {
+    // out the folder's four files (`format.rs`), or with `--check` only fails when one is not, and ends.
+    // With `--json` a start, a plan and `format` answer one JSON object on stdout (`command.rs`)
+    let is_schema_plan = match command::read() {
+        Err(problem) => stop(&[problem]),
+        Ok(Word::Serve) => false,
+        Ok(Word::SchemaPlan) => true,
+        Ok(Word::Core) => {
             for (name, text) in [(constant::SCHEMA_FILE, core::SCHEMA), (constant::API_FILE, core::API), (constant::ACCESS_FILE, core::ACCESS), (constant::META_FILE, core::META)] {
                 println!("# {name}: what Electron {} holds, which every project inherits\n{}\n", env!("CARGO_PKG_VERSION"), text.trim_end());
             }
@@ -27,28 +30,17 @@ pub async fn run(project: Project) {
             }
             return;
         }
-        Some(constant::COMMAND_GUIDE) => match crate::guide::text(std::env::args().nth(2).as_deref()) {
+        Ok(Word::Guide(topic)) => match crate::guide::text(topic.as_deref()) {
             Ok(text) => {
                 println!("{text}");
                 return;
             }
             Err(problem) => stop(&[problem]),
         },
-        Some(constant::COMMAND_FORMAT) => {
-            let is_check = match std::env::args().nth(2).as_deref() {
-                None => false,
-                Some(constant::COMMAND_FORMAT_CHECK) => true,
-                Some(other) => stop(&[format!("'{other}' is not a word of '{}': none to lay out the four files, or '{}' to change nothing and fail when one is not in layout", constant::COMMAND_FORMAT, constant::COMMAND_FORMAT_CHECK)]),
-            };
-            match crate::format::run(is_check) {
-                Err(problems) => stop(&problems),
-                Ok(differ) if differ.is_empty() => println!("electron: the four files are in layout"),
-                Ok(differ) if is_check => stop(&[format!("not in layout (run 'electron {}'): {}", constant::COMMAND_FORMAT, differ.join(", "))]),
-                Ok(differ) => println!("electron: laid out: {}", differ.join(", ")),
-            }
+        Ok(Word::Format { is_check }) => {
+            format(is_check);
             return;
         }
-        Some(other) => stop(&[format!("'{other}' is not a command: start with no word to serve, with '{}' to see what a start would change in the database, with '{}' to see what every project inherits, with '{}' to read how a project is built, or with '{}' to lay out the four JSON files", constant::COMMAND_SCHEMA_PLAN, constant::COMMAND_CORE, constant::COMMAND_GUIDE, constant::COMMAND_FORMAT)]),
     };
     // what the program declared: its settings, its routes in code and its jobs
     let problems = project.problems();
@@ -83,26 +75,26 @@ pub async fn run(project: Project) {
         stop(&[format!("'config_root_page' must be {} or a page ({}); got '{}'", constant::ROOT_PAGE_NONE, page_name.join(", "), config.config_root_page)]);
     }
     match source {
-        load::Source::File => println!("electron: settings read from {}", constant::ENV_FILE),
-        load::Source::Environment => println!("electron: settings read from the environment (no {} file)", constant::ENV_FILE),
+        load::Source::File => say(&format!("settings read from {}", constant::ENV_FILE)),
+        load::Source::Environment => say(&format!("settings read from the environment (no {} file)", constant::ENV_FILE)),
     }
     if let load::Folder::Electron = folder {
-        println!("electron: the root of Electron's repo, its files as packed: run as the empty project");
+        say("the root of Electron's repo, its files as packed: run as the empty project");
     }
     // a setting of the project's own is named, never shown
     if !setting.is_empty() {
-        println!("electron: app settings read ({}): {}", setting.len(), declared.join(", "));
+        say(&format!("app settings read ({}): {}", setting.len(), declared.join(", ")));
     }
-    println!("electron: config_is_read_only={}", config.config_is_read_only);
-    println!("electron: {} read (tables: {})", constant::SCHEMA_FILE, postgres_schema.table.len());
-    println!("electron: {} read (routes: {})", constant::API_FILE, api.len());
-    println!("electron: {} read (routes: {})", constant::ACCESS_FILE, access.len());
-    println!("electron: {} read (keys: {})", constant::META_FILE, meta.len());
-    println!("electron: config_signup_role={}", config.config_signup_role);
-    println!("electron: config_is_behind_proxy={}", config.config_is_behind_proxy);
-    println!("electron: config_cors_origin={}", config.config_cors_origin);
+    say(&format!("config_is_read_only={}", config.config_is_read_only));
+    say(&format!("{} read (tables: {})", constant::SCHEMA_FILE, postgres_schema.table.len()));
+    say(&format!("{} read (routes: {})", constant::API_FILE, api.len()));
+    say(&format!("{} read (routes: {})", constant::ACCESS_FILE, access.len()));
+    say(&format!("{} read (keys: {})", constant::META_FILE, meta.len()));
+    say(&format!("config_signup_role={}", config.config_signup_role));
+    say(&format!("config_is_behind_proxy={}", config.config_is_behind_proxy));
+    say(&format!("config_cors_origin={}", config.config_cors_origin));
     // a constant is said only when it is not its default
-    tuned_changed.iter().for_each(|changed| println!("electron: {changed}"));
+    tuned_changed.iter().for_each(|changed| say(changed));
     // checked when the settings were read
     let cors = middleware::Cors::read(&config.config_cors_origin).unwrap_or(middleware::Cors::None);
 
@@ -118,22 +110,29 @@ pub async fn run(project: Project) {
         Ok(health) => health,
         Err(error) => stop(&[format!("'config_postgres_url' is {error}")]),
     };
-    println!("electron: postgres connected");
+    say("postgres connected");
     if is_schema_plan {
-        match migrate::preview(&pool, &postgres_schema).await {
-            Ok((changed, _)) if changed.is_empty() => println!("electron: schema plan: nothing to change"),
-            Ok((changed, statements)) => {
-                println!("electron: schema plan: a start would change {} (nothing is applied now):", changed.len());
-                changed.iter().for_each(|change| println!("  {change}"));
-                println!("electron: schema plan: the SQL it would run:");
-                statements.iter().for_each(|statement| println!("  {statement};"));
-            }
+        let (changed, statements) = match migrate::preview(&pool, &postgres_schema).await {
+            Ok(plan) => plan,
             Err(errors) => stop(&errors),
-        }
+        };
         // the file's own SQL is no change of the plan: it runs at every start, after everything above
-        if !postgres_schema.sql.is_empty() {
-            println!("electron: schema plan: 'sql' of {} runs after that, at every start, in this order (not tried here: a start says what Postgres refuses):", constant::SCHEMA_FILE);
-            postgres_schema.sql.iter().for_each(|(name, statement)| println!("  {name}: {}", statement.split_whitespace().collect::<Vec<_>>().join(" ")));
+        let sql: Vec<(&String, String)> = postgres_schema.sql.iter().map(|(name, statement)| (name, statement.split_whitespace().collect::<Vec<_>>().join(" "))).collect();
+        if command::is_json() {
+            command::answer(&serde_json::json!({"ok": true, "changes": changed, "statements": statements, "sql": sql.iter().map(|(name, statement)| serde_json::json!({"name": name, "statement": statement})).collect::<Vec<_>>()}));
+            return;
+        }
+        if changed.is_empty() {
+            say("schema plan: nothing to change");
+        } else {
+            say(&format!("schema plan: a start would change {} (nothing is applied now):", changed.len()));
+            changed.iter().for_each(|change| println!("  {change}"));
+            say("schema plan: the SQL it would run:");
+            statements.iter().for_each(|statement| println!("  {statement};"));
+        }
+        if !sql.is_empty() {
+            say(&format!("schema plan: 'sql' of {} runs after that, at every start, in this order (not tried here: a start says what Postgres refuses):", constant::SCHEMA_FILE));
+            sql.iter().for_each(|(name, statement)| println!("  {name}: {statement}"));
         }
         return;
     }
@@ -143,17 +142,17 @@ pub async fn run(project: Project) {
         if let Err(errors) = migrate::verify(&pool, &postgres_schema).await {
             stop(&errors);
         }
-        println!("electron: postgres schema checked, nothing applied (config_is_read_only=true)");
+        say("postgres schema checked, nothing applied (config_is_read_only=true)");
     } else {
         match migrate::apply(&pool, &postgres_schema).await {
-            Ok(changed) if changed.is_empty() => println!("electron: postgres schema applied, nothing to change"),
-            Ok(changed) => println!("electron: postgres schema applied, changed: {}", changed.join(", ")),
+            Ok(changed) if changed.is_empty() => say("postgres schema applied, nothing to change"),
+            Ok(changed) => say(&format!("postgres schema applied, changed: {}", changed.join(", "))),
             Err(errors) => stop(&errors),
         }
         // 4. the root user
         if postgres_schema.control.is_root_user_set {
             match users::root_set(&pool, &config.config_root_user_password, &middleware::permission_ids(&api)).await {
-                Ok(done) => println!("electron: root user {done}"),
+                Ok(done) => say(&format!("root user {done}")),
                 Err(error) => stop(&[error]),
             }
         }
@@ -167,7 +166,7 @@ pub async fn run(project: Project) {
     };
     let own = route.iter().filter(|ready| !ready.route.is_core).count();
     if own > 0 {
-        println!("electron: the project's own routes are ready: {own}");
+        say(&format!("the project's own routes are ready: {own}"));
     }
 
     // 6. serve
@@ -204,7 +203,10 @@ pub async fn run(project: Project) {
         Ok(listener) => listener,
         Err(error) => stop(&[format!("port {port} cannot be opened: {error}")]),
     };
-    println!("electron: listening on port {port}");
+    say(&format!("listening on port {port}"));
+    if command::is_json() {
+        command::answer(&serde_json::json!({"ok": true, "port": port}));
+    }
     // the project's jobs: only where the database can be written
     let jobs = function::job::start(&app, if app.config.config_is_read_only { Vec::new() } else { job });
     // asked to stop (Ctrl+C, or the host's signal): no job starts a new run, requests in progress
@@ -215,7 +217,27 @@ pub async fn run(project: Project) {
         buffer::flush_last(&app.pool, &app.buffer).await;
         log::flush(&app.pool, &app.log).await;
     }
-    println!("electron: stopped");
+    say("stopped");
+}
+
+// `electron format [--check]`: the folder's four files laid out, or with `--check` only named when
+// not in layout. With `--json`, each file not in layout under `--check` is a problem of its own.
+fn format(is_check: bool) {
+    let differ = match crate::format::run(is_check) {
+        Ok(differ) => differ,
+        Err(problems) => stop(&problems),
+    };
+    let not_in_layout = format!("not in layout (run 'electron {}')", constant::COMMAND_FORMAT);
+    match (command::is_json(), is_check && !differ.is_empty()) {
+        (true, true) => {
+            command::answer(&command::refused(&differ.iter().map(|file| command::Problem { file: Some(file.to_string()), key: None, message: not_in_layout.clone(), topic: Some(constant::FORMAT_TOPIC.to_string()) }).collect::<Vec<_>>()));
+            std::process::exit(1)
+        }
+        (true, false) => command::answer(&serde_json::json!({"ok": true, "laid_out": if is_check { Vec::new() } else { differ }})),
+        (false, true) => stop(&[format!("{not_in_layout}: {}", differ.join(", "))]),
+        (false, false) if differ.is_empty() => say("the four files are in layout"),
+        (false, false) => say(&format!("laid out: {}", differ.join(", "))),
+    }
 }
 
 // Every connection is served by itself. One that sends no request within CONNECTION_IDLE_SEC is
@@ -284,12 +306,4 @@ fn port_read() -> u16 {
             Err(_) => stop(&[format!("{} must be a number from 1 to 65535, got '{value}'", constant::PORT_ENV)]),
         },
     }
-}
-
-// Prints every problem, one per line, and ends the process.
-pub fn stop(messages: &[String]) -> ! {
-    for message in messages {
-        eprintln!("electron: {message}");
-    }
-    std::process::exit(1)
 }

@@ -40,7 +40,7 @@ Rules:
 - Electron's routes first, then a route in SQL, then code (`electron guide routes`).
 - Every key of every file is written, even empty (`null`, `false`, `[]`, `{}`). An unknown, missing or repeated key (at any depth) stops the start. The four JSON files always exist.
 - Never change what Electron holds (its tables' columns, guards, a route's work or id); what is missing is asked of Electron and comes with a version. `electron core` output is read, never copied: a `schema.json` that is Electron's own stops the start.
-- Anything wrong stops the start, named, all problems at once. Files are read only at start. Commands: `schema-plan`, `guide`, `core`, `format`; any other word stops.
+- Anything wrong stops the start, named, all problems at once. Files are read only at start. Commands: `schema-plan`, `guide`, `core`, `format`; any other word stops. `--json`: `electron guide errors`.
 - The four JSON files are always in `electron format` layout (one route, column, index, label table per line, as the examples here): run it after editing; `electron format --check` changes nothing and fails naming the files not in it. Values and key order are kept; a file that is not JSON is refused. Never checked at start.
 - Names (tables, columns, checks, `sql` entries and files, inputs, `code`, settings, jobs): lowercase letters, digits, `_`, starting with a letter; tables, columns, checks 63 characters at most.
 - Users are deactivated, never deleted. `users` and `log_api` are never written through an object route.
@@ -822,3 +822,12 @@ Every answer is `{"status": 1, "message": ...}`, or `{"status": 0, "message": "<
 | 503 | `postgres cannot be reached`, `the rows are locked by another change: try again` | Postgres out of reach; rows locked past 10 seconds; 4 exports running; 100,000 buffered rows waiting |
 | 504 | `the database took too long and the statement was stopped: narrow the request` | A statement past 30 seconds (a group past 5) |
 | 500 | `something went wrong` | Server or schema fault; the server output has Postgres's code, words, detail, rule |
+
+On the command line a refused command prints `electron: <problem>` lines on stderr and exits 1. With `--json` (anywhere among the words; a start, `schema-plan`, `format`) stdout is one JSON object, exit codes the same:
+
+| Case | stdout |
+|---|---|
+| Refused | `{"ok": false, "problems": [{"file": "api.json", "key": "GET /x", "message": "...", "topic": "routes"}]}`: the file and key the line starts with, the topic it points to (else the file's); `null` where none |
+| A start that listens | `{"ok": true, "port": 3000}`; its other lines on stderr |
+| `schema-plan` | `{"ok": true, "changes": ["table task"], "statements": ["CREATE TABLE ..."], "sql": [{"name": "seed", "statement": "..."}]}` |
+| `format` | `{"ok": true, "laid_out": ["api.json"]}`; with `--check` each file not in layout is a problem, `laid_out` empty when none |

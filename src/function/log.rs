@@ -186,7 +186,7 @@ pub fn retention_start(app: App) {
             };
             match deleted.await {
                 Ok(0) => {}
-                Ok(rows) => println!("electron: log: {rows} rows older than {} days deleted", tuned().log_retention_day),
+                Ok(rows) => crate::command::say(&format!("log: {rows} rows older than {} days deleted", tuned().log_retention_day)),
                 Err(error) => eprintln!("electron: log: old rows could not be deleted: {error}"),
             }
         }

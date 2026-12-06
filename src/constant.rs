@@ -113,6 +113,11 @@ pub const COMMAND_GUIDE: &str = "guide";
 pub const COMMAND_FORMAT: &str = "format";
 // `electron format` with this word changes nothing: it fails when a file is not in layout
 pub const COMMAND_FORMAT_CHECK: &str = "--check";
+// the guide's topic that says the layout (a file not in it is a problem of that topic, not the file's)
+pub const FORMAT_TOPIC: &str = "start";
+// with this word, anywhere, a command that an agent reads answers one JSON object on stdout
+// (`command.rs`): a start, `schema-plan`, `format`
+pub const COMMAND_JSON: &str = "--json";
 // `electron guide` by topic: each topic of `GUIDE.md` starts at a heading `## <name> — <line>`;
 // this word prints them all
 pub const COMMAND_GUIDE_ALL: &str = "all";

@@ -31,6 +31,18 @@ pub fn topics() -> Vec<Topic> {
         .collect()
 }
 
+// The topic of a project's file, as the head's table of files says it (`| `api.json` | ... (`routes`) |`);
+// a folder's row (`sql/`) holds for every file in it. None for a name that is no file of the table.
+pub fn file_topic(file: &str) -> Option<&'static str> {
+    let head = GUIDE.split(GUIDE_TOPIC_HEADING).next().unwrap_or_default();
+    head.lines().filter_map(|row| row.strip_prefix("| `")).find_map(|row| {
+        let (names, holds) = row.split_once(" | ")?;
+        let is_named = names.split(", ").map(|name| name.trim_matches('`')).any(|name| name == file || (name.ends_with('/') && file.starts_with(name) && file.len() > name.len()));
+        let topic = holds.rsplit_once("(`")?.1.split_once("`)")?.0;
+        is_named.then_some(topic)
+    })
+}
+
 // What `electron guide` prints for a word, or why the word is not a topic.
 pub fn text(word: Option<&str>) -> Result<String, String> {
     let topics = topics();

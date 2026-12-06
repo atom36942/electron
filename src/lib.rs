@@ -3,6 +3,7 @@
 // in code or jobs is a program of its own that declares them and starts the same server. What
 // such a program may use is `project.rs`, public here at the root, and nothing else is.
 
+mod command;
 mod config;
 mod constant;
 mod core;
