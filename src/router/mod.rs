@@ -225,6 +225,11 @@ fn caller(call: &Call) -> Result<i64, Failure> {
     call.user().map(|user| user.id).ok_or_else(|| Failure::new(StatusCode::UNAUTHORIZED, "token missing"))
 }
 
+// The caller of an /admin route, whose permissions decide which users it reaches (`users::reach`).
+fn admin(call: &Call) -> Result<&middleware::User, Failure> {
+    call.user().ok_or_else(|| Failure::new(StatusCode::UNAUTHORIZED, "token missing"))
+}
+
 // One value of the body as the object a users update takes: the column and its new value.
 fn column(call: &mut Call, name: &str) -> Map<String, Value> {
     call.take(name).map(|value| (name.to_string(), value)).into_iter().collect()
@@ -522,12 +527,12 @@ async fn admin_user_create(call: Call) -> Done {
 async fn admin_user_update(mut call: Call) -> Done {
     let given = call.take_rest();
     input::check(&call.app().users.admin_update, &given)?;
-    done(ok_raw(users::update(call.app(), int(&call, "id"), Changer::Admin(caller(&call)?), &given).await?))
+    done(ok_raw(users::update(call.app(), int(&call, "id"), Changer::Admin(admin(&call)?), &given).await?))
 }
 
 // Another user's password. They log in again: their refresh tokens made before stop working.
 async fn admin_user_password_update(call: Call) -> Done {
-    users::password_update(call.app(), int(&call, "id"), Changer::Admin(caller(&call)?), text(&call, "password")).await?;
+    users::password_update(call.app(), int(&call, "id"), Changer::Admin(admin(&call)?), text(&call, "password")).await?;
     done(ok("password updated"))
 }
 
@@ -536,15 +541,18 @@ async fn admin_user_password_update(call: Call) -> Done {
 // the permission to move a user to another role). Answers their row as it is now.
 async fn admin_user_column_update(mut call: Call, name: &'static str) -> Done {
     let given = column(&mut call, name);
-    done(ok_raw(users::update(call.app(), int(&call, "id"), Changer::Admin(caller(&call)?), &given).await?))
+    done(ok_raw(users::update(call.app(), int(&call, "id"), Changer::Admin(admin(&call)?), &given).await?))
 }
 
 // What another user may do inside their role: their permissions (the ids of the routes they may
-// call where a route asks for one), written whole. Answers their row as it is now.
+// call where a route asks for one), written whole; an admin other than the root user gives only
+// permissions it holds (`users::grant_check`). Answers their row as it is now.
 async fn admin_user_permission_update(mut call: Call) -> Done {
     let given = column(&mut call, "permissions");
     permissions_check(&given["permissions"], &middleware::permission_ids(&call.app().api))?;
-    done(ok_raw(users::update(call.app(), int(&call, "id"), Changer::Admin(caller(&call)?), &given).await?))
+    let given_ids: Vec<i32> = given["permissions"].as_array().into_iter().flatten().filter_map(Value::as_i64).filter_map(|id| i32::try_from(id).ok()).collect();
+    users::grant_check(admin(&call)?, &given_ids)?;
+    done(ok_raw(users::update(call.app(), int(&call, "id"), Changer::Admin(admin(&call)?), &given).await?))
 }
 
 // A permission list is the ids of routes that ask for a permission, each once (that each is a
@@ -566,19 +574,19 @@ fn permissions_check(permissions: &Value, known: &[i32]) -> Result<(), Failure> 
 
 // Another user's account, switched off, with the reason.
 async fn admin_user_deactivate(call: Call) -> Done {
-    users::deactivate(call.app(), int(&call, "id"), Changer::Admin(caller(&call)?), text(&call, "reason")).await?;
+    users::deactivate(call.app(), int(&call, "id"), Changer::Admin(admin(&call)?), text(&call, "reason")).await?;
     done(ok("deactivated"))
 }
 
 // A deactivated account, switched on again.
 async fn admin_user_activate(call: Call) -> Done {
-    users::activate(call.app(), int(&call, "id"), caller(&call)?).await?;
+    users::activate(call.app(), int(&call, "id"), admin(&call)?).await?;
     done(ok("activated"))
 }
 
 // Another user's sessions, ended: they log in again.
 async fn admin_user_logout(call: Call) -> Done {
-    users::logout(call.app(), int(&call, "id"), Changer::Admin(caller(&call)?)).await?;
+    users::logout(call.app(), int(&call, "id"), Changer::Admin(admin(&call)?)).await?;
     done(ok("logged out"))
 }
 

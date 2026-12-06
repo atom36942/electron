@@ -1226,6 +1226,59 @@ fn an_admin_changes_another_users_profile_and_password() {
     sql(&format!("BEGIN; ALTER TABLE users DISABLE TRIGGER electron_delete_disabled; DELETE FROM users WHERE id = {id}; ALTER TABLE users ENABLE TRIGGER electron_delete_disabled; COMMIT"));
 }
 
+// An admin other than the root user gives only permissions it holds, and changes only users who
+// hold none it lacks: the permission to write permissions is not every permission.
+#[test]
+fn an_admin_reaches_only_users_holding_no_more_than_it_does() {
+    const PORT: u16 = 8092;
+    let deployment = Deployment::new("admin_reach");
+    deployment.schema(SCHEMA_EMPTY);
+    let _server = deployment.serve(PORT);
+    let mark = format!("electron_test_reach_{}", std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos());
+    let route = |key: &str| serde_json::from_str::<Value>(include_str!("../api.json")).unwrap()[key]["id"].as_i64().unwrap();
+    let (grant, password, username, deactivate, logout, query) = (route("PUT /admin/user-permission-update"), route("PUT /admin/user-password-update"), route("PUT /admin/user-username-update"), route("PUT /admin/user-deactivate"), route("PUT /admin/user-logout"), route("POST /admin/query-read"));
+    let root = root_token(PORT);
+    // a sub-admin holding four permissions; a user holding none; a peer holding one more than the sub-admin
+    let made = |name: &str, permissions: Value| {
+        let username = format!("{mark}_{name}");
+        let (_, row) = call(PORT, "POST", "/admin/user-create", Some(&root), json!({"username": username, "password": "password-1", "role": 2}));
+        let id = row["message"]["id"].as_i64().unwrap_or_else(|| panic!("{row}"));
+        assert_eq!(call(PORT, "PUT", "/admin/user-permission-update", Some(&root), json!({"id": id, "permissions": permissions})).0, 200);
+        (id, username)
+    };
+    let (sub, sub_name) = made("sub", json!([grant, password, username, deactivate, logout]));
+    let (user, user_name) = made("user", json!([]));
+    let (peer, _) = made("peer", json!([grant, password, query]));
+    let token = call(PORT, "POST", "/login", None, json!({"username": sub_name, "password": "password-1", "role": 2})).1["message"]["access_token"].as_str().unwrap().to_string();
+    let as_sub = |path: &str, body: Value| call(PORT, "PUT", path, Some(&token), body);
+
+    // granting: only what it holds, to itself too
+    let every: Vec<i64> = serde_json::from_str::<Value>(include_str!("../api.json")).unwrap().as_object().unwrap().values().filter(|entry| entry["is_permission"] == true).map(|entry| entry["id"].as_i64().unwrap()).collect();
+    let (code, answer) = as_sub("/admin/user-permission-update", json!({"id": sub, "permissions": every}));
+    assert_eq!(code, 403, "{answer}");
+    assert!(answer["message"].as_str().unwrap().starts_with("you cannot give permissions you do not hold: "), "{answer}");
+    assert_eq!(as_sub("/admin/user-permission-update", json!({"id": user, "permissions": [password, query]})), (403, json!({"status": 0, "message": format!("you cannot give permissions you do not hold: {query}")})));
+    assert_eq!(as_sub("/admin/user-permission-update", json!({"id": user, "permissions": [password]})).0, 200);
+    assert_eq!(sql(&format!("SELECT permissions::text FROM users WHERE id = {sub}")), [format!("{{{grant},{password},{username},{deactivate},{logout}}}")]);
+
+    // changing: a user holding no permission it lacks, never one holding more
+    assert_eq!(as_sub("/admin/user-password-update", json!({"id": user, "password": "password-2"})).0, 200);
+    let beyond = json!({"status": 0, "message": format!("user {peer} holds permissions you do not ({query}): only an admin holding all of them changes this user")});
+    assert_eq!(as_sub("/admin/user-password-update", json!({"id": peer, "password": "password-2"})), (403, beyond.clone()));
+    assert_eq!(as_sub("/admin/user-username-update", json!({"id": peer, "username": format!("{mark}_taken")})), (403, beyond.clone()));
+    assert_eq!(as_sub("/admin/user-permission-update", json!({"id": peer, "permissions": []})), (403, beyond.clone()));
+    assert_eq!(as_sub("/admin/user-deactivate", json!({"id": peer, "reason": "x"})), (403, beyond.clone()));
+    assert_eq!(as_sub("/admin/user-logout", json!({"id": peer})), (403, beyond.clone()));
+    assert_eq!(call(PORT, "POST", "/login", None, json!({"username": format!("{mark}_peer"), "password": "password-1", "role": 2})).0, 200);
+    assert_eq!(as_sub("/admin/user-password-update", json!({"id": 999_999_999, "password": "password-2"})), (404, json!({"status": 0, "message": "user not found"})));
+    assert_eq!(call(PORT, "POST", "/login", None, json!({"username": user_name, "password": "password-2", "role": 2})).0, 200);
+    // the root user keeps full power
+    assert_eq!(call(PORT, "PUT", "/admin/user-password-update", Some(&root), json!({"id": peer, "password": "password-3"})).0, 200);
+    assert_eq!(call(PORT, "PUT", "/admin/user-permission-update", Some(&root), json!({"id": sub, "permissions": every})).0, 200);
+
+    sql(&format!("BEGIN; ALTER TABLE users DISABLE TRIGGER electron_delete_disabled; DELETE FROM users WHERE username LIKE '{mark}%'; ALTER TABLE users ENABLE TRIGGER electron_delete_disabled; COMMIT"));
+}
+
 // A path with its query string, each value written as a URL carries it.
 fn with_query(path: &str, pairs: &[(&str, &str)]) -> String {
     let encode = |text: &str| text.bytes().map(|byte| if byte.is_ascii_alphanumeric() || b"-_.~".contains(&byte) { (byte as char).to_string() } else { format!("%{byte:02X}") }).collect::<String>();

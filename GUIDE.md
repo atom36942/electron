@@ -227,6 +227,7 @@ A table is reached only by the routes it is written under. A route written here 
 | `/admin` | A user whose `permissions` hold the route's id (`admin` holds all) | All |
 
 - Role and permission are per route, so they hold for every table under it; never per table.
+- An admin other than the root user (`admin`) gives only permissions it holds (403 `you cannot give permissions you do not hold: 51`), and changes, logs out, deactivates or activates only a user who is not role 1 and holds no permission it lacks (403 `user 7 holds permissions you do not (51): only an admin holding all of them changes this user`). So the permission to write permissions, or to set passwords, is never more than the admin holds. The root user reaches everyone.
 - Generic routes know three row scopes: everyone's, my own, all. A rule depending on another table (project member, same company, maker's manager) is a project route:
 
 ```sql

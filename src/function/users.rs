@@ -10,6 +10,7 @@ use tokio_postgres::error::SqlState;
 use tokio_postgres::types::Type;
 
 use crate::constant::{PASSWORD_HASH_CONCURRENT_MAX, PASSWORD_HASH_ITERATIONS, PASSWORD_HASH_MEMORY_KB, PASSWORD_HASH_PARALLELISM, PASSWORD_LENGTH_MAX, PASSWORD_LENGTH_MIN, ROOT_USER_ID, ROOT_USER_ROLE, ROOT_USER_USERNAME, USERS_LAST_ACTIVE_SEC};
+use crate::router::middleware::User;
 use crate::router::response::Failure;
 use crate::function::token::{self, Pair};
 use crate::AppState;
@@ -238,19 +239,27 @@ pub async fn profile(app: &AppState, id: i64) -> Result<Vec<u8>, Failure> {
 }
 
 // Who a user's row is changed for. The owner, through /my: a deactivated owner is stopped, in the
-// same trip. An admin, through /admin: any user, whatever their state.
-#[derive(Clone, Copy, PartialEq)]
-pub enum Changer {
+// same trip. An admin, through /admin: any user, whatever their state, within the admin's reach.
+#[derive(Clone, Copy)]
+pub enum Changer<'a> {
     Owner,
-    Admin(i64),
+    Admin(&'a User),
 }
 
-impl Changer {
+impl<'a> Changer<'a> {
     // the user written into `updated_by_id`
     fn by(self, id: i64) -> i64 {
         match self {
             Changer::Owner => id,
-            Changer::Admin(admin) => admin,
+            Changer::Admin(admin) => admin.id,
+        }
+    }
+
+    // the admin whose reach the change keeps to (`reach`); none for the owner
+    fn admin(self) -> Option<&'a User> {
+        match self {
+            Changer::Owner => None,
+            Changer::Admin(admin) => Some(admin),
         }
     }
 
@@ -263,11 +272,54 @@ impl Changer {
     }
 }
 
+// Whether an admin is the root user, who reaches every user and gives any permission.
+fn is_root(admin: &User) -> bool {
+    admin.id == ROOT_USER_ID
+}
+
+// An admin other than the root user changes only a user who is not of the root user's role and
+// holds no permission the admin lacks: holding the permission to change users is not holding
+// every permission. Said in SQL for the UPDATE (`place`: where the admin's permissions are sent),
+// and as the refusal when it changed no row (`out_of_reach`). The root user: no condition.
+fn reach(admin: Option<&User>, place: usize) -> String {
+    match admin {
+        Some(admin) if !is_root(admin) => format!(" AND u.role <> {ROOT_USER_ROLE} AND u.permissions <@ (${place}::integer[])"),
+        _ => String::new(),
+    }
+}
+
+// The admin's permissions to send with a statement made by `reach`, when it asks for them.
+fn reach_values(changer: Changer<'_>) -> Option<&[i32]> {
+    match changer {
+        Changer::Admin(admin) if !is_root(admin) => Some(&admin.permissions),
+        _ => None,
+    }
+}
+
+// Why a user is out of an admin's reach (`reach`); None: within it.
+pub fn out_of_reach(admin: &User, id: i64, role: i16, permissions: &[i32]) -> Option<Failure> {
+    if is_root(admin) {
+        return None;
+    }
+    if role == ROOT_USER_ROLE {
+        return Some(Failure::new(StatusCode::FORBIDDEN, format!("user {id} is of role {ROOT_USER_ROLE}: only the root user changes them")));
+    }
+    let lacking: Vec<String> = permissions.iter().filter(|permission| !admin.permissions.contains(permission)).map(i32::to_string).collect();
+    (!lacking.is_empty()).then(|| Failure::new(StatusCode::FORBIDDEN, format!("user {id} holds permissions you do not ({}): only an admin holding all of them changes this user", lacking.join(", "))))
+}
+
+// An admin other than the root user gives only permissions it holds itself: the permission to
+// write permissions is not every permission.
+pub fn grant_check(admin: &User, permissions: &[i32]) -> Result<(), Failure> {
+    let lacking: Vec<String> = permissions.iter().filter(|permission| !is_root(admin) && !admin.permissions.contains(permission)).map(i32::to_string).collect();
+    if lacking.is_empty() { Ok(()) } else { Err(Failure::new(StatusCode::FORBIDDEN, format!("you cannot give permissions you do not hold: {}", lacking.join(", ")))) }
+}
+
 // The UPDATE changed no row: this says why.
-async fn not_written(client: &deadpool_postgres::Object, id: i64, changer: Changer) -> Failure {
-    match (client.query_opt("SELECT 1 FROM users WHERE id = $1", &[&id]).await, changer) {
+async fn not_written(client: &deadpool_postgres::Object, id: i64, changer: Changer<'_>) -> Failure {
+    match (client.query_opt("SELECT role, permissions FROM users WHERE id = $1", &[&id]).await, changer) {
         (Ok(Some(_)), Changer::Owner) => Failure::new(StatusCode::FORBIDDEN, "account deactivated"),
-        (Ok(Some(_)), Changer::Admin(_)) => Failure::new(StatusCode::CONFLICT, "user is already deactivated"),
+        (Ok(Some(row)), Changer::Admin(admin)) => out_of_reach(admin, id, row.get(0), &row.get::<_, Vec<i32>>(1)).unwrap_or_else(|| Failure::new(StatusCode::CONFLICT, "user is already deactivated")),
         (Ok(None), Changer::Owner) => Failure::new(StatusCode::UNAUTHORIZED, "token invalid"),
         (Ok(None), Changer::Admin(_)) => Failure::new(StatusCode::NOT_FOUND, "user not found"),
         (Err(error), _) => refused(error),
@@ -279,7 +331,7 @@ async fn not_written(client: &deadpool_postgres::Object, id: i64, changer: Chang
 // declaration: the columns `access.json` allows for that route (and for the routes that change
 // one column each, that column). Postgres turns each JSON value into its column's type, so a
 // column added to `schema.json` needs no code. Answers the row as the changer reads it.
-pub async fn update(app: &AppState, id: i64, changer: Changer, given: &serde_json::Map<String, serde_json::Value>) -> Result<Vec<u8>, Failure> {
+pub async fn update(app: &AppState, id: i64, changer: Changer<'_>, given: &serde_json::Map<String, serde_json::Value>) -> Result<Vec<u8>, Failure> {
     writes(app)?;
     if given.is_empty() {
         return Err(Failure::new(StatusCode::BAD_REQUEST, "send at least one column to change"));
@@ -297,11 +349,16 @@ pub async fn update(app: &AppState, id: i64, changer: Changer, given: &serde_jso
         Changer::Owner => &app.users.my_row,
         Changer::Admin(_) => &app.users.admin_row,
     };
-    let statement = format!("UPDATE users u SET {}, updated_by_id = $2::bigint FROM jsonb_populate_record(NULL::users, $3::text::jsonb) r WHERE u.id = $1{} RETURNING {row}", sets.join(", "), changer.only());
+    let statement = format!("UPDATE users u SET {}, updated_by_id = $2::bigint FROM jsonb_populate_record(NULL::users, $3::text::jsonb) r WHERE u.id = $1{}{} RETURNING {row}", sets.join(", "), changer.only(), reach(changer.admin(), 4));
     let values = serde_json::Value::Object(given.clone()).to_string();
     let client = client(app, crate::postgres::Lane::Write).await?;
+    let (by, held) = (changer.by(id), reach_values(changer));
+    let mut sent: Vec<(&(dyn tokio_postgres::types::ToSql + Sync), Type)> = vec![(&id, Type::INT8), (&by, Type::INT8), (&values, Type::TEXT)];
+    if let Some(held) = &held {
+        sent.push((held, Type::INT4_ARRAY));
+    }
     // kept on the connection like every statement (`postgres::kept`), with the types said up front
-    match crate::postgres::rows(&client, &statement, &[(&id, Type::INT8), (&changer.by(id), Type::INT8), (&values, Type::TEXT)]).await.map_err(refused)?.into_iter().next() {
+    match crate::postgres::rows(&client, &statement, &sent).await.map_err(refused)?.into_iter().next() {
         Some(row) => profile_row(Some(row)),
         None => Err(not_written(&client, id, changer).await),
     }
@@ -309,7 +366,7 @@ pub async fn update(app: &AppState, id: i64, changer: Changer, given: &serde_jso
 
 // `PUT /my/password-update` and `PUT /admin/user-password-update`: a new password for the user.
 // Every refresh token made before stops working; the owner gets a new pair from this.
-pub async fn password_update(app: &AppState, id: i64, changer: Changer, password: &str) -> Result<Pair, Failure> {
+pub async fn password_update(app: &AppState, id: i64, changer: Changer<'_>, password: &str) -> Result<Pair, Failure> {
     writes(app)?;
     if id == ROOT_USER_ID {
         return Err(Failure::new(StatusCode::FORBIDDEN, "the root user's password is config_root_user_password"));
@@ -317,8 +374,13 @@ pub async fn password_update(app: &AppState, id: i64, changer: Changer, password
     password_check(password)?;
     let hashed = hash(password).await?;
     let client = client(app, crate::postgres::Lane::Write).await?;
-    let statement = format!("UPDATE users u SET password = $3, password_changed_at = now(), updated_by_id = $2 WHERE u.id = $1{} RETURNING role, permissions", changer.only());
-    match client.query_opt(&kept(&client, &statement).await?, &[&id, &changer.by(id), &hashed]).await.map_err(refused)? {
+    let statement = format!("UPDATE users u SET password = $3, password_changed_at = now(), updated_by_id = $2 WHERE u.id = $1{}{} RETURNING role, permissions", changer.only(), reach(changer.admin(), 4));
+    let (by, held) = (changer.by(id), reach_values(changer));
+    let mut sent: Vec<&(dyn tokio_postgres::types::ToSql + Sync)> = vec![&id, &by, &hashed];
+    if let Some(held) = &held {
+        sent.push(held);
+    }
+    match client.query_opt(&kept(&client, &statement).await?, &sent).await.map_err(refused)? {
         Some(row) => Ok(pair_for(app, id, row.get(0), &row.get::<_, Vec<i32>>(1))),
         None => Err(not_written(&client, id, changer).await),
     }
@@ -327,14 +389,19 @@ pub async fn password_update(app: &AppState, id: i64, changer: Changer, password
 // `PUT /my/account-deactivate` and `PUT /admin/user-deactivate`: the account is switched off, with who did it
 // and why. A deactivated user cannot log in, renew a token or change their own row; only an admin
 // brings them back.
-pub async fn deactivate(app: &AppState, id: i64, changer: Changer, reason: &str) -> Result<(), Failure> {
+pub async fn deactivate(app: &AppState, id: i64, changer: Changer<'_>, reason: &str) -> Result<(), Failure> {
     writes(app)?;
     if id == ROOT_USER_ID {
         return Err(Failure::new(StatusCode::FORBIDDEN, "the root user cannot be deactivated"));
     }
     let client = client(app, crate::postgres::Lane::Write).await?;
-    let statement = "UPDATE users u SET deactivated_at = now(), deactivated_by_id = $2, deactivated_reason = $3, updated_by_id = $2 WHERE u.id = $1 AND u.deactivated_at IS NULL";
-    match client.execute(&kept(&client, statement).await?, &[&id, &changer.by(id), &reason]).await.map_err(refused)? {
+    let statement = format!("UPDATE users u SET deactivated_at = now(), deactivated_by_id = $2, deactivated_reason = $3, updated_by_id = $2 WHERE u.id = $1 AND u.deactivated_at IS NULL{}", reach(changer.admin(), 4));
+    let (by, held) = (changer.by(id), reach_values(changer));
+    let mut sent: Vec<&(dyn tokio_postgres::types::ToSql + Sync)> = vec![&id, &by, &reason];
+    if let Some(held) = &held {
+        sent.push(held);
+    }
+    match client.execute(&kept(&client, &statement).await?, &sent).await.map_err(refused)? {
         0 => Err(not_written(&client, id, changer).await),
         _ => Ok(()),
     }
@@ -342,13 +409,18 @@ pub async fn deactivate(app: &AppState, id: i64, changer: Changer, reason: &str)
 
 // `PUT /admin/user-activate`: a deactivated account is switched on again; who deactivated it and why
 // are cleared with it.
-pub async fn activate(app: &AppState, id: i64, admin: i64) -> Result<(), Failure> {
+pub async fn activate(app: &AppState, id: i64, admin: &User) -> Result<(), Failure> {
     writes(app)?;
     let client = client(app, crate::postgres::Lane::Write).await?;
-    let statement = "UPDATE users u SET deactivated_at = NULL, deactivated_by_id = NULL, deactivated_reason = NULL, updated_by_id = $2 WHERE u.id = $1 AND u.deactivated_at IS NOT NULL";
-    match client.execute(&kept(&client, statement).await?, &[&id, &admin]).await.map_err(refused)? {
-        0 => match client.query_opt("SELECT 1 FROM users WHERE id = $1", &[&id]).await.map_err(refused)? {
-            Some(_) => Err(Failure::new(StatusCode::CONFLICT, "user is not deactivated")),
+    let statement = format!("UPDATE users u SET deactivated_at = NULL, deactivated_by_id = NULL, deactivated_reason = NULL, updated_by_id = $2 WHERE u.id = $1 AND u.deactivated_at IS NOT NULL{}", reach(Some(admin), 3));
+    let held = reach_values(Changer::Admin(admin));
+    let mut sent: Vec<&(dyn tokio_postgres::types::ToSql + Sync)> = vec![&id, &admin.id];
+    if let Some(held) = &held {
+        sent.push(held);
+    }
+    match client.execute(&kept(&client, &statement).await?, &sent).await.map_err(refused)? {
+        0 => match client.query_opt("SELECT role, permissions FROM users WHERE id = $1", &[&id]).await.map_err(refused)? {
+            Some(row) => Err(out_of_reach(admin, id, row.get(0), &row.get::<_, Vec<i32>>(1)).unwrap_or_else(|| Failure::new(StatusCode::CONFLICT, "user is not deactivated"))),
             None => Err(Failure::new(StatusCode::NOT_FOUND, "user not found")),
         },
         _ => Ok(()),
@@ -360,12 +432,17 @@ pub async fn activate(app: &AppState, id: i64, admin: i64) -> Result<(), Failure
 // stops counting (`token::ended`): a refresh token at `/token-refresh`, an access token at once on
 // a route that reads the user (`user_check_mode` `postgres`), and when it ends on any other. Any
 // user, the root user too: they log in again, so nobody is locked out by it.
-pub async fn logout(app: &AppState, id: i64, changer: Changer) -> Result<(), Failure> {
+pub async fn logout(app: &AppState, id: i64, changer: Changer<'_>) -> Result<(), Failure> {
     writes(app)?;
     let client = client(app, crate::postgres::Lane::Write).await?;
-    match (client.execute(&kept(&client, "UPDATE users SET session_ended_at = now() WHERE id = $1").await?, &[&id]).await.map_err(refused)?, changer) {
-        (0, Changer::Owner) => Err(Failure::new(StatusCode::UNAUTHORIZED, "token invalid")),
-        (0, Changer::Admin(_)) => Err(Failure::new(StatusCode::NOT_FOUND, "user not found")),
+    let statement = format!("UPDATE users u SET session_ended_at = now() WHERE u.id = $1{}", reach(changer.admin(), 2));
+    let held = reach_values(changer);
+    let mut sent: Vec<&(dyn tokio_postgres::types::ToSql + Sync)> = vec![&id];
+    if let Some(held) = &held {
+        sent.push(held);
+    }
+    match client.execute(&kept(&client, &statement).await?, &sent).await.map_err(refused)? {
+        0 => Err(not_written(&client, id, changer).await),
         _ => Ok(()),
     }
 }
@@ -382,6 +459,25 @@ mod tests {
         assert!(password_is("password-1", &hash));
         assert!(!password_is("password-2", &hash));
         assert!(!password_is("password-1", "password-1"));
+    }
+
+    // An admin other than the root user gives only what it holds and reaches only users holding no
+    // more; the root user reaches everyone, and gives anything.
+    #[test]
+    fn an_admin_reaches_only_users_holding_no_more_than_it_does() {
+        let admin = User { id: 7, role: 2, permissions: vec![13, 18] };
+        let root = User { id: ROOT_USER_ID, role: ROOT_USER_ROLE, permissions: vec![13, 18, 51] };
+        let refusal = |failure: Option<Failure>| failure.map(|failure| (failure.0, failure.1));
+        assert!(out_of_reach(&admin, 9, 2, &[13]).is_none() && out_of_reach(&admin, 9, 3, &[]).is_none() && out_of_reach(&admin, 7, 2, &[13, 18]).is_none());
+        assert_eq!(refusal(out_of_reach(&admin, 9, 2, &[13, 51, 52])), Some((StatusCode::FORBIDDEN, "user 9 holds permissions you do not (51, 52): only an admin holding all of them changes this user".to_string())));
+        assert_eq!(refusal(out_of_reach(&admin, 9, ROOT_USER_ROLE, &[])), Some((StatusCode::FORBIDDEN, format!("user 9 is of role {ROOT_USER_ROLE}: only the root user changes them"))));
+        assert!(out_of_reach(&root, 9, 2, &[99]).is_none());
+        assert!(grant_check(&admin, &[18]).is_ok() && grant_check(&admin, &[]).is_ok() && grant_check(&root, &[13, 99]).is_ok());
+        assert_eq!(grant_check(&admin, &[13, 51, 99]).map_err(|failure| (failure.0, failure.1)), Err((StatusCode::FORBIDDEN, "you cannot give permissions you do not hold: 51, 99".to_string())));
+        // in SQL: the root user asks nothing more of the row
+        assert_eq!(reach(Some(&root), 4), "");
+        assert_eq!(reach(None, 4), "");
+        assert_eq!(reach(Some(&admin), 4), format!(" AND u.role <> {ROOT_USER_ROLE} AND u.permissions <@ ($4::integer[])"));
     }
 
 }
