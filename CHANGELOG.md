@@ -2,7 +2,7 @@
 
 Every version of Electron, the newest first: what is new, what a project must change, and what a caller sees differently. `GUIDE.md` and `docs/` (`electron guide`) and `README.md` describe only the present version.
 
-## Unreleased
+## 6.0.0 (2026-12-06)
 `access.json` is gone: what a route reaches is the key `access` of its `api.json` entry.
 
 **What a project must change**
@@ -11,6 +11,10 @@ Every version of Electron, the newest first: what is new, what a project must ch
 - `access` is the 14th key of every `api.json` entry: an object on the routes that took an entry in `access.json` (object routes, user reads, `GET /my/profile`, the two `users` updates), `null` on every other. A project's own routes (SQL or code) add `"access": null`; a missing one stops the start, saying what to write. Written on one of Electron's routes, it replaces Electron's whole, as before.
 
 **New**
+- `electron new <folder>`: a ready files-only project (`.env` with generated secrets, the three JSON files, `tests.json`, `AGENTS.md`, `.gitignore`, `Dockerfile`).
+- `electron test`: runs `tests.json` (users, then steps of calls with the status and answer expected, values kept between steps) against a database it creates and drops; never the `.env` one, and only on a local Postgres. Exit 0 passed, 1 failed, 2 could not run.
+- `--json` on a start, `schema-plan`, `format`, `test` and `new`: one JSON object on stdout; a problem is `{"file", "key", "message", "topic"}`.
+- `electron core routes` (one line per route), `electron core "<route>"` (its entry, access and statement), `electron core <table>` (the table and the routes reaching it).
 - Every table under a route's `access` may name `allowed_column` (only these columns are answered or taken; a column added later is closed until listed) in place of `blocked_column` (all but these). Each table names exactly one of the two; both or neither stops the start. `users` keeps its rule: `allowed_column` where others see it or it is changed, `blocked_column` elsewhere. A delete, deactivate or activate names `blocked_column: []`.
 
 **Fixes**

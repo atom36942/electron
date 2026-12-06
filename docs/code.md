@@ -31,7 +31,7 @@ version = "0.1.0"
 edition = "2021"
 
 [dependencies]
-electron = { git = "https://github.com/atom36942/electron", tag = "v5.1.0" }
+electron = { git = "https://github.com/atom36942/electron", tag = "v6.0.0" }
 
 [profile.release]
 lto = true
