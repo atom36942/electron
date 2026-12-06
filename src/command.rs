@@ -5,7 +5,7 @@
 
 use serde_json::{json, Value};
 
-use crate::constant::{ACCESS_KEY, COMMAND_CORE, COMMAND_FORMAT, COMMAND_FORMAT_CHECK, COMMAND_GUIDE, COMMAND_JSON, COMMAND_MIGRATE, COMMAND_NEW, COMMAND_NEW_POSTGRES_URL, COMMAND_SCHEMA_PLAN, COMMAND_TEST, ENV_APP_KEY_PREFIX, ENV_CONSTANT_KEY_PREFIX, ENV_FILE, ENV_KEY_PREFIX, API_FILE, API_METHOD};
+use crate::constant::{ACCESS_KEY, COMMAND_CORE, COMMAND_FORMAT, COMMAND_FORMAT_CHECK, COMMAND_GUIDE, COMMAND_JSON, COMMAND_NEW, COMMAND_NEW_POSTGRES_URL, COMMAND_SCHEMA_PLAN, COMMAND_TEST, ENV_APP_KEY_PREFIX, ENV_CONSTANT_KEY_PREFIX, ENV_FILE, ENV_KEY_PREFIX, API_FILE, API_METHOD};
 
 // What a start was asked to do.
 pub enum Word {
@@ -16,7 +16,6 @@ pub enum Word {
     Format { is_check: bool },
     Test,
     New { folder: String, postgres_url: Option<String> },
-    Migrate,
 }
 
 // The words after the program's name, `--json` left out (it may stand anywhere).
@@ -45,7 +44,6 @@ pub fn read() -> Result<Word, String> {
             Some(other) => return Err(format!("'{other}' is not a word of '{COMMAND_FORMAT}': none to lay out the three files, or '{COMMAND_FORMAT_CHECK}' to change nothing and fail when one is not in layout")),
         },
         Some(COMMAND_TEST) => (Word::Test, more(COMMAND_TEST, 1, "it takes none")),
-        Some(COMMAND_MIGRATE) => (Word::Migrate, more(COMMAND_MIGRATE, 1, "it takes none")),
         Some(COMMAND_NEW) => {
             let usage = format!("'{COMMAND_NEW}' takes a new folder, then '{COMMAND_NEW_POSTGRES_URL} <url>' when the database is not the local one named after the folder");
             let Some(folder) = words.get(1).filter(|folder| !folder.starts_with('-')) else { return Err(usage) };
@@ -58,7 +56,7 @@ pub fn read() -> Result<Word, String> {
                 Some(_) => (Word::New { folder: folder.clone(), postgres_url: None }, more(COMMAND_NEW, 2, &usage)),
             }
         }
-        Some(other) => return Err(format!("'{other}' is not a command: start with no word to serve, with '{COMMAND_SCHEMA_PLAN}' to see what a start would change in the database, with '{COMMAND_CORE}' to see what every project inherits, with '{COMMAND_GUIDE}' to read how a project is built, with '{COMMAND_FORMAT}' to lay out the three JSON files, with '{COMMAND_TEST}' to run the project's tests.json, with '{COMMAND_NEW} <folder>' to make a project, or with '{COMMAND_MIGRATE}' to move a folder's access.json into its api.json")),
+        Some(other) => return Err(format!("'{other}' is not a command: start with no word to serve, with '{COMMAND_SCHEMA_PLAN}' to see what a start would change in the database, with '{COMMAND_CORE}' to see what every project inherits, with '{COMMAND_GUIDE}' to read how a project is built, with '{COMMAND_FORMAT}' to lay out the three JSON files, with '{COMMAND_TEST}' to run the project's tests.json, or with '{COMMAND_NEW} <folder>' to make a project")),
     };
     if let Some(extra) = extra {
         return Err(extra);
@@ -266,7 +264,6 @@ mod tests {
         assert_eq!(read("'api.json': 'GET /x': code 'y' is not a route of this program (see 'electron guide code')"), json!({"file": "api.json", "key": "GET /x", "message": "code 'y' is not a route of this program (see 'electron guide code')", "topic": "code"}));
         assert_eq!(read("'schema.json': table 'task' has no column"), json!({"file": "schema.json", "key": "task", "message": "table 'task' has no column", "topic": "schema"}));
         assert_eq!(read("'api.json': 'GET /my/profile': 'access': table 'users' has no column 'x'"), json!({"file": "api.json", "key": "GET /my/profile", "message": "'access': table 'users' has no column 'x'", "topic": "access"}));
-        assert_eq!(read("this folder holds access.json, which is no longer read: run 'electron migrate' to move it (see 'electron guide access')"), json!({"file": null, "key": null, "message": "this folder holds access.json, which is no longer read: run 'electron migrate' to move it (see 'electron guide access')", "topic": "access"}));
         assert_eq!(read("missing key 'config_postgres_url'"), json!({"file": ".env", "key": "config_postgres_url", "message": "missing key 'config_postgres_url'", "topic": "settings"}));
         assert_eq!(read("'constant_read_limit_max' must be a whole number from 1 to 10000 (rows), got '0'"), json!({"file": ".env", "key": "constant_read_limit_max", "message": "'constant_read_limit_max' must be a whole number from 1 to 10000 (rows), got '0'", "topic": "settings"}));
         assert_eq!(read(".env line 3: expected key=value"), json!({"file": ".env", "key": null, "message": "line 3: expected key=value", "topic": "settings"}));

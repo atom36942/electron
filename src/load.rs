@@ -3,7 +3,7 @@
 // (with each route's `access`), each laid on Electron's own (`core`) before it is read and checked.
 
 use crate::config::Config;
-use crate::constant::{Tunable, Tuned, ACCESS_FILE, ACCESS_KEY, CACHE_TTL_SEC_MAX, API_FILE, API_METHOD, ENV_APP_KEY_PREFIX, ENV_CONSTANT_KEY_PREFIX, ENV_FILE, ENV_KEY_PREFIX, META_FILE, ROOT_USER_PASSWORD_LENGTH_MIN, ROOT_USER_ROLE, ROUTE_FOLDER, SCHEMA_FILE, SIGNUP_ROLE_NONE, STATIC_FOLDER, TOKEN_SECRET_KEY_LENGTH_MIN, TUNABLE};
+use crate::constant::{Tunable, Tuned, ACCESS_KEY, CACHE_TTL_SEC_MAX, API_FILE, API_METHOD, ENV_APP_KEY_PREFIX, ENV_CONSTANT_KEY_PREFIX, ENV_FILE, ENV_KEY_PREFIX, META_FILE, ROOT_USER_PASSWORD_LENGTH_MIN, ROOT_USER_ROLE, ROUTE_FOLDER, SCHEMA_FILE, SIGNUP_ROLE_NONE, STATIC_FOLDER, TOKEN_SECRET_KEY_LENGTH_MIN, TUNABLE};
 use crate::router::middleware::{Api, Entry, UserCheckMode};
 use crate::postgres::schema::{self, Schema};
 
@@ -58,11 +58,6 @@ pub struct Loaded {
 
 pub fn read(declared: &Declared) -> Result<Loaded, Vec<String>> {
     let folder = folder()?;
-    // the file of earlier versions: its rules are now the entries' `access`, and a folder holding
-    // it would have them read nowhere
-    if matches!(folder, Folder::Project) && std::path::Path::new(ACCESS_FILE).exists() {
-        return Err(vec![format!("this folder holds {ACCESS_FILE}, which is no longer read: access moved into {API_FILE}, as the key \"{ACCESS_KEY}\" of each route's entry; run 'electron {}' to move it (see 'electron guide access')", crate::constant::COMMAND_MIGRATE)]);
-    }
     let (pairs, source) = match std::fs::read_to_string(ENV_FILE) {
         Ok(text) => (file_pairs(&text)?, Source::File),
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => (environment_pairs(), Source::Environment),

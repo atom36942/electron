@@ -6,7 +6,7 @@ Every version of Electron, the newest first: what is new, what a project must ch
 `access.json` is gone: what a route reaches is the key `access` of its `api.json` entry.
 
 **What a project must change**
-- Run `electron migrate` in the project's folder: each route of `access.json` moves into `api.json` as `"access"` (beside the keys written, or `{"access": ...}` for a route not written), `access.json` is deleted and `api.json` laid out. A folder still holding `access.json` stops the start, saying so. Drop `access.json` from a `Dockerfile`'s `COPY`.
+- Move each route's rules of `access.json` into that route's entry in `api.json` as `"access"` (beside the keys written, or `{"access": ...}` for a route not written); add `"access": null` to every route of the project's own; delete `access.json` and drop it from a `Dockerfile`'s `COPY` (it is no longer read). There is no command for it.
 - Electron's table `test` ships only under the `/admin` object routes: the `/public`, `/private` and `/my` object routes reach no table until a project writes their `access` (400 `table 'test' cannot be read` there). A project that used `test` through /my or /private writes it in that route's access.
 - `access` is the 14th key of every `api.json` entry: an object on the routes that took an entry in `access.json` (object routes, user reads, `GET /my/profile`, the two `users` updates), `null` on every other. A project's own routes (SQL or code) add `"access": null`; a missing one stops the start, saying what to write. Written on one of Electron's routes, it replaces Electron's whole, as before.
 
@@ -17,7 +17,7 @@ Every version of Electron, the newest first: what is new, what a project must ch
 - A unix socket URL (`postgres://%2Ftmp/database`) connects: it stopped the start with `error performing TLS handshake`, whatever its `sslmode`. `sslmode=require` with a socket, which Postgres never encrypts, stops the start, named.
 
 **What changes otherwise**
-- Problems of an `access` are named `'api.json': '<route>': 'access': ...` (with `--json`, topic `access`). `electron core "<route>"` shows the entry with its `access`; `electron core <table>` the routes whose `access` reaches it. `electron new` writes no `access.json`. Nothing a caller sees changes.
+- Problems of an `access` are named `'api.json': '<route>': 'access': ...` (with `--json`, topic `access`). `electron core "<route>"` shows the entry with its `access`; `electron core <table>` the routes whose `access` reaches it. `electron new` writes no `access.json`.
 
 ## 5.1.0 (2026-12-06)
 Security fixes, docs and code for AI readers, and three additions.

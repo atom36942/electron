@@ -33,7 +33,7 @@ Rules:
 - Electron's routes first, then a route in SQL, then code (`electron guide routes`).
 - Every key of every file is written, even empty (`null`, `false`, `[]`, `{}`). An unknown, missing or repeated key (at any depth) stops the start. The three JSON files always exist.
 - Never change what Electron holds (its tables' columns, guards, a route's work or id); what is missing is asked of Electron and comes with a version. `electron core` output is read, never copied: a `schema.json` that is Electron's own stops the start.
-- Anything wrong stops the start, named, all problems at once. Files are read only at start. Commands: `schema-plan`, `guide`, `core`, `format`, `test`, `new`, `migrate` (`access`); any other word stops. `--json`: `electron guide errors`.
+- Anything wrong stops the start, named, all problems at once. Files are read only at start. Commands: `schema-plan`, `guide`, `core`, `format`, `test`, `new`; any other word stops. `--json`: `electron guide errors`.
 - The three JSON files are always in `electron format` layout (one route, column, index, label table per line, as the examples here): run it after editing; `electron format --check` changes nothing and fails naming the files not in it. Values and key order are kept; a file that is not JSON is refused. Never checked at start.
 - Names (tables, columns, checks, `sql` entries and files, inputs, `code`, settings, jobs): lowercase letters, digits, `_`, starting with a letter; tables, columns, checks 63 characters at most.
 - Users are deactivated, never deleted. `users` and `log_api` are never written through an object route.
@@ -241,7 +241,6 @@ A column not open is never answered, asked for, filtered, ordered, grouped or re
 - What ships: Electron's table `test` under every `/admin` object route (so they can be tried); the `/public`, `/private` and `/my` object routes reach no table (`"access": {}`, answering 400 `table '<table>' cannot be read`) until the project writes theirs.
 - `/public/object-...` routes ship off; switch one on (`{"is_active": true}` in `api.json`) only when anyone without login must reach a table, and write the table under it.
 - No `/my/object-activate`: only an admin reactivates a row, as for a user.
-- Before 6.0.0 these rules were the file `access.json`; a folder holding it stops the start. `electron migrate` moves each route's rule into `api.json` as its `access` (beside the keys written, or `{"access": ...}` for a route not written), deletes `access.json`, lays out `api.json` and names each route moved; it refuses, changing nothing, when a route's `access` is in both files.
 
 | Tier | Who may call (`api.json`) | Which rows |
 |---|---|---|
@@ -777,23 +776,21 @@ CMD ["myproject"]
 - Several servers on one database work: schema changes apply one after the other, jobs take turns; caches, rate limits and ended tokens are each server's own.
 
 ## upgrade — moving a project to a new version
-Project files change only when a major version says so, in its `CHANGELOG.md` entry; a major version may also change what a program uses.
+Project files change only when a major version says so; a major version may also change what a program uses. There is no command that changes them: the version's `CHANGELOG.md` entry lists every change a project makes.
 
 Files only:
-1. `cargo install --git https://github.com/atom36942/electron --tag <new> electron`: replaces the installed one (another tag needs no `--force`; the same tag again is skipped unless `--force`).
-2. Read the new version's `CHANGELOG.md` entry and `electron guide`; change the files it names.
-3. `electron schema-plan` in the project's folder: what the start will change in the database.
-4. `electron`; `GET /info` answers the new `version`.
+1. `cargo install --git https://github.com/atom36942/electron --tag vX.Y.Z electron` (replaces the installed one; the same tag again is skipped unless `--force`).
+2. Read that version's `CHANGELOG.md` entry.
+3. Edit the files as it says.
+4. `electron schema-plan`: names anything not yet changed, and what the start will change in the database.
+5. `electron test`.
+6. `electron`; `GET /info` answers the new `version`. Deploy: change the tag in the `Dockerfile` (`--tag vX.Y.Z`, `electron guide deploy`) and push.
 
-With code:
-1. Change `tag` of `electron` in `Cargo.toml`, then `cargo update -p electron`.
-2. Read the `CHANGELOG.md` entry; change the files and code it names.
-3. `cargo run --release -- schema-plan`.
-4. `cargo run --release`; `GET /info` answers the new `version`.
+With code: change `tag` of `electron` in `Cargo.toml`, `cargo update -p electron`, then 2 to 6 with `cargo run --release -- <command>` (the code too, as the entry says).
 
 Two versions on one machine (a project pinned to an older one): `cargo install --git https://github.com/atom36942/electron --tag <old> --root <dir> electron`, then run `<dir>/bin/electron` in that project's folder.
 
-From 5.x to 6.0.0: `access.json` became each route's `access` in `api.json`; run `electron migrate` in the project's folder (`electron guide access`), and drop `access.json` from a `Dockerfile`'s `COPY`. Nothing else changes.
+From 5.x to 6.0.0: move each route's rules of `access.json` into that route's entry in `api.json` as `"access"` (beside the keys written, or `{"access": ...}`), add `"access": null` to every route of the project's own, delete `access.json` (and its `COPY` in a `Dockerfile`); write `test` under a `/public`, `/private` or `/my` object route's `access` if the project used it there (`electron guide access`).
 
 From 4.x to 5.0.0 no project file changes, except:
 - `is_token` set to `false` on `POST /my/message-send`, `PUT /my/message-mark-read` or `DELETE /my/message-thread-delete` stops the start (they use `:caller`): switch the route off (`is_active`) instead.
@@ -869,7 +866,7 @@ Every answer is `{"status": 1, "message": ...}`, or `{"status": 0, "message": "<
 | 504 | `the database took too long and the statement was stopped: narrow the request` | A statement past 30 seconds (a group past 5) |
 | 500 | `something went wrong` | Server or schema fault; the server output has Postgres's code, words, detail, rule |
 
-On the command line a refused command prints `electron: <problem>` lines on stderr and exits 1. With `--json` (anywhere among the words; a start, `schema-plan`, `format`, `test`, `new`, `migrate`) stdout is one JSON object, exit codes the same:
+On the command line a refused command prints `electron: <problem>` lines on stderr and exits 1. With `--json` (anywhere among the words; a start, `schema-plan`, `format`, `test`, `new`) stdout is one JSON object, exit codes the same:
 
 | Case | stdout |
 |---|---|
@@ -879,4 +876,3 @@ On the command line a refused command prints `electron: <problem>` lines on stde
 | `format` | `{"ok": true, "laid_out": ["api.json"]}`; with `--check` each file not in layout is a problem, `laid_out` empty when none |
 | `test` | `electron guide test` |
 | `new` | `{"ok": true, "folder": "shop", "files": [".env", "schema.json", ...]}` |
-| `migrate` | `{"ok": true, "moved": [{"route": "GET /my/profile", "is_new_entry": true}], "deleted": "access.json"}` |

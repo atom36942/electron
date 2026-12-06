@@ -1,6 +1,6 @@
 // The one Postgres database: its connection pool, and the check that it answers.
 
-pub mod migrate;
+pub mod apply;
 pub mod schema;
 
 use std::sync::atomic::Ordering::{Acquire, Relaxed, Release};

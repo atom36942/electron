@@ -1,4 +1,4 @@
-// `schema.json`: its shapes and its check. `migrate.rs` makes the database match it.
+// `schema.json`: its shapes and its check. `apply.rs` makes the database match it.
 
 use std::collections::BTreeMap;
 

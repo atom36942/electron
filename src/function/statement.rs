@@ -8,7 +8,7 @@
 // datatype by then (`Input::read`).
 //
 // A statement refuses with a status and words of its own by calling `electron_refuse(404, 'task
-// not found')` (`migrate.rs` makes the function, `response::refused` answers it).
+// not found')` (`postgres/apply.rs` makes the function, `response::refused` answers it).
 //
 // Every statement is prepared at start, so one Postgres does not take stops the start, named.
 

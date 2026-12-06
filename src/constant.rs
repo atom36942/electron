@@ -113,8 +113,6 @@ pub const COMMAND_CORE: &str = "core";
 pub const COMMAND_GUIDE: &str = "guide";
 pub const COMMAND_FORMAT: &str = "format";
 pub const COMMAND_TEST: &str = "test";
-// `electron migrate` moves the folder's `access.json` into `api.json` (`migrate.rs`)
-pub const COMMAND_MIGRATE: &str = "migrate";
 // `electron new <folder>` makes a project instead (`new.rs`); with this word and a URL after the
 // folder, the URL is its `config_postgres_url`
 pub const COMMAND_NEW: &str = "new";
@@ -124,7 +122,7 @@ pub const COMMAND_FORMAT_CHECK: &str = "--check";
 // the guide's topic that says the layout (a file not in it is a problem of that topic, not the file's)
 pub const FORMAT_TOPIC: &str = "start";
 // with this word, anywhere, a command that an agent reads answers one JSON object on stdout
-// (`command.rs`): a start, `schema-plan`, `format`, `test`, `new`, `migrate`
+// (`command.rs`): a start, `schema-plan`, `format`, `test`, `new`
 pub const COMMAND_JSON: &str = "--json";
 // `electron guide` by topic: each topic of `GUIDE.md` starts at a heading `## <name> — <line>`;
 // this word prints them all
@@ -189,12 +187,9 @@ pub const ENV_APP_KEY_PREFIX: &str = "app_";
 // The three files beside `.env`, in the folder Electron is started from.
 pub const SCHEMA_FILE: &str = "schema.json";
 pub const API_FILE: &str = "api.json";
-// the key of an `api.json` entry that says which tables the route reaches (`access.rs`), written
-// on exactly the routes that reach tables through it
+// the key of an `api.json` entry that says which tables the route reaches (`access.rs`), an object
+// on exactly the routes that reach tables through it, null on every other
 pub const ACCESS_KEY: &str = "access";
-// the file that held those rules before they were entries' keys: a folder holding it stops the
-// start, and `electron migrate` moves it into `api.json`
-pub const ACCESS_FILE: &str = "access.json";
 // everything of a project that is not its tables, its routes or who reaches what; /info sends it whole
 pub const META_FILE: &str = "meta.json";
 // its one key that Electron reads: the words for codes. Every other key is the project's own.

@@ -1500,9 +1500,6 @@ fn access_decides_what_the_users_routes_read_and_take() {
     deployment.access(&wrong.to_string());
     let message = deployment.stops(&postgres_url()).1;
     assert!(message.contains("'api.json': 'PUT /my/profile-update': 'access': table 'users' has no column 'nothing'"), "got: {message}");
-    std::fs::write(deployment.folder.join("access.json"), "{}").unwrap();
-    assert_eq!(deployment.stops(&postgres_url()).1, "electron: this folder holds access.json, which is no longer read: access moved into api.json, as the key \"access\" of each route's entry; run 'electron migrate' to move it (see 'electron guide access')\n");
-    std::fs::remove_file(deployment.folder.join("access.json")).unwrap();
 
     access["GET /my/profile"]["users"]["blocked_column"] = json!(["password", "mobile"]);
     access["PUT /my/profile-update"]["users"]["allowed_column"] = json!(["name", "mobile"]);
@@ -2872,34 +2869,23 @@ fn format_lays_out_the_three_files_and_check_names_those_not_in_layout() {
     assert!(code == Some(1) && error.contains("'--fix' is not a word of 'format'"), "{error}");
 }
 
-// `electron migrate` moves a folder's access.json into its api.json as each route's `access`,
-// deletes it and lays api.json out; then the folder starts. With `--json`, one object.
+// A project route of an earlier version, written without `access`, stops the start, saying what
+// to write; any other file of the folder is not read.
 #[test]
-fn migrate_moves_access_into_api_and_the_folder_starts() {
-    let deployment = Deployment::new("migrate");
+fn a_project_route_without_access_stops_the_start_saying_what_to_write() {
+    let deployment = Deployment::new("access_missing");
     deployment.schema(SCHEMA_EMPTY);
-    deployment.api(r#"{"GET /private/user-read": {"is_active": false}}"#);
-    std::fs::write(deployment.folder.join("access.json"), r#"{"GET /private/user-read": {"users": {"allowed_column": ["id"]}}, "GET /my/profile": {"users": {"blocked_column": ["password", "mobile"]}}}"#).unwrap();
-    let run = |words: &[&str]| {
-        let output = Command::new(env!("CARGO_BIN_EXE_electron")).current_dir(&deployment.folder).env_clear().args(words).output().expect("the server binary starts");
-        (output.status.code(), String::from_utf8_lossy(&output.stdout).to_string(), String::from_utf8_lossy(&output.stderr).to_string())
-    };
-    // a start says what to run
-    let (code, error) = deployment.stops(&postgres_url());
-    assert!(code == Some(1) && error.contains("run 'electron migrate' to move it"), "{error}");
-    let (code, out, error) = run(&["migrate", "--json"]);
-    assert_eq!((code, serde_json::from_str::<Value>(&out).unwrap()), (Some(0), json!({"ok": true, "moved": [{"route": "GET /private/user-read", "is_new_entry": false}, {"route": "GET /my/profile", "is_new_entry": true}], "deleted": "access.json"})), "{error}");
-    assert!(!deployment.folder.join("access.json").exists());
-    assert_eq!(std::fs::read_to_string(deployment.folder.join("api.json")).unwrap(), "{\n  \"GET /private/user-read\": {\"is_active\": false, \"access\": {\"users\": {\"allowed_column\": [\"id\"]}}},\n  \"GET /my/profile\":        {\"access\": {\"users\": {\"blocked_column\": [\"password\", \"mobile\"]}}}\n}\n");
-    let plan = deployment.command(&postgres_url()).arg("schema-plan").output().expect("the server binary starts");
-    assert_eq!(plan.status.code(), Some(0), "{}", String::from_utf8_lossy(&plan.stderr));
-    // nothing left to move
-    let (code, _, error) = run(&["migrate"]);
-    assert!(code == Some(1) && error.starts_with("electron: this folder holds no access.json: nothing to move"), "{error}");
-    // said as text: each route, then the file
-    std::fs::write(deployment.folder.join("access.json"), r#"{"GET /admin/user-read": {"users": {"blocked_column": ["password"]}}}"#).unwrap();
-    let (code, out, _) = run(&["migrate"]);
-    assert_eq!((code, out.as_str()), (Some(0), "electron: 'GET /admin/user-read': access moved into api.json, in an entry of its own\nelectron: access.json deleted, api.json laid out (routes moved: 1)\nelectron: next: electron schema-plan, then electron\n"));
+    let mut api: Value = serde_json::from_str(&api_unlogged()).unwrap();
+    api["GET /count"] = json!({"id": 1000, "is_active": true, "is_token": false, "role": null, "is_permission": false, "user_check_mode": null, "rate_limit": null, "is_log": false, "cache": null, "sql": "count", "code": null, "input": {}, "is_one_row": true});
+    deployment.api(&api.to_string());
+    std::fs::create_dir_all(deployment.folder.join("sql")).unwrap();
+    std::fs::write(deployment.folder.join("sql").join("count.sql"), "SELECT count(*) FROM test").unwrap();
+    std::fs::write(deployment.folder.join("notes.json"), "{}").unwrap();
+    let (code, message) = deployment.stops(&postgres_url());
+    assert_eq!((code, message.as_str()), (Some(1), "electron: 'api.json': 'GET /count': missing field `access`: write \"access\": null (a route of the project's own reaches tables through its statement or code; see 'electron guide access')\n"));
+    api["GET /count"]["access"] = Value::Null;
+    deployment.api(&api.to_string());
+    deployment.starts(8099);
 }
 
 // `electron test` runs tests.json on a database it makes beside the one of the settings and drops,

@@ -231,7 +231,7 @@ pub fn refused(context: &str, error: &tokio_postgres::Error) -> Failure {
 }
 
 // A statement refuses with a status and words of its own by calling the function Electron makes
-// in every database, `electron_refuse(404, 'task not found')` (`refuse_function`; `migrate.rs`
+// in every database, `electron_refuse(404, 'task not found')` (`refuse_function`; `postgres/apply.rs`
 // makes it beside the guards). It raises with a state of Electron's own, REFUSE_CLASS and the
 // status, which `refused` answers as that status with the statement's words: so it holds for a
 // route in SQL, for a function's statement (`Failure::postgres`) and for a trigger alike. Only

@@ -3,7 +3,7 @@
 use std::sync::Arc;
 
 use crate::function::{self, access, buffer, cache, log, monitor, object, page, pgweb, read, users};
-use crate::postgres::migrate;
+use crate::postgres::apply;
 use crate::project::Project;
 use crate::router::{self, middleware, openapi, response};
 use crate::command::{self, say, stop, Word};
@@ -16,9 +16,8 @@ pub async fn run(project: Project) {
     // ends; `electron core` prints the three files every project inherits and ends; `electron guide` prints
     // how a project is built on this version, by topic (`guide.rs`), and ends; `electron format` lays
     // out the folder's three files (`format.rs`), or with `--check` only fails when one is not, and ends;
-    // `electron new <folder>` makes a project of files only there (`new.rs`) and ends; `electron
-    // migrate` moves the folder's `access.json` into its `api.json` (`migrate.rs`) and ends.
-    // With `--json` a start, a plan, `format` and `migrate` answer one JSON object on stdout (`command.rs`)
+    // `electron new <folder>` makes a project of files only there (`new.rs`) and ends.
+    // With `--json` a start, a plan, `format`, `test` and `new` answer one JSON object on stdout (`command.rs`)
     let is_schema_plan = match command::read() {
         Err(problem) => stop(&[problem]),
         Ok(Word::Serve) => false,
@@ -44,10 +43,6 @@ pub async fn run(project: Project) {
         Ok(Word::Test) => std::process::exit(crate::test::run(project).await),
         Ok(Word::New { folder, postgres_url }) => {
             new(&folder, postgres_url.as_deref());
-            return;
-        }
-        Ok(Word::Migrate) => {
-            migrate_access();
             return;
         }
     };
@@ -142,7 +137,7 @@ pub async fn connect(config: &crate::config::Config) -> Result<(deadpool_postgre
 
 // `electron schema-plan`: what a start would change in the database, applying nothing.
 async fn plan(pool: &deadpool_postgres::Pool, postgres_schema: &crate::postgres::schema::Schema) {
-    let (changed, statements) = match migrate::preview(pool, postgres_schema).await {
+    let (changed, statements) = match apply::preview(pool, postgres_schema).await {
         Ok(plan) => plan,
         Err(errors) => stop(&errors),
     };
@@ -183,10 +178,10 @@ pub async fn prepare(read: Read, pool: deadpool_postgres::Pool, health: deadpool
     let cors = middleware::Cors::read(&config.config_cors_origin).unwrap_or(middleware::Cors::None);
     // 3. the schema: applied, or on a read replica only checked
     if config.config_is_read_only {
-        migrate::verify(&pool, &postgres_schema).await?;
+        apply::verify(&pool, &postgres_schema).await?;
         say("postgres schema checked, nothing applied (config_is_read_only=true)");
     } else {
-        match migrate::apply(&pool, &postgres_schema).await? {
+        match apply::apply(&pool, &postgres_schema).await? {
             changed if changed.is_empty() => say("postgres schema applied, nothing to change"),
             changed => say(&format!("postgres schema applied, changed: {}", changed.join(", "))),
         }
@@ -285,20 +280,6 @@ fn new(folder: &str, postgres_url: Option<&str>) {
         None => say(&format!("{}: config_postgres_url as given; config_token_secret_key and config_root_user_password generated, read them there", constant::ENV_FILE)),
     }
     say(&format!("next: {}", crate::new::next(&made).join(", then ")));
-}
-
-// `electron migrate`: each route moved, said, and the file deleted.
-fn migrate_access() {
-    let moved = crate::migrate::run(std::path::Path::new(".")).unwrap_or_else(|problems| stop(&problems));
-    if command::is_json() {
-        command::answer(&serde_json::json!({"ok": true, "moved": moved.iter().map(|moved| serde_json::json!({"route": moved.route, "is_new_entry": moved.is_new_entry})).collect::<Vec<_>>(), "deleted": constant::ACCESS_FILE}));
-        return;
-    }
-    for moved in &moved {
-        say(&format!("'{}': access moved into {}, {}", moved.route, constant::API_FILE, if moved.is_new_entry { "in an entry of its own" } else { "beside the keys written" }));
-    }
-    say(&format!("{} deleted, {} laid out (routes moved: {})", constant::ACCESS_FILE, constant::API_FILE, moved.len()));
-    say(&format!("next: electron {}, then electron", constant::COMMAND_SCHEMA_PLAN));
 }
 
 // Every connection is served by itself. One that sends no request within CONNECTION_IDLE_SEC is

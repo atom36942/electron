@@ -11,7 +11,6 @@ mod format;
 mod function;
 mod guide;
 mod load;
-mod migrate;
 mod new;
 mod postgres;
 mod project;
