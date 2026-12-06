@@ -714,6 +714,11 @@ Check before the first user.
 | A logout, deactivation, or changed password, role or permissions ends earlier access tokens on `token` routes at once only on the server that made the change (in memory; not shared between instances, forgotten by a restart); elsewhere when the token ends (1 hour) | `"user_check_mode": "postgres"` where it must hold at once everywhere (one read per call), or shorten `constant_access_token_expire_sec` |
 | A project route decides its own rows | `:caller` in the `WHERE` of every statement on user data, and a `LIMIT` |
 | `/public` routes, `static/`, `meta.json` are open to anyone | A `rate_limit` on each `/public` route; nothing private in files or `meta.json` |
+| Behind any reverse proxy, even on the same host, every request looks local unless `config_is_behind_proxy=true`: rate limits count the proxy, and PgWeb (which connects to any address the host reaches) opens to callers | `config_is_behind_proxy=true` behind every proxy |
+| `POST /signup` answers 409 `username already exists` for a taken name: who has an account can be learned, at its rate limit (by design) | Keep the `rate_limit` on `/signup`; `config_signup_role` `none` where accounts are private |
+| `GET /my/message-inbox` shows each conversation partner's `name` | Nothing private in `users.name`, or switch the message routes off |
+| Electron's table `test` is under its object routes (the private export ships on) wherever `access.json` does not write that route | In production write each object route in `access.json` with only the project's tables |
+| Electron caps no open connections and gives a body up to 330 seconds to arrive | Run behind a proxy that limits connections and slow requests |
 
 ## Upgrading
 Project files change only when a major version says so, in its `CHANGELOG.md` entry; a major version may also change what a program uses.
