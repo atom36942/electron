@@ -431,10 +431,12 @@ pub const PAGE_CONTENT_POLICY: &str = "default-src 'self'; script-src 'self' 'un
 pub const COMPRESS_BYTES_MIN: usize = 1024;
 // the name of one request, on its answer and in its log line
 pub const REQUEST_ID_HEADER: &str = "x-request-id";
-// cache: the answers kept in memory. All of them together, one alone (a larger one is not kept),
-// and the longest a route may keep one.
+// cache: the answers kept in memory. All of them together, as kept (one copy each, gzip where it
+// compresses); one alone, as the route made it before gzip (a larger one is not kept); what holds
+// each besides its body and key; and the longest a route may keep one.
 pub const CACHE_BYTES_MAX: usize = 64 * 1024 * 1024;
 pub const CACHE_ANSWER_BYTES_MAX: usize = 1024 * 1024;
+pub const CACHE_ITEM_BYTES: usize = 128;
 pub const CACHE_TTL_SEC_MAX: u64 = 24 * 3600;
 // what an answer taken from the cache carries, so a caller can tell
 pub const CACHE_HEADER: &str = "x-cache";

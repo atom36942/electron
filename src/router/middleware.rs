@@ -309,13 +309,16 @@ async fn answer(app: &App, entry: &Entry, address: IpAddr, mut request: Request,
     let is_gzip_read = crate::router::response::accepts_gzip(request.headers());
     let kept_answer = |kept: crate::function::cache::Stored| {
         let (mut parts, ()) = Response::new(()).into_parts();
-        if let Some(content_type) = kept.content_type {
+        if let Some(content_type) = kept.content_type.clone() {
             parts.headers.insert(header::CONTENT_TYPE, content_type);
         }
         parts.headers.insert(CACHE_HEADER, header::HeaderValue::from_static(CACHE_HEADER_HIT));
-        match kept.compressed.filter(|_| is_gzip_read) {
-            Some(compressed) => encoded(parts, compressed),
-            None => Response::from_parts(parts, axum::body::Body::from(kept.body)),
+        if let Some(gzip) = kept.gzip().filter(|_| is_gzip_read) {
+            return encoded(parts, gzip);
+        }
+        match kept.plain() {
+            Ok(plain) => Response::from_parts(parts, axum::body::Body::from(plain)),
+            Err(_) => Failure::internal().into_response(),
         }
     };
     if let Some(kept) = app.cache.get(&key, Instant::now()) {
@@ -333,7 +336,7 @@ async fn answer(app: &App, entry: &Entry, address: IpAddr, mut request: Request,
     // fits only the callers that asked for it, so it is not kept; nor is a download, an export or
     // a file a project's code names: only a body and its type are kept, so it would be served
     // again without its file name, and an export is passed on as it arrives, never held). A JSON
-    // answer is compressed here, once, and every caller that reads gzip is sent that
+    // answer is compressed here, once, and kept so (`cache::Stored`)
     let response = caught(next.run(request)).await;
     if !is_kept(&response) {
         return response;
@@ -342,10 +345,10 @@ async fn answer(app: &App, entry: &Entry, address: IpAddr, mut request: Request,
     match axum::body::to_bytes(body, usize::MAX).await {
         Ok(bytes) => {
             let content_type = parts.headers.get(header::CONTENT_TYPE).cloned();
-            let compressed = content_type.as_ref().filter(|value| value.as_bytes().starts_with(JSON.as_bytes())).and_then(|_| crate::router::response::compressed(&bytes));
-            app.cache.put(key, crate::function::cache::Stored { content_type, body: bytes.clone(), compressed: compressed.clone() }, cache.ttl_sec, Instant::now());
-            match compressed.filter(|_| is_gzip_read) {
-                Some(compressed) => encoded(parts, compressed),
+            let is_json = content_type.as_ref().is_some_and(|value| value.as_bytes().starts_with(JSON.as_bytes()));
+            let kept = app.cache.put(key, content_type, bytes.clone(), is_json, cache.ttl_sec, Instant::now());
+            match kept.gzip().filter(|_| is_gzip_read) {
+                Some(gzip) => encoded(parts, gzip),
                 None => Response::from_parts(parts, axum::body::Body::from(bytes)),
             }
         }

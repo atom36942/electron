@@ -171,8 +171,9 @@ What a project writes: `GUIDE.md`, Routes (`cache`).
 - Kept: a 200 `GET` answer, keyed by route id, path with query string as sent, and user when `is_per_user`. Not kept (`middleware::is_kept`): an answer the route compressed itself, one over `CACHE_ANSWER_BYTES_MAX` (1 MB), a download (`content-disposition`): only body and type are kept. So a cached export runs every call.
 - Startup refuses `is_per_user: true` without a token and `false` on a `/my` route.
 - Ends only by time (1 to `CACHE_TTL_SEC_MAX`); a write does not clear it; no caller can skip it. `/my/profile` writes `last_active_at` and must not be cached.
-- Made once (`Store::making`): concurrent askers for a missing answer wait for the first. A JSON answer is gzipped once as kept.
-- In memory (`CACHE_BYTES_MAX`, 64 MB): least recently used go first; ended ones dropped each minute; per server; emptied by a restart.
+- Made once (`Store::making`): concurrent askers for a missing answer wait for the first.
+- Kept once (`cache::Stored`): gzip when JSON that compresses (most answers), else as made; a caller not reading gzip gets it decompressed. `CACHE_ANSWER_BYTES_MAX` (1 MB) is the size as made, before gzip; `CACHE_BYTES_MAX` (64 MB) counts what is kept (body, key, `CACHE_ITEM_BYTES`). A 1.9 KB answer: 2.4 KB before (both copies), 0.5 KB now, plus key and `CACHE_ITEM_BYTES`.
+- In memory: least recently used go first; ended ones dropped each minute; per server; emptied by a restart.
 - Step 4, after token, role, permission and rate limit: a user who loses access gets no kept answer. Hits carry `x-cache: hit` and are logged.
 
 ## Access (`src/function/access.rs`)
@@ -197,7 +198,7 @@ What a caller sends and gets: `GUIDE.md`, Writing rows, and Buffered create. Not
 ## Every answer (`middleware::outer`, around everything)
 Outermost, so it covers answers for no route and no method.
 - `SECURITY_HEADER` on every answer: `x-content-type-options: nosniff`, `x-frame-options: DENY`, `referrer-policy: no-referrer`. Pages (`text/html`) add `PAGE_CONTENT_POLICY`: code and style of its own server (inline too), own images, calls anywhere (the API runner), no framing.
-- JSON of `COMPRESS_BYTES_MIN` (1024) bytes or more is gzipped for callers that accept it (`vary: accept-encoding`), after the cache, which keeps the plain answer. Exports pass as they are; pages and the API list are compressed once at startup (`response::Kept`).
+- JSON of `COMPRESS_BYTES_MIN` (1024) bytes or more is gzipped for callers that accept it (`vary: accept-encoding`), here or, for a kept answer, by the cache (which keeps the gzip). Exports pass as they are; pages and the API list are compressed once at startup (`response::Kept`).
 - `x-request-id` (`middleware::request_id`: server start, process, request number) on every routed answer and its `log_api` row; exposed to other origins (`CORS_EXPOSE_HEADER`); the monitor shows it beside failed requests.
 - One shape (`response.rs`): `{"status": 1|0, "message": ...}`. Unknown path 404 `route not found`; inactive 404 `route is switched off`; wrong method 405 `method not allowed`.
 
