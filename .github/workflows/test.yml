@@ -25,10 +25,11 @@ jobs:
         with:
           components: clippy
       - uses: Swatinem/rust-cache@v2
-      # the tests read the database and the root password from .env, as a project's server does; these are test values
+      # the tests start the server in tests/project, the empty project, and read the database and the root
+      # password from its .env, as a project's server does; these are test values
       - name: Write the test settings
         run: |
-          cat > .env <<'SETTINGS'
+          cat > tests/project/.env <<'SETTINGS'
           config_postgres_url=postgres://postgres:postgres@localhost:5432/electron_agent?sslmode=disable
           config_token_secret_key=0123456789abcdef0123456789abcdef
           config_root_user_password=password-for-tests

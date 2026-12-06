@@ -1,8 +1,8 @@
 // The routes, Electron's own and a project's, all of one kind. A route is an entry of `api.json`:
-// Electron's in the file packed inside (`core/api.json`), a project's in its own. Its work is one
+// Electron's in the file packed inside (the repo's own `api.json`), a project's in its own. Its work is one
 // of two things, and the entry says which: `sql` names one statement that answers rows
 // (`statement.rs`), a project's a file of the folder `sql` beside the four files (`"sql":
-// "task_summary"` is `sql/task_summary.sql`) and Electron's own one packed inside (`core/sql`);
+// "task_summary"` is `sql/task_summary.sql`) and Electron's own one packed inside (the repo's `sql`);
 // `code` names a function registered by name, Electron's own in `router/mod.rs` and a project's
 // by its program (`electron::Project::route`). `input` names the values a caller
 // may send: what each is, whether it must be sent, and where (`in`: the path, the query string
@@ -258,7 +258,7 @@ pub fn together(written: &[Written], electron: &[String], project: &[String], st
             Work::Code(name) => name,
             Work::Sql { file, .. } => {
                 if route.is_core && !statement.contains(&file.as_str()) {
-                    errors.push(format!("'{}': sql '{file}' is not a statement of Electron's: core/mod.rs packs each by its name", route.key));
+                    errors.push(format!("'{}': sql '{file}' is not a statement of Electron's: core.rs packs each by its name", route.key));
                 }
                 if let Some(other) = written[..position].iter().filter(|_| route.is_core).find(|other| is_statement_of(other, file)) {
                     errors.push(format!("'{}': sql '{file}' is already the work of '{}': one entry names it", route.key, other.route.key));
@@ -282,7 +282,7 @@ pub fn together(written: &[Written], electron: &[String], project: &[String], st
     }
     for name in statement {
         if !written.iter().any(|route| is_statement_of(route, name)) {
-            errors.push(format!("Electron's statement '{name}' is packed (core/mod.rs) and no entry of its api.json names it: a statement is the work of one route"));
+            errors.push(format!("Electron's statement '{name}' is packed (core.rs) and no entry of its api.json names it: a statement is the work of one route"));
         }
     }
     for name in project {
@@ -455,8 +455,8 @@ mod tests {
         // is the work of exactly one entry. A project's statement of the same name is its own file
         let in_sql = |key: &str, name: &str, is_core: bool| written(key, entry(&sql("{}").replace(r#""sql": "a""#, &format!(r#""sql": "{name}""#))), is_core).ok().unwrap();
         assert!(together(&[in_sql("GET /a", "sent", true), in_sql("GET /b", "sent", false), in_sql("GET /c", "sent", false)], &[], &[], &["sent"]).is_empty());
-        assert_eq!(together(&[in_sql("GET /a", "sent", true)], &[], &[], &[]), ["'GET /a': sql 'sent' is not a statement of Electron's: core/mod.rs packs each by its name"]);
+        assert_eq!(together(&[in_sql("GET /a", "sent", true)], &[], &[], &[]), ["'GET /a': sql 'sent' is not a statement of Electron's: core.rs packs each by its name"]);
         assert_eq!(together(&[in_sql("GET /a", "sent", true), in_sql("GET /b", "sent", true)], &[], &[], &["sent"]), ["'GET /b': sql 'sent' is already the work of 'GET /a': one entry names it"]);
-        assert_eq!(together(&[in_sql("GET /b", "sent", false)], &[], &[], &["sent"]), ["Electron's statement 'sent' is packed (core/mod.rs) and no entry of its api.json names it: a statement is the work of one route"]);
+        assert_eq!(together(&[in_sql("GET /b", "sent", false)], &[], &[], &["sent"]), ["Electron's statement 'sent' is packed (core.rs) and no entry of its api.json names it: a statement is the work of one route"]);
     }
 }

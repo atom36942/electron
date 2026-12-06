@@ -1,11 +1,11 @@
 // Every route of Electron's own, added the way a project adds a route in code: each is a function
-// of one shape (`project::Handler`), registered here by the name its entry in `core/api.json`
+// of one shape (`project::Handler`), registered here by the name its entry in the repo's `api.json`
 // gives as `code`. The entry also declares what the route takes (`input`), which is read and
 // checked before the function runs (`input.rs`), for Electron's routes and a project's alike. A
 // route function is thin: it takes its values from the call, calls one function of the subject's
 // file (`function/users.rs`, `function/pgweb.rs`, ...) and returns its answer. The logic is never
 // here. Every function registered is named by exactly one entry, and every entry names one, or
-// a statement packed inside (`core/sql`): a route that is one statement has no function here.
+// a statement packed inside (the repo's `sql`): a route that is one statement has no function here.
 
 pub mod input;
 pub mod middleware;
@@ -82,7 +82,7 @@ pub fn electron() -> Vec<(&'static str, Handler)> {
         named("my_object_deactivate", |call| object_switch(call, Switch::Off, true)),
         named("my_object_delete", |call| object_delete(call, true)),
         // messages between the caller and another user, named `user_id`: the two reads (to send
-        // one, mark a conversation read and delete it are statements, `core/sql`)
+        // one, mark a conversation read and delete it are statements, the repo's `sql`)
         named("my_message_inbox", my_message_inbox),
         named("my_message_thread", my_message_thread),
         // admin: another user's row, named by `id` in the body; who may call is in api.json
@@ -124,7 +124,7 @@ where
     (name, Arc::new(move |call| Box::pin(function(call))))
 }
 
-// The name of every function of Electron's: what the entries of `core/api.json` may name as `code`.
+// The name of every function of Electron's: what the entries of the repo's `api.json` may name as `code`.
 #[cfg(test)]
 pub fn electron_names() -> Vec<String> {
     electron().into_iter().map(|(name, _)| name.to_string()).collect()
@@ -579,9 +579,9 @@ mod tests {
         // one taken out of either side is named
         assert_eq!(crate::function::route::together(&written, &names[1..], &[], &statements), ["'GET /': code 'index' is not a function of Electron's: router/mod.rs registers each by its name"]);
         assert_eq!(crate::function::route::together(&written[1..], &names, &[], &statements), ["Electron's function 'index' is registered (router/mod.rs) and no entry of its api.json names it: a route is served only with its entry"]);
-        assert_eq!(crate::function::route::together(&written, &names, &[], &statements[1..]), ["'POST /my/message-send': sql 'my_message_send' is not a statement of Electron's: core/mod.rs packs each by its name"]);
+        assert_eq!(crate::function::route::together(&written, &names, &[], &statements[1..]), ["'POST /my/message-send': sql 'my_message_send' is not a statement of Electron's: core.rs packs each by its name"]);
         let without: Vec<_> = crate::load::repo_routes().into_iter().filter(|written| written.route.key != "POST /my/message-send").collect();
-        assert_eq!(crate::function::route::together(&without, &names, &[], &statements), ["Electron's statement 'my_message_send' is packed (core/mod.rs) and no entry of its api.json names it: a statement is the work of one route"]);
+        assert_eq!(crate::function::route::together(&without, &names, &[], &statements), ["Electron's statement 'my_message_send' is packed (core.rs) and no entry of its api.json names it: a statement is the work of one route"]);
     }
 
     // What a route's key names between { } is what its entry says it takes from the path, and

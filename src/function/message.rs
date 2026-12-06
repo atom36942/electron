@@ -5,7 +5,7 @@
 //
 // Here: the two reads, whose pages are bounded by the tunable limits of a read, which a
 // statement cannot read. To send a message, mark a conversation read and delete it are each one
-// statement and nothing else, so they are routes in SQL (`core/sql/my_message_*.sql`).
+// statement and nothing else, so they are routes in SQL (`sql/my_message_*.sql`).
 //
 // Deleting is for the caller alone: each side hides a conversation for itself
 // (`is_creator_deleted`, `is_receiver_deleted`), and a message is removed for good only when both

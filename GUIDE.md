@@ -29,7 +29,7 @@ Start with files only. Add code when a route needs what Postgres cannot do.
 - Use what Electron gives before writing anything: login, users, the object routes (read, group, export, create, update, deactivate and activate, delete, import of any table), messages, the log. A route of the project's own is written only when no route of Electron's does the job, in SQL when one statement does it, in code only when it cannot.
 - Every route has exactly one entry in `api.json`, and is checked by it before its work runs (see Routes). This holds for a route in code too.
 - One way to do each thing. Every key of every file is written, even when empty (`null`, `false`, `[]`, `{}`); an unknown or missing key stops the start, and so does a key written twice in one object. The four JSON files are always there.
-- A project never changes what Electron holds: its tables' columns, its guards, a route's work, a route's id. What is needed and not there is asked of Electron and comes with a version. Do not work around it.
+- A project never changes what Electron holds: its tables' columns, its guards, a route's work, a route's id. What is needed and not there is asked of Electron and comes with a version. Do not work around it. What `electron core` prints is read, never copied into a project: a `schema.json` that is Electron's own stops the start.
 - Anything wrong in any file stops the start with a message that names it. Run `electron schema-plan` before a start: it shows what the start would change in the database and changes nothing. `schema-plan`, `guide` and `core` are the only commands.
 - A change to any file is seen at the next start.
 - Names (tables, columns, checks, the entries of `sql`, the files of `sql/`, inputs, `code`, settings, jobs) are lowercase letters, digits and `_`, starting with a letter; a table, column or check name is 63 characters at most.
@@ -427,7 +427,7 @@ version = "0.1.0"
 edition = "2021"
 
 [dependencies]
-electron = { git = "https://github.com/atom36942/electron", tag = "v5.0.0" }
+electron = { git = "https://github.com/atom36942/electron", tag = "v5.0.1" }
 
 [profile.release]
 lto = true
@@ -516,7 +516,7 @@ A project that is files only installs the program and copies its files:
 
 ```dockerfile
 FROM rust:1 AS build
-RUN cargo install --locked --git https://github.com/atom36942/electron --tag v5.0.0 --root /out electron
+RUN cargo install --locked --git https://github.com/atom36942/electron --tag v5.0.1 --root /out electron
 
 FROM debian:stable-slim
 COPY --from=build /out/bin/electron /usr/local/bin/electron

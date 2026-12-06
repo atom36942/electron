@@ -10,7 +10,7 @@ use crate::router::middleware::Api;
 
 pub const PAGE_NAME: &str = "api";
 const PAGE_ROUTE: &str = "GET /page/{name}";
-pub const PAGE: &str = include_str!("../static/api.html");
+pub const PAGE: &str = include_str!("../../static/api.html");
 
 // What the list shows of a value of one of Electron's routes beside what its entry declares.
 // Only shown, never checked here: the route's function is what uses or refuses a value.

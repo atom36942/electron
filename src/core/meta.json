@@ -1,6 +1,0 @@
-{
-  "label": {
-    "users": {"role": {"1": "Admin"}},
-    "test": {"status": {"1": "Active", "2": "Closed"}}
-  }
-}

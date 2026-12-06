@@ -1,6 +1,6 @@
 // A route in SQL (`route.rs` reads its entry and what a caller sent): one statement that answers
 // rows. A project's is a file of its folder `sql`; Electron's own are packed inside the program
-// (`core/sql`, `core::statement`). Only where the text comes from differs.
+// (the repo's `sql`, `core::statement`). Only where the text comes from differs.
 //
 // A statement names its values: `:status` is the value sent (null when it is not), `:caller` the
 // caller's id and `:role` their role (null on a route without a token). Each becomes a numbered

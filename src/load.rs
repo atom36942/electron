@@ -55,6 +55,11 @@ pub struct Loaded {
 }
 
 pub fn read(declared: &Declared) -> Result<Loaded, Vec<String>> {
+    // Electron's own files are laid out as a project's are (the root of its repo), and are no
+    // project: laid on themselves, every table and route would be refused one by one
+    if std::fs::read_to_string(SCHEMA_FILE).is_ok_and(|text| text == crate::core::SCHEMA) {
+        return Err(vec![format!("{SCHEMA_FILE} in this folder is Electron's own, which every project inherits, so this is no project's folder: a project's files hold only what is its own (see 'electron guide'). In Electron's repo, start in tests/project (an empty project) or in example")]);
+    }
     let (pairs, source) = match std::fs::read_to_string(ENV_FILE) {
         Ok(text) => (file_pairs(&text)?, Source::File),
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => (environment_pairs(), Source::Environment),
@@ -341,10 +346,11 @@ fn api_check(api: &Api) -> Vec<String> {
     errors
 }
 
-// The routes of the repo's own api.json laid on Electron's: what the tests of the other files read.
+// The routes of the empty project's api.json (`tests/project`) laid on Electron's: what the tests
+// of the other files read.
 #[cfg(test)]
 pub fn repo_routes() -> Vec<crate::function::route::Written> {
-    api_read(include_str!("../api.json"), &crate::router::electron_names(), &[]).expect("the repo's api.json is accepted").1
+    api_read(include_str!("../tests/project/api.json"), &crate::router::electron_names(), &[]).expect("the empty project's api.json is accepted").1
 }
 
 #[cfg(test)]

@@ -1,7 +1,8 @@
 // What every project has without writing it: Electron's own tables, routes and access rules,
-// packed inside the program (the four files of this folder, and the statements of `sql`, the
-// work of Electron's routes in SQL). A project's `schema.json`,
-// `api.json` and `access.json` hold only what is its own, and are laid on these at start. Each
+// packed inside the program: the four files at the repo's root, the statements of `sql` (the
+// work of Electron's routes in SQL) and its pages in `static`, the repo laid out as a project's
+// folder is. A project's `schema.json`, `api.json` and `access.json` hold only what is its own,
+// and are laid on these at start. Each
 // function here answers the whole file as text, which the rest of Electron reads and checks as
 // if the project had written all of it. So a new version brings its tables and routes with it,
 // and nothing of Electron's can be taken out of a project's files: it is not in them.
@@ -10,18 +11,18 @@ use serde_json::{Map, Value};
 
 use crate::constant::{META_BYTES_MAX, META_KEY_LABEL, ROUTE_KEY};
 
-pub const SCHEMA: &str = include_str!("schema.json");
-pub const API: &str = include_str!("api.json");
-pub const ACCESS: &str = include_str!("access.json");
-pub const META: &str = include_str!("meta.json");
+pub const SCHEMA: &str = include_str!("../schema.json");
+pub const API: &str = include_str!("../api.json");
+pub const ACCESS: &str = include_str!("../access.json");
+pub const META: &str = include_str!("../meta.json");
 // how a project is built on this version, for the agent that builds it: `electron guide` prints it
-pub const GUIDE: &str = include_str!("../../GUIDE.md");
-// Electron's own statements: each a file of `core/sql`, under the name one entry of `api.json`
+pub const GUIDE: &str = include_str!("../GUIDE.md");
+// Electron's own statements: each a file of the repo's `sql`, under the name one entry of `api.json`
 // gives as its `sql`. They are no files of a project's folder `sql`: the two are apart.
 pub const STATEMENT: [(&str, &str); 3] = [
-    ("my_message_send", include_str!("sql/my_message_send.sql")),
-    ("my_message_mark_read", include_str!("sql/my_message_mark_read.sql")),
-    ("my_message_thread_delete", include_str!("sql/my_message_thread_delete.sql")),
+    ("my_message_send", include_str!("../sql/my_message_send.sql")),
+    ("my_message_mark_read", include_str!("../sql/my_message_mark_read.sql")),
+    ("my_message_thread_delete", include_str!("../sql/my_message_thread_delete.sql")),
 ];
 
 // the keys of a project's schema.json, and what it may add to a table of Electron's
@@ -305,20 +306,21 @@ pub fn access(project: &str) -> Result<String, Vec<String>> {
     Ok(Value::Object(whole).to_string())
 }
 
-// The repo's own four files laid on Electron's, whole: what the tests of the other files read.
+// The empty project of the tests (`tests/project`) laid on Electron's, whole: what the tests of
+// the other files read.
 #[cfg(test)]
 pub fn repo_schema() -> String {
-    schema(include_str!("../../schema.json")).expect("the repo's schema.json is a project's")
+    schema(include_str!("../tests/project/schema.json")).expect("the empty project's schema.json is a project's")
 }
 
 #[cfg(test)]
 pub fn repo_api() -> String {
-    api(include_str!("../../api.json")).expect("the repo's api.json is a project's")
+    api(include_str!("../tests/project/api.json")).expect("the empty project's api.json is a project's")
 }
 
 #[cfg(test)]
 pub fn repo_access() -> String {
-    access(include_str!("../../access.json")).expect("the repo's access.json is a project's")
+    access(include_str!("../tests/project/access.json")).expect("the empty project's access.json is a project's")
 }
 
 #[cfg(test)]
@@ -427,7 +429,7 @@ mod tests {
 
     // The closed loop of Electron's own work: an entry names exactly one of `sql` and `code`;
     // every function registered and every statement packed is the work of exactly one entry; and
-    // every file of `core/sql` is packed under its own name.
+    // every file of the repo's `sql` is packed under its own name.
     #[test]
     fn every_function_and_statement_of_electrons_is_the_work_of_one_entry() {
         let entries = own(API);
@@ -442,7 +444,7 @@ mod tests {
         };
         assert_eq!(once(named("code")), once(crate::router::electron_names()));
         assert_eq!(once(named("sql")), once(statement_names().into_iter().map(str::to_string).collect()));
-        let mut files: Vec<String> = std::fs::read_dir(concat!(env!("CARGO_MANIFEST_DIR"), "/src/core/sql")).unwrap().map(|file| file.unwrap().file_name().into_string().unwrap()).collect();
+        let mut files: Vec<String> = std::fs::read_dir(concat!(env!("CARGO_MANIFEST_DIR"), "/sql")).unwrap().map(|file| file.unwrap().file_name().into_string().unwrap()).collect();
         files.sort();
         assert_eq!(files, once(statement_names().into_iter().map(|name| format!("{name}.sql")).collect()));
         for (name, text) in STATEMENT {
