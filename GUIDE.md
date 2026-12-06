@@ -405,7 +405,21 @@ Same for every route. Each name gives datatype, whether required, and where sent
 - Open body (code only): `"*": {"datatype": "jsonb", "is_required": false, "in": "body"}` lets the JSON body hold other keys; `call.rest()` returns them as sent (nulls too) and the function checks them. Never beside a file. Electron uses it where keys are a table's columns (object create/update, the two `users` updates).
 
 ## A project with code
-A Rust program: Electron as a library at a version, the project's declarations, then the server. It cannot change Electron's routes or the check before every route.
+A Rust program: Electron as a library at a version, the project's declarations, then the server.
+
+| Can | What for |
+|---|---|
+| Own routes in Rust (`.route`) and in SQL (`sql/`) | Each with its `api.json` entry, checked like every route |
+| Jobs (`.job`) | Work on a timer, outside requests |
+| Own settings (`app_` keys, `.setting`) | Secrets and choices of its own, never printed |
+| Any crate | It is the project's own program |
+| Switch off or tune Electron's routes in `api.json` | `is_active`, `role`, `rate_limit`, `cache` and the other keys but the work |
+
+| Cannot (by design) | Why |
+|---|---|
+| A route without an `api.json` entry | The entry is what the one check before every route reads: token, role, permission, rate limit, inputs |
+| Change the work of Electron's routes (`sql`, `code`, `input`, `is_one_row`) | They stay Electron's, so a new version brings them whole; a route of its own does the other work |
+| Own middleware around requests | One check for every route, the same for all; what a route needs more it checks in its own work |
 
 | Path | Holds |
 |---|---|
@@ -700,8 +714,21 @@ Check before the first user.
 | `/public` routes, `static/`, `meta.json` are open to anyone | A `rate_limit` on each `/public` route; nothing private in files or `meta.json` |
 
 ## Upgrading
-- Files only: install the newer `electron`, start again. With code: change the `tag` in `Cargo.toml`, `cargo update -p electron`, build; a major version may change what the program uses, and says so.
-- Project files change only when a major version says so. Run `schema-plan` first, then read the guide again.
+Project files change only when a major version says so, in its `CHANGELOG.md` entry; a major version may also change what a program uses.
+
+Files only:
+1. `cargo install --git https://github.com/atom36942/electron --tag <new> electron`: replaces the installed one (another tag needs no `--force`; the same tag again is skipped unless `--force`).
+2. Read the new version's `CHANGELOG.md` entry and `electron guide`; change the files it names.
+3. `electron schema-plan` in the project's folder: what the start will change in the database.
+4. `electron`; `GET /info` answers the new `version`.
+
+With code:
+1. Change `tag` of `electron` in `Cargo.toml`, then `cargo update -p electron`.
+2. Read the `CHANGELOG.md` entry; change the files and code it names.
+3. `cargo run --release -- schema-plan`.
+4. `cargo run --release`; `GET /info` answers the new `version`.
+
+Two versions on one machine (a project pinned to an older one): `cargo install --git https://github.com/atom36942/electron --tag <old> --root <dir> electron`, then run `<dir>/bin/electron` in that project's folder.
 
 From 4.x to 5.0.0 no project file changes, except:
 - `is_token` set to `false` on `POST /my/message-send`, `PUT /my/message-mark-read` or `DELETE /my/message-thread-delete` stops the start (they use `:caller`): switch the route off (`is_active`) instead.

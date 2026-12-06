@@ -37,7 +37,7 @@ A fact is written in one file and pointed to from the others.
 
 | File | Holds |
 |---|---|
-| `README.md` | A snapshot: what Electron is, how a project starts, where to read on. No history; nothing the guide says in full |
+| `README.md` | The entry point: what Electron is, the three ways to use it, where each rule lives. No history; nothing the guide says in full |
 | `GUIDE.md` | The present version's rules for a project, packed in the program (`electron guide`, `COMMAND_GUIDE`). Changed in the step that changes what a project may write. A test runs its 7 `json` examples, in order, through the real checks (`core::tests`); another holds its tunable table to `TUNABLE`; error messages quote its section names ("Settings of the project's own", "A route in code"): keep them |
 | `CHANGELOG.md` | Every version's changes, newest first: new, what a project must change, what a caller sees differently. A release adds its dated entry at the top; the release notes are that entry |
 | `AGENTS.md` | This file: only what someone changing Electron needs |
