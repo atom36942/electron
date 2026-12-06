@@ -42,7 +42,7 @@ A fact is written in one file and pointed to from the others; written for an AI 
 | `GUIDE.md` | What `electron guide` prints: what Electron is, a project's files, how to read a topic, the index (`Topics:`, one line `<name> — <line>` per topic; under `GUIDE_INDEX_BYTES_MAX`, about 625 tokens) |
 | `docs/<topic>.md` | One guide topic, starting `# <topic>`; packed only when the index lists it (`guide::TOPIC`, an explicit list held to the index). `electron guide <topic>` prints it, `electron guide all` `GUIDE.md` then every topic; an unknown word stops with the list. Refusal messages point to a topic (`see 'electron guide code'`). Changed in the step that changes what a project may write |
 | `docs/<name>.md` | One subject of Electron's internals, starting `# <name>`, listed in the index below (a name no topic has) |
-| `CHANGELOG.md` | Every version's changes, newest first: new, what a project must change, what a caller sees differently. A release adds its dated entry at the top; the release notes are that entry |
+| `CHANGELOG.md` | Every version's changes, newest first: new, what a project must change, what a caller sees differently. `## Unreleased` at the top until a release dates it; the release notes are that entry |
 | `AGENTS.md` | This file: rules, layout, run, release and the index; under `AGENTS_WORDS_MAX` words (`guide::tests`) |
 
 Tests (`guide::tests`): every file of `docs/` is listed by exactly one of `GUIDE.md` and this index, and every line has its file; every index line parses; every `electron guide <word>` in `docs/`, `GUIDE.md`, `AGENTS.md`, `README.md`, `src/` and `tests/` names a topic. More tests of the guide's text: `docs/commands.md`.
@@ -63,14 +63,15 @@ docs/accounts.md — users, passwords, tokens, logout, an admin's reach
 docs/startup.md — the start, step by step
 docs/commands.md — `core`, `guide`, `format`, `new`, `--json`; `electron test`
 docs/builtin.md — Electron's routes; messages, monitor, API log, API page, PgWeb
+docs/release.md — the version, its places and their test; the steps; the CI job that tags and publishes
 
 ## Run and test
 - Run: `cargo run --release` in the root (port 3000 or `PORT`), as the empty project; `cargo run --release -- schema-plan` too. `example/` runs the same in its folder with its own `.env`. The release build (`[profile.release]`: one piece, stripped) is about 4 MB and holds about 4 MB idle, plus 19 MB per password being hashed.
 - Test: `cargo test --release` from the root. `electron test` in a project runs its `tests.json` (`example/tests.json` covers the example's routes but the file one). `tests/api.rs` starts the real server in the root and folders it makes, against the database of the root's `.env`, tables `electron_test_*`; two tests that hold transactions open or stop new connections use databases beside it, made when missing (`<database>_export`, `<database>_busy`), since a long transaction in the tests' own holds up every other start's `CONCURRENTLY` index builds. One test builds and starts `example/` (about a minute after Electron changes), tables `example_note` and `example_stat`, dropped after.
-- CI (`.github/workflows/test.yml`), every push and pull request: writes test settings to the root's `.env` against a throwaway Postgres, runs clippy, builds, builds `example/`, runs every test.
+- CI (`.github/workflows/test.yml`), every push and pull request: writes test settings to the root's `.env` against a throwaway Postgres, runs clippy, builds, builds `example/`, runs every test; then, on a push to `main`, the job `release` (`docs/release.md`).
 
 ## Release
-Only when the user says. A version bump touches: `Cargo.toml` `version` (and `Cargo.lock`), `example/Cargo.toml` (the commented tag line) and `example/Cargo.lock`, the two tags in `docs/code.md` and `docs/deploy.md`, the install tag in `README.md`, and a dated entry at the top of `CHANGELOG.md` (what is new, what a project must change, what a caller sees differently). Then tag `vX.Y.Z` and publish the GitHub release with that entry as its notes.
+Only when the user says, and only by CI: `docs/release.md`.
 
 ## Not yet
 No foreign key but `parent` (`parent_id`, `created_by_id` are plain numbers). Not in `schema.json` until a feature needs them: generated columns (with search), more datatypes. Jobs run every so many seconds, not at a time of day, each server by its own clock. No file store: a sent file is handed to the route. A route in SQL answers JSON only. The public surface cannot add a middleware, a WebSocket or a streamed answer. Encrypted connections not yet run against a real hosted database.
