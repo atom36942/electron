@@ -123,6 +123,26 @@ fn postgres_url() -> String {
     text.lines().find_map(|line| line.strip_prefix("config_postgres_url=")).expect("config_postgres_url in .env").trim().to_string()
 }
 
+// A database beside the tests' own, on the same server, made when missing (`<database>_<name>`):
+// for a test that holds transactions open for seconds, or stops the database taking connections.
+// In the tests' database long transactions would hold up every other test's start, which builds
+// its indexes CONCURRENTLY and so waits for the transactions there.
+fn postgres_url_apart(name: &str) -> String {
+    static MADE: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new());
+    let url = postgres_url();
+    let (address, options) = url.split_once('?').map_or((url.as_str(), None), |(address, options)| (address, Some(options)));
+    let (server, database) = address.rsplit_once('/').expect("the database is named in config_postgres_url");
+    let apart = format!("{database}_{name}");
+    let mut made = MADE.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    if !made.contains(&apart) {
+        if sql(&format!("SELECT count(*) FROM pg_database WHERE datname = '{apart}'")) == ["0"] {
+            sql(&format!("CREATE DATABASE \"{apart}\""));
+        }
+        made.push(apart.clone());
+    }
+    format!("{server}/{apart}{}", options.map(|options| format!("?{options}")).unwrap_or_default())
+}
+
 // Every server a test starts sets the root user's password, so they all use the one of the
 // project's .env: with different ones they would keep changing it under each other.
 // Every test shares the one root user. The test that changes its password holds this for
@@ -148,9 +168,13 @@ fn sql(query: &str) -> Vec<String> {
 
 // The same, for SQL the database may refuse: the refusal is its message.
 fn sql_try(query: &str) -> Result<Vec<String>, String> {
+    sql_try_on(&postgres_url(), query)
+}
+
+fn sql_try_on(postgres_url: &str, query: &str) -> Result<Vec<String>, String> {
     let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
     runtime.block_on(async {
-        let (client, connection) = tokio_postgres::connect(&postgres_url(), tokio_postgres::NoTls).await.expect("the test database answers");
+        let (client, connection) = tokio_postgres::connect(postgres_url, tokio_postgres::NoTls).await.expect("the test database answers");
         tokio::spawn(connection);
         let rows = client.simple_query(query).await.map_err(|error| error.as_db_error().map_or(error.to_string(), |error| error.message().to_string()))?;
         Ok(rows.iter().filter_map(|message| if let tokio_postgres::SimpleQueryMessage::Row(row) = message { Some(row.get(0).unwrap_or("").to_string()) } else { None }).collect())
@@ -287,7 +311,11 @@ impl Deployment {
 
     // Starts and waits until it listens; it stops when the returned value is dropped.
     fn serve(&self, port: u16) -> Server {
-        let mut server = spawn(&mut self.command(&postgres_url()), port);
+        self.serve_on(port, &postgres_url())
+    }
+
+    fn serve_on(&self, port: u16, postgres_url: &str) -> Server {
+        let mut server = spawn(&mut self.command(postgres_url), port);
         wait_until_listening(port, &mut server);
         server
     }
@@ -1114,6 +1142,8 @@ fn an_admin_changes_another_users_profile_and_password() {
     assert_eq!(refused(PORT, "PUT", "/admin/user-update", Some(&admin), json!({"id": id, "role": 3})), (400, "'role' is not accepted".to_string()));
     assert_eq!(refused(PORT, "PUT", "/admin/user-permission-update", Some(&admin), json!({"id": id})), (400, "'permissions' is required".to_string()));
     assert_eq!(refused(PORT, "PUT", "/admin/user-permission-update", Some(&admin), json!({"id": id, "permissions": [], "name": "x"})), (400, "'name' is not accepted".to_string()));
+    // a changed role or permissions ended the user's earlier tokens on token routes: they log in again
+    let user = token(&login(&username, "password-1", 2));
     // an admin creates a user of any role but the root user's: a login name, a password, a role
     let made = format!("{username}_made");
     let (code, row) = call(PORT, "POST", "/admin/user-create", Some(&admin), json!({"username": made, "password": "password-1", "role": 3}));
@@ -1196,14 +1226,17 @@ fn an_admin_changes_another_users_profile_and_password() {
     assert_eq!(refused(PORT, "PUT", "/admin/user-update", Some(&admin), json!({"id": id, "deactivated_at": "2026-01-02T03:04:05Z"})), (400, "'deactivated_at' is not accepted".to_string()));
     assert_eq!(refused(PORT, "PUT", "/admin/user-deactivate", Some(&admin), json!({"id": id})), (400, "'reason' is required".to_string()));
     assert_eq!(refused(PORT, "PUT", "/admin/user-deactivate", Some(&user), json!({"id": id, "reason": "x"})), (403, "permission missing".to_string()));
+    // (a token is dated in seconds, and one made in the second its user's tokens end still passes:
+    // the deactivation comes in a later second than the token)
+    std::thread::sleep(Duration::from_millis(1100));
     assert_eq!(call(PORT, "PUT", "/admin/user-deactivate", Some(&admin), json!({"id": id, "reason": "left the company"})), (200, json!({"status": 1, "message": "deactivated"})));
     assert_eq!(sql(&format!("SELECT (deactivated_at IS NOT NULL)::text || ' ' || deactivated_by_id || ' ' || deactivated_reason FROM users WHERE id = {id}")), ["true 1 left the company"]);
     assert_eq!(refused(PORT, "PUT", "/admin/user-deactivate", Some(&admin), json!({"id": id, "reason": "again"})), (409, "user is already deactivated".to_string()));
     assert_eq!(refused(PORT, "PUT", "/admin/user-deactivate", Some(&admin), json!({"id": 1, "reason": "x"})), (403, "the root user cannot be deactivated".to_string()));
     assert_eq!(refused(PORT, "PUT", "/admin/user-deactivate", Some(&admin), json!({"id": 999999999, "reason": "x"})), (404, "user not found".to_string()));
-    // the deactivated user cannot log in or change their own row; an admin still reaches them
+    // the deactivated user cannot log in or use a token made before; an admin still reaches them
     assert_eq!(login(&username, "password-2", 2), (403, json!({"status": 0, "message": "account deactivated"})));
-    assert_eq!(refused(PORT, "PUT", "/my/profile-update", Some(&user), json!({"name": "x"})), (403, "account deactivated".to_string()));
+    assert_eq!(refused(PORT, "PUT", "/my/profile-update", Some(&user), json!({"name": "x"})), (401, "token ended: renew it".to_string()));
     assert_eq!(call(PORT, "PUT", "/admin/user-update", Some(&admin), json!({"id": id, "name": "Still Reachable"})).0, 200);
     // where `deactivated_at` may be read, a logged-in caller is answered the deactivated user too
     // (the name on what they made), and leaves them out with a filter
@@ -1219,9 +1252,10 @@ fn an_admin_changes_another_users_profile_and_password() {
     // the owner deactivates their own account, with a reason, and cannot do anything after
     let user = token(&login(&username, "password-2", 2));
     assert_eq!(refused(PORT, "PUT", "/my/account-deactivate", Some(&user), json!({})), (400, "'reason' is required".to_string()));
+    std::thread::sleep(Duration::from_millis(1100));
     assert_eq!(call(PORT, "PUT", "/my/account-deactivate", Some(&user), json!({"reason": "no longer needed"})), (200, json!({"status": 1, "message": "deactivated"})));
     assert_eq!(sql(&format!("SELECT (deactivated_by_id = id)::text || ' ' || deactivated_reason FROM users WHERE id = {id}")), ["true no longer needed"]);
-    assert_eq!(refused(PORT, "PUT", "/my/account-deactivate", Some(&user), json!({"reason": "again"})), (403, "account deactivated".to_string()));
+    assert_eq!(refused(PORT, "PUT", "/my/account-deactivate", Some(&user), json!({"reason": "again"})), (401, "token ended: renew it".to_string()));
 
     sql(&format!("BEGIN; ALTER TABLE users DISABLE TRIGGER electron_delete_disabled; DELETE FROM users WHERE id = {id}; ALTER TABLE users ENABLE TRIGGER electron_delete_disabled; COMMIT"));
 }
@@ -1230,7 +1264,7 @@ fn an_admin_changes_another_users_profile_and_password() {
 // hold none it lacks: the permission to write permissions is not every permission.
 #[test]
 fn an_admin_reaches_only_users_holding_no_more_than_it_does() {
-    const PORT: u16 = 8092;
+    const PORT: u16 = 8096;
     let deployment = Deployment::new("admin_reach");
     deployment.schema(SCHEMA_EMPTY);
     let _server = deployment.serve(PORT);
@@ -2378,9 +2412,10 @@ fn a_caller_runs_one_export_at_a_time_and_one_left_unread_is_ended() {
     const STALLED_SEC: u64 = 20;
     let deployment = Deployment::new("export_caller");
     deployment.schema(SCHEMA_EMPTY);
-    let _server = deployment.serve(PORT);
+    let _server = deployment.serve_on(PORT, &postgres_url_apart("export"));
     let admin = root_token(PORT);
-    let (_, pair) = call(PORT, "POST", "/signup", None, json!({"username": format!("electron_test_export_caller_{}", std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()), "password": "password-1", "role": 2}));
+    let username = format!("electron_test_export_caller_{}", std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos());
+    let (_, pair) = call(PORT, "POST", "/signup", None, json!({"username": username, "password": "password-1", "role": 2}));
     let user = pair["message"]["access_token"].as_str().expect("the user signs up").to_string();
     let export = |token: &str, query: &str| send(PORT, "POST", "/admin/query-export", &[("Authorization", &format!("Bearer {token}")), ("Content-Type", "application/json")], &json!({"query": query}).to_string());
     // a file far larger than anything waiting on its way can hold, of which only the start is read
@@ -2399,22 +2434,32 @@ fn a_caller_runs_one_export_at_a_time_and_one_left_unread_is_ended() {
     std::thread::sleep(Duration::from_secs(STALLED_SEC + 5));
     assert_eq!(export(&admin, "SELECT 1 AS one"), (200, "one\n1\n".to_string()));
     drop(unread);
+    sql_try_on(&postgres_url_apart("export"), &format!("BEGIN; ALTER TABLE users DISABLE TRIGGER electron_delete_disabled; DELETE FROM users WHERE username = '{username}'; ALTER TABLE users ENABLE TRIGGER electron_delete_disabled; COMMIT")).expect("the user is removed");
 }
 
-// GET /health asks Postgres on a connection of its own: with every connection of the pool held
-// by slow work, it still answers at once that Postgres does.
+// GET /health asks Postgres on a connection of its own: while the pool has no connection to give
+// (each it holds is busy with slow work, and no new one can be opened), it still answers at once
+// that Postgres does. The pool is not filled to its 32 connections, which with the other tests
+// running would pass what the database allows: the database stops taking new connections instead.
 #[test]
-fn health_answers_while_every_connection_of_the_pool_is_busy() {
-    const PORT: u16 = 8091;
-    const SLOW_SEC: u64 = 8;
-    // more slow statements than the pool has connections (POSTGRES_POOL_SIZE_MAX, 32 by default)
-    const SLOW_CALLS: usize = 40;
-    let mut api: Value = serde_json::from_str(&api_unlogged()).unwrap();
-    api["POST /admin/query-read"]["rate_limit"] = Value::Null;
+fn health_answers_while_the_pool_has_no_connection_to_give() {
+    const PORT: u16 = 8095;
+    const SLOW_SEC: u64 = 6;
+    // more than the pool keeps resting (POSTGRES_POOL_WARM_ALONE, and the ones the start used)
+    const SLOW_CALLS: usize = 10;
+    let url = postgres_url_apart("busy");
+    let database = url.split('?').next().and_then(|address| address.rsplit('/').next()).unwrap().to_string();
+    // the database takes new connections again whatever happens to the test
+    struct Reopened(String);
+    impl Drop for Reopened {
+        fn drop(&mut self) {
+            sql(&format!("ALTER DATABASE \"{}\" ALLOW_CONNECTIONS true", self.0));
+        }
+    }
+    let reopened = Reopened(database);
     let deployment = Deployment::new("health_busy");
     deployment.schema(SCHEMA_EMPTY);
-    deployment.api(&api.to_string());
-    let _server = deployment.serve(PORT);
+    let _server = deployment.serve_on(PORT, &url);
     assert_eq!(request(PORT, "GET", "/health").0, 200);
     let admin = root_token(PORT);
     let slow: Vec<_> = (0..SLOW_CALLS)
@@ -2423,15 +2468,15 @@ fn health_answers_while_every_connection_of_the_pool_is_busy() {
             std::thread::spawn(move || call(PORT, "POST", "/admin/query-read", Some(&admin), json!({"query": format!("SELECT pg_sleep({SLOW_SEC})")})).0)
         })
         .collect();
-    // the slow ones have taken every connection
     std::thread::sleep(Duration::from_millis(1500));
+    sql(&format!("ALTER DATABASE \"{}\" ALLOW_CONNECTIONS false", reopened.0));
+    // the pool has none to give: work that needs one alone is refused
+    assert_eq!(call(PORT, "POST", "/admin/query-read", Some(&admin), json!({"query": "SELECT 1"})).0, 503);
     let asked = Instant::now();
     let (code, body) = request(PORT, "GET", "/health");
     assert_eq!((code, body.as_str()), (200, r#"{"status":1,"message":"ok"}"#));
     assert!(asked.elapsed() < Duration::from_secs(2), "health waited {:?} for a connection", asked.elapsed());
-    // and the pool was busy indeed: some slow ones found no connection
-    let codes: Vec<u16> = slow.into_iter().map(|thread| thread.join().unwrap()).collect();
-    assert!(codes.contains(&503), "the pool was never full: {codes:?}");
+    assert!(slow.into_iter().all(|thread| thread.join().unwrap() == 200));
 }
 
 // SQL the root role writes is run so that it only reads; the two routes, and the public and

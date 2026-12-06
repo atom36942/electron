@@ -369,7 +369,7 @@ A developer database tool on the machine running the server, connecting to any P
 
 ## Run and test
 - Run: `cargo run --release` in the root (port 3000 or `PORT`), as the empty project; `cargo run --release -- schema-plan` too. `example/` runs the same in its folder with its own `.env`. The release build (`[profile.release]`: one piece, stripped) is about 4 MB and holds about 4 MB idle, plus 19 MB per password being hashed.
-- Test: `cargo test --release` from the root. `tests/api.rs` starts the real server in the root and folders it makes, against the database of the root's `.env`, tables `electron_test_*`. One test builds and starts `example/` (about a minute after Electron changes), tables `example_note` and `example_stat`, dropped after.
+- Test: `cargo test --release` from the root. `tests/api.rs` starts the real server in the root and folders it makes, against the database of the root's `.env`, tables `electron_test_*`; two tests that hold transactions open or stop new connections use databases beside it, made when missing (`<database>_export`, `<database>_busy`), since a long transaction in the tests' own holds up every other start's `CONCURRENTLY` index builds. One test builds and starts `example/` (about a minute after Electron changes), tables `example_note` and `example_stat`, dropped after.
 - CI (`.github/workflows/test.yml`), every push and pull request: writes test settings to the root's `.env` against a throwaway Postgres, runs clippy, builds, builds `example/`, runs every test.
 
 ## Release
