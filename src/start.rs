@@ -95,8 +95,8 @@ pub fn read(project: Project) -> Result<Read, Vec<String>> {
     };
     let pages = page::read(static_folder, electron)?;
     let config = &loaded.config;
-    if config.root_page != constant::ROOT_PAGE_NONE && !pages.name.contains(&config.root_page) {
-        return Err(vec![format!("'root_page' must be {} or a page ({}); got '{}'", constant::ROOT_PAGE_NONE, pages.name.join(", "), config.root_page)]);
+    if let Some(root_page) = config.root_page.as_ref().filter(|page| !pages.name.contains(page)) {
+        return Err(vec![format!("'server.root_page' must be null or a page ({}); got '{root_page}'", pages.name.join(", "))]);
     }
     match loaded.source {
         load::Source::File => say(&format!("secrets read from {}, settings from {}", constant::ENV_FILE, constant::SETTINGS_FILE)),
@@ -109,15 +109,15 @@ pub fn read(project: Project) -> Result<Read, Vec<String>> {
     if !loaded.setting.is_empty() {
         say(&format!("app settings read ({}): {}", loaded.setting.len(), declared.join(", ")));
     }
-    say(&format!("is_read_only={}", config.is_read_only));
+    say(&format!("server.is_read_only={}", config.is_read_only));
     say(&format!("{} read (tables: {})", constant::SCHEMA_FILE, loaded.postgres_schema.table.len()));
     say(&format!("{} read (routes: {}; with access: {})", constant::API_FILE, loaded.api.len(), loaded.access.len()));
     say(&format!("{} read (keys: {})", constant::META_FILE, loaded.meta.len()));
-    say(&format!("signup_role={}", config.signup_role));
-    say(&format!("is_behind_proxy={}", config.is_behind_proxy));
-    say(&format!("cors_origin={}", config.cors_origin));
+    say(&format!("user.signup_role={:?}", config.signup_role));
+    say(&format!("server.is_behind_proxy={}", config.is_behind_proxy));
+    say(&format!("server.cors_origin={:?}", config.cors_origin));
     loaded.tuned_changed.iter().for_each(|changed| say(changed));
-    say(&format!("jobs ({}): {}", loaded.timezone, loaded.job.iter().map(|(name, schedule, _)| format!("{name} {schedule}")).collect::<Vec<_>>().join(", ")));
+    say(&format!("schedule ({}): {}", config.timezone, loaded.job.iter().map(|(name, schedule, _)| format!("{name} {schedule}")).collect::<Vec<_>>().join(", ")));
     Ok(Read { loaded, registered, job, functions, pages })
 }
 
@@ -164,9 +164,10 @@ pub struct Ready {
 // 3-5 plus shared state and timers. `port`: the listening one (PgWeb names it)
 pub async fn prepare(read: Read, pool: deadpool_postgres::Pool, health: deadpool_postgres::Pool, port: u16) -> Result<Ready, Vec<String>> {
     let Read { loaded, registered, job, functions, pages } = read;
-    let load::Loaded { config, setting, postgres_schema, meta, api, access, route, signup_role, job: schedules, timezone, .. } = loaded;
+    let load::Loaded { config, setting, postgres_schema, meta, api, access, route, job: schedules, .. } = loaded;
+    let (signup_role, timezone) = (config.signup_role.clone(), config.timezone.clone());
     // Postgres reads every local time (`function/job.rs`): the zone must be one it knows
-    pool.get().await.map_err(|error| vec![format!("postgres cannot be reached: {error}")])?.query_one("SELECT now() AT TIME ZONE $1", &[&timezone]).await.map_err(|_| vec![format!("'{}' must be a time zone Postgres knows (UTC, Asia/Kolkata, Europe/Berlin; SELECT name FROM pg_timezone_names), got '{timezone}'", constant::JOB_TIMEZONE_KEY)])?;
+    pool.get().await.map_err(|error| vec![format!("postgres cannot be reached: {error}")])?.query_one("SELECT now() AT TIME ZONE $1", &[&timezone]).await.map_err(|_| vec![format!("'{}' must be a time zone Postgres knows (UTC, Asia/Kolkata, Europe/Berlin; SELECT name FROM pg_timezone_names), got '{timezone}'", load::path(load::SERVER, "timezone"))])?;
     let jobs: Vec<function::job::Registered> = schedules.into_iter().zip(job).map(|((name, schedule_text, schedule), (_, handler))| function::job::Registered { name, schedule_text, schedule, handler }).collect();
     let page::Pages { page, file, name: page_name } = pages;
     // checked when the settings were read
@@ -174,7 +175,7 @@ pub async fn prepare(read: Read, pool: deadpool_postgres::Pool, health: deadpool
     // 3. schema: applied, or read-only: only checked
     if config.is_read_only {
         apply::verify(&pool, &postgres_schema).await?;
-        say("postgres schema checked, nothing applied (is_read_only=true)");
+        say("postgres schema checked, nothing applied (server.is_read_only is true)");
     } else {
         match apply::apply(&pool, &postgres_schema).await? {
             changed if changed.is_empty() => say("postgres schema applied, nothing to change"),

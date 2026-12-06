@@ -355,7 +355,7 @@ mod tests {
     #[test]
     fn what_a_program_declares_is_checked() {
         assert!(Project::new().setting("app_storage_key").route("report_import", route).job("cleanup", job).problems().is_empty());
-        let wrong = Project::new().setting("storage_key").setting("app_a").setting("app_a").route("Report", route).route("a", route).route("a", route).job("clean up", job).job("b", job).job("b", job).job("log_cleanup", job);
+        let wrong = Project::new().setting("storage_key").setting("app_a").setting("app_a").route("Report", route).route("a", route).route("a", route).job("clean up", job).job("b", job).job("b", job).job("log_api_cleanup", job);
         assert_eq!(wrong.problems(), [
             "setting 'storage_key': a project's own setting is app_ and a name in lowercase letters, digits and _ (app_storage_key)",
             "setting 'app_a' is declared twice",
@@ -363,7 +363,7 @@ mod tests {
             "route 'a' is registered twice",
             "job 'clean up': a job is named in lowercase letters, digits and _ (cleanup)",
             "job 'b' is registered twice",
-            "job 'log_cleanup' is Electron's own: a project's job needs a name of its own",
+            "job 'log_api_cleanup' is Electron's own: a project's job needs a name of its own",
         ]);
     }
 

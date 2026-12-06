@@ -226,10 +226,10 @@ fn counted(word: &str, rows: impl Into<Value>) -> Response {
 }
 
 
-// touches nothing else; `root_page` names the page for `/`; `none`: only says it is up
+// touches nothing else; `server.root_page` names the page for `/`; null: only says it is up
 async fn index(call: Call) -> Done {
     let app = call.app();
-    match app.page.get(&app.config.root_page) {
+    match app.config.root_page.as_ref().and_then(|page| app.page.get(page)) {
         Some(page) => done(page.answer(call.headers())),
         None => done(ok("ok")),
     }

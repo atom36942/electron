@@ -3,7 +3,7 @@ Files only: install the program, copy the files.
 
 ```dockerfile
 FROM rust:1 AS build
-RUN cargo install --locked --git https://github.com/atom36942/electron --tag v7.0.0 --root /out electron
+RUN cargo install --locked --git https://github.com/atom36942/electron --tag v8.0.0 --root /out electron
 
 FROM debian:stable-slim
 COPY --from=build /out/bin/electron /usr/local/bin/electron

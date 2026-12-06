@@ -258,9 +258,9 @@ struct Deployment {
     // `electron`, or a project's own binary
     program: PathBuf,
     is_read_only: bool,
-    cors_origin: String,
-    root_page: String,
-    // settings.json keys over the base (`settings`): a limit, a schedule, a project's `app_*`
+    cors_origin: Value,
+    root_page: Value,
+    // settings.json values over the base (`settings`) by path (`limit.read_limit_max`); null removes the key: a limit, a schedule, a project's `app`
     setting: Vec<(&'static str, Value)>,
     // environment keys beside the three secrets: a project's secret `app_*`
     secret: Vec<(&'static str, &'static str)>,
@@ -275,7 +275,7 @@ impl Deployment {
         // emptied every run: leftovers would change results
         let _ = std::fs::remove_dir_all(&folder);
         std::fs::create_dir_all(&folder).unwrap();
-        let deployment = Deployment { folder, program: PathBuf::from(env!("CARGO_BIN_EXE_electron")), is_read_only: false, cors_origin: "none".to_string(), root_page: "none".to_string(), setting: Vec::new(), secret: Vec::new(), api: std::cell::RefCell::new("{}".to_string()), access: std::cell::RefCell::new(ACCESS_EMPTY.to_string()) };
+        let deployment = Deployment { folder, program: PathBuf::from(env!("CARGO_BIN_EXE_electron")), is_read_only: false, cors_origin: json!([]), root_page: Value::Null, setting: Vec::new(), secret: Vec::new(), api: std::cell::RefCell::new("{}".to_string()), access: std::cell::RefCell::new(ACCESS_EMPTY.to_string()) };
         deployment.api(&api_unlogged());
         deployment.access(ACCESS_EMPTY);
         deployment.meta(META_EMPTY);
@@ -321,9 +321,18 @@ impl Deployment {
 
     // every key Electron's program asks, at its default, then `setting` over it
     fn settings(&self) -> Value {
-        let mut file = json!({"is_behind_proxy": false, "cors_origin": self.cors_origin, "is_read_only": self.is_read_only, "signup_role": "2", "root_page": self.root_page, "log_retention_day": 30, "access_token_expire_sec": 3600, "refresh_token_expire_sec": 2592000, "read_limit_default": 100, "read_limit_max": 1000, "export_row_max": 1000000, "object_buffer_flush_sec": 5, "static_mb_max": 64, "postgres_pool_size_max": 32, "route_file_mb_max": 10, "job_timezone": "UTC", "job_log_cleanup": "off"});
-        for (key, value) in &self.setting {
-            if value.is_null() { file.as_object_mut().unwrap().remove(*key); } else { file[*key] = value.clone(); }
+        let mut file = json!({
+            "server": {"is_behind_proxy": false, "cors_origin": self.cors_origin, "is_read_only": self.is_read_only, "root_page": self.root_page, "timezone": "UTC", "postgres_pool_size_max": 32, "object_buffer_flush_sec": 5},
+            "user": {"signup_role": [2], "access_token_expire_sec": 3600, "refresh_token_expire_sec": 2592000},
+            "limit": {"read_limit_default": 100, "read_limit_max": 1000, "export_row_max": 1000000, "static_mb_max": 64, "route_file_mb_max": 10},
+            "retention_day": {"log_api": 30, "job_run": 90},
+            "schedule": {"log_api_cleanup": "off", "job_run_cleanup": "off"},
+            "app": {}
+        });
+        for (at, value) in &self.setting {
+            let (group, key) = at.split_once('.').expect("a setting's path");
+            let keys = file[group].as_object_mut().expect("a group of settings.json");
+            if value.is_null() { keys.remove(key); } else { keys.insert(key.to_string(), value.clone()); }
         }
         file
     }
@@ -714,7 +723,7 @@ fn pgweb_is_switched_off_in_api_json() {
     // behind a proxy it answers local-only to everyone; its page shows that line alone
     let mut deployment = deployment;
     deployment.api(&api_unlogged());
-    deployment.setting = vec![("is_behind_proxy", json!(true))];
+    deployment.setting = vec![("server.is_behind_proxy", json!(true))];
     let _server = deployment.serve(PORT);
     assert_eq!(pgweb(PORT, json!({"action": "schema"})), (403, json!({"status": 0, "message": format!("PgWeb is a developer tool: it works only on your own machine. Open it at http://localhost:{PORT}/page/pgweb on the machine that runs the server.")})));
     assert!(request(PORT, "GET", "/page/pgweb").1.contains("const LOCAL_ONLY = 'PgWeb is a developer tool: it works only on your own machine.';"));
@@ -2001,7 +2010,7 @@ fn a_cached_route_answers_from_memory_until_its_time_ends() {
     sql(&format!("BEGIN; ALTER TABLE users DISABLE TRIGGER electron_delete_disabled; DELETE FROM users WHERE id IN ({first_id}, {second_id}); ALTER TABLE users ENABLE TRIGGER electron_delete_disabled; COMMIT"));
 }
 
-// cors_origin: `none` (every other test) says nothing to a browser; a list answers only its origins.
+// server.cors_origin: `[]` (every other test) says nothing to a browser; a list answers only its origins.
 #[test]
 fn a_browser_page_on_a_listed_origin_may_call() {
     const PORT: u16 = 8070;
@@ -2015,7 +2024,7 @@ fn a_browser_page_on_a_listed_origin_may_call() {
     };
     let mut deployment = Deployment::new("cors");
     deployment.schema(SCHEMA_EMPTY);
-    deployment.cors_origin = "https://app.example.com,http://localhost:5173".to_string();
+    deployment.cors_origin = json!(["https://app.example.com", "http://localhost:5173"]);
     {
         let _server = deployment.serve(PORT);
         const MINE: (&str, &str) = ("Origin", "https://app.example.com");
@@ -2028,7 +2037,7 @@ fn a_browser_page_on_a_listed_origin_may_call() {
             assert!(answer.contains(line), "{line} in {answer}");
         }
         let answer = raw(PORT, "OPTIONS", "/my/profile-update", &[OTHER, ASKS]);
-        assert!(answer.starts_with("http/1.1 403") && answer.contains("origin not allowed (cors_origin)") && !answer.contains("access-control-allow-origin"), "{answer}");
+        assert!(answer.starts_with("http/1.1 403") && answer.contains("origin not allowed (server.cors_origin)") && !answer.contains("access-control-allow-origin"), "{answer}");
         // every answer to a listed origin names it, refusals too; other or no origin: nothing
         let answer = raw(PORT, "GET", "/health", &[MINE]);
         assert!(answer.starts_with("http/1.1 200") && answer.contains("access-control-allow-origin: https://app.example.com") && answer.contains("access-control-expose-headers: retry-after, x-cache"), "{answer}");
@@ -2040,21 +2049,21 @@ fn a_browser_page_on_a_listed_origin_may_call() {
         }
     }
     // `*`: any origin; `none`: nothing said, and preflight is no route's method
-    deployment.cors_origin = "*".to_string();
+    deployment.cors_origin = json!(["*"]);
     {
         let _server = deployment.serve(PORT);
         let answer = raw(PORT, "GET", "/health", &[("Origin", "https://anything.example.com")]);
         assert!(answer.contains("access-control-allow-origin: *") && !answer.contains("vary: origin"), "{answer}");
     }
-    deployment.cors_origin = "none".to_string();
+    deployment.cors_origin = json!([]);
     {
         let _server = deployment.serve(PORT);
         let answer = raw(PORT, "GET", "/health", &[("Origin", "https://app.example.com")]);
         assert!(answer.starts_with("http/1.1 200") && !answer.contains("access-control") && !answer.contains("vary: origin"), "{answer}");
         assert!(raw(PORT, "OPTIONS", "/health", &[("Origin", "https://app.example.com"), ("Access-Control-Request-Method", "GET")]).starts_with("http/1.1 405"));
     }
-    deployment.cors_origin = "app.example.com".to_string();
-    assert!(deployment.stops(&postgres_url()).1.contains("'cors_origin' must be none, *, or origins separated by commas"));
+    deployment.cors_origin = json!(["app.example.com"]);
+    assert!(deployment.stops(&postgres_url()).1.contains("'server.cors_origin' must be [] (none), [\"*\"] (any), or origins"));
 }
 
 // Export routes: object-read's read, every row, as a CSV file.
@@ -2781,7 +2790,7 @@ fn the_schema_plan_shows_what_a_start_would_change() {
 #[test]
 fn format_lays_out_the_files_and_check_names_those_not_in_layout() {
     let deployment = Deployment::new("format");
-    std::fs::write(deployment.folder.join("settings.json"), r#"{"signup_role": "2", "app_x": "y"}"#).unwrap();
+    std::fs::write(deployment.folder.join("settings.json"), r#"{"user": {"signup_role": [2]}, "app": {"x": "y"}}"#).unwrap();
     deployment.schema(r#"{"extension": [], "table": {}, "extend": {}, "sql": {"seed": "SELECT 1"}}"#);
     deployment.api("{}\n");
     deployment.access("{\"GET /private/user-read\":{\"users\":{\"allowed_column\":[\"id\"]}}}");
@@ -2800,7 +2809,7 @@ fn format_lays_out_the_files_and_check_names_those_not_in_layout() {
     let (code, out, _) = run(&["format"]);
     assert_eq!((code, out.as_str()), (Some(0), "electron: laid out: schema.json, meta.json, api.json, settings.json\n"));
     let settings = read("settings.json");
-    assert!(settings.starts_with("{\n  \"is_behind_proxy\": false,\n") && settings.contains("  \"signup_role\": \"2\",\n") && settings.ends_with("  \"job_log_cleanup\": \"daily 02:00\",\n  \"app_x\": \"y\"\n}\n"), "{settings}");
+    assert!(settings.starts_with("{\n  \"server\": {\n    \"is_behind_proxy\": false,\n") && settings.contains("    \"signup_role\": [2],\n") && settings.ends_with("    \"job_run_cleanup\": \"daily 02:00\"\n  },\n  \"app\": {\n    \"x\": \"y\"\n  }\n}\n"), "{settings}");
     assert_eq!(read("api.json"), "{\n  \"GET /private/user-read\": {\"access\": {\"users\": {\"allowed_column\": [\"id\"]}}}\n}\n");
     assert_eq!(read("meta.json"), "{\n  \"label\": {}\n}\n");
     let after: Vec<Value> = ["schema.json", "meta.json", "api.json"].iter().map(|name| serde_json::from_str(&read(name)).unwrap()).collect();
@@ -3049,8 +3058,8 @@ fn a_limit_set_in_the_settings_is_what_the_server_runs_with() {
     };
     assert_eq!(said(&deployment), Vec::<String>::new());
     // one set to its default is not said
-    deployment.setting = vec![("read_limit_default", json!(2)), ("read_limit_max", json!(3)), ("log_retention_day", json!(30))];
-    assert_eq!(said(&deployment), ["electron: read_limit_default=2 (rows; default 100)", "electron: read_limit_max=3 (rows; default 1000)"]);
+    deployment.setting = vec![("limit.read_limit_default", json!(2)), ("limit.read_limit_max", json!(3)), ("retention_day.log_api", json!(30))];
+    assert_eq!(said(&deployment), ["electron: limit.read_limit_default=2 (rows; default 100)", "electron: limit.read_limit_max=3 (rows; default 1000)"]);
 
     let _server = deployment.serve(PORT);
     let admin = root_token(PORT);
@@ -3083,26 +3092,26 @@ fn a_limit_set_in_the_settings_is_what_the_server_runs_with() {
 fn a_setting_written_wrongly_stops_startup() {
     let mut deployment = Deployment::new("setting_wrong");
     deployment.schema(&schema_plain("electron_test_setting_wrong"));
-    deployment.setting = vec![("read_limit_max", json!(0)), ("log_retention_day", json!("forever")), ("request_timeout_sec", json!(10)), ("job_log_cleanup", Value::Null), ("job_timezone", json!("Mars/Base"))];
+    deployment.setting = vec![("limit.read_limit_max", json!(0)), ("retention_day.log_api", json!("forever")), ("limit.request_timeout_sec", json!(10)), ("schedule.job_run_cleanup", Value::Null)];
     deployment.secret = vec![("is_read_only", "true")];
     let (code, message) = deployment.stops(&postgres_url());
     assert_eq!(code, Some(1));
     for problem in [
-        "electron: 'read_limit_max' must be a whole number from 1 to 10000 (rows), got 0\n",
-        "electron: 'log_retention_day' must be a whole number from 1 to 3650 (days), got \"forever\"\n",
-        "electron: settings.json: unknown key 'request_timeout_sec': Electron's are is_behind_proxy,",
-        "electron: settings.json: missing key 'job_log_cleanup'\n",
+        "electron: 'limit.read_limit_max' must be a whole number from 1 to 10000 (rows), got 0\n",
+        "electron: 'retention_day.log_api' must be a whole number from 1 to 3650 (days), got \"forever\"\n",
+        "electron: settings.json: unknown key 'limit.request_timeout_sec': limit holds read_limit_default,",
+        "electron: settings.json: missing key 'schedule.job_run_cleanup'\n",
     ] {
         assert!(message.contains(problem), "got: {message}");
     }
     // with no .env, only the environment's config_ and app_ keys are read: a setting there is not
     assert!(!message.contains("unknown key 'is_read_only'") && !message.contains(".env"), "the environment is read only for config_ and app_ keys: {message}");
     deployment.secret = Vec::new();
-    deployment.setting = vec![("read_limit_default", json!(50)), ("read_limit_max", json!(20))];
-    assert_eq!(deployment.stops(&postgres_url()), (Some(1), "electron: 'read_limit_default' (50) must not be more than 'read_limit_max' (20)\n".to_string()));
+    deployment.setting = vec![("limit.read_limit_default", json!(50)), ("limit.read_limit_max", json!(20))];
+    assert_eq!(deployment.stops(&postgres_url()), (Some(1), "electron: 'limit.read_limit_default' (50) must not be more than 'limit.read_limit_max' (20)\n".to_string()));
     // a zone Postgres does not know stops after it connects, before anything is applied
-    deployment.setting = vec![("job_timezone", json!("Mars/Base"))];
-    assert!(deployment.stops(&postgres_url()).1.contains("electron: 'job_timezone' must be a time zone Postgres knows"));
+    deployment.setting = vec![("server.timezone", json!("Mars/Base"))];
+    assert!(deployment.stops(&postgres_url()).1.contains("electron: 'server.timezone' must be a time zone Postgres knows"));
     assert_eq!(sql("SELECT to_regclass('electron_test_setting_wrong')::text IS NULL"), ["t"]);
 }
 
@@ -3169,16 +3178,16 @@ fn a_row_is_written_as_postgres_would_write_it() {
     sql(&format!("DROP TABLE {TABLE}"));
 }
 
-// root_page: `/` answers "ok" or a packed page; the API page lists them (x-page); other values stop startup.
+// server.root_page: `/` answers "ok" or a packed page; the API page lists them (x-page); other values stop startup.
 #[test]
 fn the_root_address_serves_the_page_named_in_the_settings() {
     const PORT: u16 = 8080;
     let mut deployment = Deployment::new("root_page");
     deployment.schema(SCHEMA_EMPTY);
     deployment.api(&api_unlogged());
-    deployment.root_page = "nothing".to_string();
-    assert!(deployment.stops(&postgres_url()).1.contains("'root_page' must be none or a page (api, pgweb, monitor); got 'nothing'"));
-    deployment.root_page = "api".to_string();
+    deployment.root_page = json!("nothing");
+    assert!(deployment.stops(&postgres_url()).1.contains("'server.root_page' must be null or a page (api, pgweb, monitor); got 'nothing'"));
+    deployment.root_page = json!("api");
     let _server = deployment.serve(PORT);
     let head = head_of(PORT, "/", &[]).to_lowercase();
     assert!(head.starts_with("http/1.1 200") && head.contains("content-type: text/html") && head.contains("content-security-policy"), "{head}");
@@ -3197,7 +3206,7 @@ fn a_project_adds_its_own_routes() {
     let mut deployment = Deployment::new("routes");
     deployment.schema(SCHEMA_EMPTY);
     // the deployer sets the largest file a route takes
-    deployment.setting = vec![("route_file_mb_max", json!(1))];
+    deployment.setting = vec![("limit.route_file_mb_max", json!(1))];
     let mark = format!("route_{}", std::process::id());
     let entry = |id: u32, is_token: bool, more: Value| {
         let mut entry = json!({"id": id, "is_active": true, "is_token": is_token, "role": null, "is_permission": false, "user_check_mode": if is_token { json!("token") } else { Value::Null }, "rate_limit": null, "is_log": false, "cache": null, "code": null, "access": null});
@@ -3385,10 +3394,10 @@ fn a_project_serves_its_own_pages() {
     write("api.html", "");
     assert!(deployment.stops(&postgres_url()).1.contains("'static/api.html': page 'api' is Electron's own, choose another name"));
     std::fs::remove_file(deployment.folder.join("static/api.html")).unwrap();
-    deployment.root_page = "nothing".to_string();
-    assert!(deployment.stops(&postgres_url()).1.contains("'root_page' must be none or a page (api, pgweb, monitor, hello, panel); got 'nothing'"));
+    deployment.root_page = json!("nothing");
+    assert!(deployment.stops(&postgres_url()).1.contains("'server.root_page' must be null or a page (api, pgweb, monitor, hello, panel); got 'nothing'"));
 
-    deployment.root_page = "panel".to_string();
+    deployment.root_page = json!("panel");
     let _server = deployment.serve(PORT);
     let index = request(PORT, "GET", "/page/panel");
     assert_eq!(index, (200, r#"<script src="/static/panel/js/app.js"></script>"#.to_string()));
@@ -3538,12 +3547,12 @@ fn the_example_project_runs_its_routes_in_code_and_its_job() {
 
     // its declared setting is required (in either file), each of its jobs scheduled, undeclared `app_*` refused; values never shown
     let message = deployment.stops(&postgres_url()).1;
-    assert_eq!(message, "electron: settings.json: missing key 'job_note_count'\nelectron: missing key 'app_note_source': the program declares it; write it in .env if it is a secret, else in settings.json\n");
-    deployment.setting = vec![("job_note_count", json!("off")), ("app_note_source", json!(SOURCE)), ("app_other", json!("1"))];
+    assert_eq!(message, "electron: settings.json: missing key 'schedule.note_count'\nelectron: missing key 'app.note_source': the program declares app_note_source; write it in settings.json, or as app_note_source in .env if it is a secret\n");
+    deployment.setting = vec![("schedule.note_count", json!("off")), ("app.note_source", json!(SOURCE)), ("app.other", json!("1"))];
     deployment.secret = vec![("app_note_source", SOURCE)];
     let message = deployment.stops(&postgres_url()).1;
-    assert_eq!(message, "electron: 'app_note_source' is written in both .env and settings.json: a secret goes in .env, any other setting in settings.json, once\nelectron: settings.json: unknown key 'app_other': a setting of the project's own is accepted only when its program declares it (.setting(\"app_other\")), and it declares app_note_source\n");
-    deployment.setting = vec![("job_note_count", json!("off")), ("app_note_source", json!(SOURCE))];
+    assert_eq!(message, "electron: 'app_note_source' is written in both .env and settings.json (as 'app.note_source'): a secret goes in .env, any other setting in settings.json, once\nelectron: settings.json: unknown key 'app_other': a setting of the project's own is accepted only when its program declares it (.setting(\"app_other\")), and it declares app_note_source\n");
+    deployment.setting = vec![("schedule.note_count", json!("off")), ("app.note_source", json!(SOURCE))];
     deployment.secret = Vec::new();
     let Output { stdout, stderr, .. } = deployment.command("postgres://localhost:1/nothing").output().unwrap();
     let said = format!("{}{}", String::from_utf8_lossy(&stdout), String::from_utf8_lossy(&stderr));
@@ -3564,12 +3573,12 @@ fn the_example_project_runs_its_routes_in_code_and_its_job() {
     let own = std::mem::replace(&mut deployment.program, PathBuf::from(env!("CARGO_BIN_EXE_electron")));
     let message = deployment.stops(&postgres_url()).1;
     assert!(message.contains("electron: settings.json: unknown key 'app_note_source': a setting of the project's own is accepted only when its program declares it (.setting(\"app_note_source\")), and it declares none"), "got: {message}");
-    assert!(message.contains("electron: settings.json: 'job_note_count' schedules no job of this program: its jobs are log_cleanup"), "got: {message}");
+    assert!(message.contains("electron: settings.json: 'schedule.note_count' schedules no job of this program: its jobs are log_api_cleanup, job_run_cleanup"), "got: {message}");
     deployment.setting = Vec::new();
     let message = deployment.stops(&postgres_url()).1;
     assert!(message.contains("'api.json': 'POST /note': code 'note_create' is not a route of this program: a project with routes in code is started by its own program"), "got: {message}");
     deployment.program = own;
-    deployment.setting = vec![("job_note_count", json!("off")), ("app_note_source", json!(SOURCE))];
+    deployment.setting = vec![("schedule.note_count", json!("off")), ("app.note_source", json!(SOURCE))];
 
     // a job run by hand (POST /admin/job-run): answered at once, its job_run row says how it went
     let _server = deployment.serve(PORT);
@@ -3593,9 +3602,9 @@ fn the_example_project_runs_its_routes_in_code_and_its_job() {
     assert_eq!(ran(id), format!("2 2 {notes} notes counted true"));
     assert_eq!(sql("SELECT value::text FROM example_stat WHERE name = 'note_count'"), std::slice::from_ref(&notes));
     // Electron's own job too; an unknown one is named
-    let id = call(PORT, "POST", "/admin/job-run", Some(&root), json!({"job": "log_cleanup"})).1["message"]["id"].as_i64().unwrap();
-    assert!(ran(id).starts_with("2 2 "), "log_cleanup failed");
-    assert_eq!(refused(PORT, "POST", "/admin/job-run", Some(&root), json!({"job": "nothing"})), (400, "'nothing' is no job: log_cleanup, note_count".to_string()));
+    let id = call(PORT, "POST", "/admin/job-run", Some(&root), json!({"job": "log_api_cleanup"})).1["message"]["id"].as_i64().unwrap();
+    assert!(ran(id).starts_with("2 2 "), "log_api_cleanup failed");
+    assert_eq!(refused(PORT, "POST", "/admin/job-run", Some(&root), json!({"job": "nothing"})), (400, "'nothing' is no job: log_api_cleanup, job_run_cleanup, note_count".to_string()));
     // one run at a time across servers: while another holds the job's advisory lock, none begins
     let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
     let other = runtime.block_on(async {
@@ -3609,8 +3618,8 @@ fn the_example_project_runs_its_routes_in_code_and_its_job() {
     drop(runtime);
     // each job: its schedule as written and its last runs, newest first
     let (code, read) = call(PORT, "GET", "/admin/job-read", Some(&root), Value::Null);
-    assert_eq!((code, &read["message"]["timezone"], &read["message"]["job"][1]["name"], &read["message"]["job"][1]["schedule"]), (200, &json!("UTC"), &json!("note_count"), &json!("off")), "{read}");
-    let last = &read["message"]["job"][1]["run"][0];
+    assert_eq!((code, &read["message"]["timezone"], &read["message"]["job"][2]["name"], &read["message"]["job"][2]["schedule"]), (200, &json!("UTC"), &json!("note_count"), &json!("off")), "{read}");
+    let last = &read["message"]["job"][2]["run"][0];
     assert_eq!((&last["status"], &last["started_by"], &last["slot"], &last["message"]), (&json!(2), &json!(2), &Value::Null, &json!(format!("{notes} notes counted"))), "{read}");
 
     let mark = format!("electron_test_example_{}", std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos());
@@ -4063,7 +4072,7 @@ fn a_read_only_server_refuses_every_write_of_a_user_the_same_way() {
     deployment.starts(PORT);
     deployment.is_read_only = true;
     let _server = deployment.serve(PORT);
-    let nothing = (403, "nothing is written here (is_read_only)".to_string());
+    let nothing = (403, "nothing is written here (server.is_read_only)".to_string());
     // login only reads, so it works; signup writes
     let admin = root_token(PORT);
     assert_eq!(refused(PORT, "POST", "/signup", None, json!({"username": "electron_test_read_only", "password": "password-1", "role": 2})), nothing);
@@ -4121,11 +4130,11 @@ fn two_servers_that_start_on_a_new_database_at_once_both_start() {
 fn a_scheduled_minute_is_run_by_one_server_of_several() {
     let mut deployment = Deployment::new("job_schedule");
     deployment.schema(SCHEMA_EMPTY);
-    deployment.setting = vec![("job_log_cleanup", json!("every 1m"))];
+    deployment.setting = vec![("schedule.job_run_cleanup", json!("every 1m"))];
     let after = sql("SELECT coalesce(max(id), 0) FROM job_run")[0].clone();
-    let _one = deployment.serve(8091);
-    let _two = deployment.serve(8092);
-    let runs = || sql(&format!("SELECT slot::text || ' ' || started_by || ' ' || status FROM job_run WHERE job = 'log_cleanup' AND id > {after} AND slot IS NOT NULL AND finished_at IS NOT NULL ORDER BY id"));
+    let _one = deployment.serve(8100);
+    let _two = deployment.serve(8101);
+    let runs = || sql(&format!("SELECT slot::text || ' ' || started_by || ' ' || status FROM job_run WHERE job = 'job_run_cleanup' AND id > {after} AND slot IS NOT NULL AND finished_at IS NOT NULL ORDER BY id"));
     let start = Instant::now();
     while runs().is_empty() {
         assert!(start.elapsed() < Duration::from_secs(70), "no scheduled run within a minute");
@@ -4136,5 +4145,5 @@ fn a_scheduled_minute_is_run_by_one_server_of_several() {
     let first = runs()[0].clone();
     assert!(first.ends_with(" 1 2"), "{first}");
     let slot = first.rsplitn(3, ' ').nth(2).unwrap().to_string();
-    assert_eq!(sql(&format!("SELECT count(*) FROM job_run WHERE job = 'log_cleanup' AND slot = '{slot}'")), ["1"]);
+    assert_eq!(sql(&format!("SELECT count(*) FROM job_run WHERE job = 'job_run_cleanup' AND slot = '{slot}'")), ["1"]);
 }

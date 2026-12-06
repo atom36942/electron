@@ -33,7 +33,7 @@ The one module written for a use. `user_id` is the other user on all five `/my` 
 
 ## Monitor (`src/function/monitor.rs`, `static/monitor.html`)
 Read-only transactions stopped past `MONITOR_TIMEOUT_SEC` (504). The log lags by `LOG_FLUSH_SEC`; `is_log: false` routes are not counted.
-- `GET /my/api-usage`: last `day` days (`USAGE_DAY_DEFAULT`, at most `log_retention_day`): `{"day", "count", "failed_count", "api": [{"api", "count", "failed_count", "last_at"}]}`, failed being 400 and above; uses index `created_by_id, created_at`.
+- `GET /my/api-usage`: last `day` days (`USAGE_DAY_DEFAULT`, at most `retention_day.log_api`): `{"day", "count", "failed_count", "api": [{"api", "count", "failed_count", "last_at"}]}`, failed being 400 and above; uses index `created_by_id, created_at`.
 - `GET /admin/monitor?view=` (`role: [1]`, not logged): `users` (totals, roles, permissions with holders, created and seen per day/week/month, UTC); `log_api` (last `MONITOR_LOG_HOUR` hours, one pass with `GROUPING SETS`: totals, statuses, methods, busiest paths, slowest, failing, callers, latest failures, a `MONITOR_TIMELINE_DAY` timeline; lists of `MONITOR_ROWS`); `database` (info, pool, queries past `MONITOR_LONG_QUERY_SEC`, tables, `pg_stat_statements` when installed); `memory` (`/proc` on Linux, history every `MEMORY_SAMPLE_SEC`, what the server holds); `app` (server, pool, cache, tasks, routes, settings with secrets as `set`/`not set`).
 - `/page/monitor` follows Atom's monitor layout. Its theme, look, account header, dialogs and account code are copied from the API page between markers (`page: theme`, `page: look`, `page: account header`, `page: dialogs`, `page: account`); a test fails when they differ, so change both files.
 
@@ -41,7 +41,7 @@ Read-only transactions stopped past `MONITOR_TIMEOUT_SEC` (504). The log lags by
 - One row per request to an `is_log` route, any status: `request_id`, `created_at`, `created_by_id`, `api_id`, `method` (`LOG_METHOD`), `status_code`, `response_time_ms`, `ip_address` (as the rate limit sees it), `error` (cut at `LOG_ERROR_LENGTH_MAX`). Never a body or query string.
 - Buffered (`log::Buffer`), written in one statement every `LOG_FLUSH_SEC` or at `LOG_FLUSH_ROWS`; failures wait up to `LOG_BUFFER_ROWS_MAX`, then the oldest drop. On stop the lines are written; killed, at most `LOG_FLUSH_SEC` is lost. Nothing is logged read-only.
 - Indexes: btree `created_by_id, created_at` and btree `created_at`. Not `brin`: after cleanup refills old pages every range spans old and new times, and reads by time became full scans.
-- Rows older than `log_retention_day` are deleted by Electron's job `log_cleanup` (`src/job/log_cleanup.rs`, as `job_log_cleanup` schedules it), `LOG_RETENTION_BATCH_ROWS` per short transaction, oldest first; it also deletes finished `job_run` rows older than `JOB_RUN_RETENTION_DAY`. Add a btree only for a real query.
+- Rows older than `retention_day.log_api` are deleted by Electron's job `log_api_cleanup` (`src/job/log_api_cleanup.rs`, as `schedule.log_api_cleanup` says; `job_run` rows older than `retention_day.job_run`, never a running one, by `job_run_cleanup`), `LOG_RETENTION_BATCH_ROWS` per short transaction, oldest first. Add a btree only for a real query.
 
 ## Jobs (`src/function/job.rs`, table `job_run`)
 - `POST /admin/job-run` (`{"job"}`, role 1, permission): begins a run now as the caller (`created_by_id`), answers `{"id"}` of its `job_run` row without waiting; 400 unknown job, 409 while it runs anywhere, 403 read-only.
@@ -61,7 +61,7 @@ A new page of Electron's: a file in root `static/`, an `include_str!` beside the
 
 ## PgWeb (`src/function/pgweb.rs`, `src/function/pgweb/`)
 A developer database tool on the machine running the server, connecting to any Postgres URL typed in its page (not Electron's database).
-- Local only: 403 with `PGWEB_LOCAL_ONLY` (`Pgweb::local_only`, naming the port) when `is_behind_proxy` is true, a proxy header (`PGWEB_PROXY_HEADER`) is present, the address is not this machine's, or the host is not `PGWEB_HOST`; the page shows that line alone. Also 403 `pgweb only accepts requests from its own page` (origin) and 415 `pgweb requires Content-Type: application/json`. The body is read as every route's first. Off anywhere: `"is_active": false` on `POST /pgweb`.
+- Local only: 403 with `PGWEB_LOCAL_ONLY` (`Pgweb::local_only`, naming the port) when `server.is_behind_proxy` is true, a proxy header (`PGWEB_PROXY_HEADER`) is present, the address is not this machine's, or the host is not `PGWEB_HOST`; the page shows that line alone. Also 403 `pgweb only accepts requests from its own page` (origin) and 415 `pgweb requires Content-Type: application/json`. The body is read as every route's first. Off anywhere: `"is_active": false` on `POST /pgweb`.
 
 | File | Job |
 |---|---|

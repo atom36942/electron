@@ -93,7 +93,7 @@ fn secret(bytes: usize) -> String {
 // in write and list order
 fn files(postgres_url: &str, token_secret_key: &str, root_user_password: &str) -> Vec<(&'static str, String)> {
     let env = [(KEY_POSTGRES_URL, postgres_url), (KEY_TOKEN_SECRET_KEY, token_secret_key), (KEY_ROOT_USER_PASSWORD, root_user_password)];
-    let settings = serde_json::Value::Object(crate::load::settings_default(NEW_ROOT_PAGE).into_iter().collect());
+    let settings = serde_json::Value::Object(crate::load::settings_default(Some(NEW_ROOT_PAGE)));
     let laid = |text: &str, kind: Layout| layout(text, kind).expect("an empty project's file is laid out");
     // so `electron test` runs at once
     let tests = json!({"user": {}, "test": {"the server answers": [{"as": null, "call": "GET /health", "query": {}, "body": null, "status": 200, "answer": {"message": "ok"}, "keep": {}}]}});
@@ -146,7 +146,7 @@ mod tests {
         let config = crate::load::settings_checked(env, settings).expect("the new project's .env and settings.json are accepted");
         assert_eq!(layout(settings, Layout::Settings).unwrap(), *settings);
         assert_eq!(env.lines().map(|line| line.split_once('=').unwrap().0).collect::<Vec<_>>(), crate::load::KEYS);
-        assert_eq!((config.config_postgres_url.as_str(), config.signup_role.as_str(), config.cors_origin.as_str(), config.root_page.as_str(), config.is_read_only, config.is_behind_proxy), ("postgresql://localhost/demo", "none", "none", "api", false, false));
+        assert_eq!((config.config_postgres_url.as_str(), config.signup_role.as_slice(), config.cors_origin.as_slice(), config.root_page.as_deref(), config.timezone.as_str(), config.is_read_only, config.is_behind_proxy), ("postgresql://localhost/demo", &[][..], &[][..], Some("api"), "UTC", false, false));
         assert!(config.config_token_secret_key.len() >= crate::constant::TOKEN_SECRET_KEY_LENGTH_MIN && config.config_root_user_password.len() >= crate::constant::ROOT_USER_PASSWORD_LENGTH_MIN);
         assert!(config.config_token_secret_key.bytes().all(|byte| byte.is_ascii_hexdigit()));
         assert_ne!(secret(NEW_TOKEN_SECRET_KEY_BYTES), secret(NEW_TOKEN_SECRET_KEY_BYTES));

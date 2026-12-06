@@ -33,5 +33,5 @@ GET /my/object-read/task?column=id,title,status&filter=[["status","in",[1,2]],["
 - Refused, 400: an unreadable column, answered, filtered or ordered by (`column 'email' cannot be read`); an unknown key; an operator unfit for the column; a value Postgres cannot cast (its words); an `after` of another list.
 
 ## Export
-`GET /<tier>/object-export/<table>` answers a CSV file (`text/csv`, named after the table) of every row found. Keys: a read's `column`, `filter`, `order`, `limit` (default and most `export_row_max`); `after` and `relation` refused. Each tier has its own `access`, so a table can be read but not exported; the private export ships on, reaching only `test`.
+`GET /<tier>/object-export/<table>` answers a CSV file (`text/csv`, named after the table) of every row found. Keys: a read's `column`, `filter`, `order`, `limit` (default and most `limit.export_row_max`); `after` and `relation` refused. Each tier has its own `access`, so a table can be read but not exported; the private export ships on, reaching only `test`.
 - One at a time per caller (the user, or the address without a token; 429 `1 export of yours is running, ...`), 4 at once on a server (503 past it), also counting `POST /admin/query-export`; one whose caller stops reading for 20 seconds is ended. Never cached.

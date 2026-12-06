@@ -1,15 +1,16 @@
 // Every built-in value of Electron. Two sections:
-// 1. Tunable: a project may change it with `constant_<name>=<value>` in `.env` (list: `electron guide settings`).
+// 1. Tunable: a project sets it in `settings.json`, `<group>.<name>` (list: `electron guide settings`).
 // 2. Fixed: changing one means a new build.
 // A comment says only what the name does not: why the value, or what it bounds.
 
 // ================================================================================================
 // 1. Tunable
 // ================================================================================================
-// Declared once in `tunable!`: name: type = default, min, max, unit. The name is its key in `settings.json`
-// and what code reads (`tuned().<name>`); that line is the default, what startup checks (`load.rs`). Every value in range is safe.
+// Declared once in `tunable!`: group, name, field: type = default, min, max, unit. `<group>.<name>` is its path in
+// `settings.json`; code reads `tuned().<field>`; that line is the default, what startup checks (`load.rs`). Every value in range is safe.
 
 pub struct Tunable {
+    pub group: &'static str,
     pub name: &'static str,
     pub default: u64,
     pub min: u64,
@@ -19,8 +20,8 @@ pub struct Tunable {
 
 // makes TUNABLE (what startup checks) and `Tuned` (the values served) from the one list
 macro_rules! tunable {
-    ($($field:ident: $kind:ty = $default:literal, $min:literal, $max:literal, $unit:literal;)*) => {
-        pub const TUNABLE: &[Tunable] = &[$(Tunable { name: stringify!($field), default: $default, min: $min, max: $max, unit: $unit }),*];
+    ($($group:literal $name:literal $field:ident: $kind:ty = $default:literal, $min:literal, $max:literal, $unit:literal;)*) => {
+        pub const TUNABLE: &[Tunable] = &[$(Tunable { group: $group, name: $name, default: $default, min: $min, max: $max, unit: $unit }),*];
 
         #[derive(Clone, Copy)]
         pub struct Tuned {
@@ -40,19 +41,20 @@ macro_rules! tunable {
 }
 
 tunable! {
-    log_retention_day: i32 = 30, 1, 3650, "days"; // also the most days a usage read covers
+    // min = default: the POSTGRES_SHARED_* lanes were measured at this size; more only adds connections for work alone
+    "server" "postgres_pool_size_max" postgres_pool_size_max: usize = 32, 32, 512, "connections";
+    "server" "object_buffer_flush_sec" object_buffer_flush_sec: u64 = 5, 1, 60, "seconds"; // also the most a killed server loses
     // short on purpose: a `token`-mode route reads nothing, so a removed role or user stops when it ends.
     // max access = min refresh: an access token never outlives its refresh token (a test holds it)
-    access_token_expire_sec: u64 = 3600, 300, 86_400, "seconds";
-    refresh_token_expire_sec: u64 = 2_592_000, 86_400, 31_536_000, "seconds";
-    read_limit_default: usize = 100, 1, 10_000, "rows"; // never above read_limit_max (startup refuses)
-    read_limit_max: usize = 1000, 1, 10_000, "rows";
-    export_row_max: usize = 1_000_000, 1, 10_000_000, "rows";
-    object_buffer_flush_sec: u64 = 5, 1, 60, "seconds"; // also the most a killed server loses
-    static_mb_max: usize = 64, 1, 512, "MB"; // all static files, held in memory
-    // min = default: the POSTGRES_SHARED_* lanes were measured at this size; more only adds connections for work alone
-    postgres_pool_size_max: usize = 32, 32, 512, "connections";
-    route_file_mb_max: usize = 10, 1, 100, "MB"; // a file body, held in memory while its route runs
+    "user" "access_token_expire_sec" access_token_expire_sec: u64 = 3600, 300, 86_400, "seconds";
+    "user" "refresh_token_expire_sec" refresh_token_expire_sec: u64 = 2_592_000, 86_400, 31_536_000, "seconds";
+    "limit" "read_limit_default" read_limit_default: usize = 100, 1, 10_000, "rows"; // never above read_limit_max (startup refuses)
+    "limit" "read_limit_max" read_limit_max: usize = 1000, 1, 10_000, "rows";
+    "limit" "export_row_max" export_row_max: usize = 1_000_000, 1, 10_000_000, "rows";
+    "limit" "static_mb_max" static_mb_max: usize = 64, 1, 512, "MB"; // all static files, held in memory
+    "limit" "route_file_mb_max" route_file_mb_max: usize = 10, 1, 100, "MB"; // a file body, held in memory while its route runs
+    "retention_day" "log_api" log_api_retention_day: i32 = 30, 1, 3650, "days"; // also the most days a usage read covers
+    "retention_day" "job_run" job_run_retention_day: i32 = 90, 1, 3650, "days"; // a running one is never deleted
 }
 
 // set once at startup (`start::run`); unset (unit tests) every value is its default
@@ -126,7 +128,6 @@ pub const ENV_FILE: &str = ".env"; // secrets only
 pub const ENV_KEY_PREFIX: &str = "config_";
 pub const SETTINGS_FILE: &str = "settings.json"; // every other setting
 pub const APP_KEY_PREFIX: &str = "app_"; // the project's own, in either file; accepted only when its program declares it
-pub const JOB_KEY_PREFIX: &str = "job_"; // + a job's name: its schedule
 pub const SCHEMA_FILE: &str = "schema.json";
 pub const API_FILE: &str = "api.json";
 pub const ACCESS_KEY: &str = "access"; // an object on routes that reach tables, null on every other
@@ -180,7 +181,6 @@ pub const POSTGRES_LOOKUP_INDEX_METHOD: &str = "btree"; // must lead a parent co
 pub const POSTGRES_COLUMN_FORBIDDEN: [&str; 2] = ["deleted_at", "deleted_by_id"]; // a delete removes; deactivated_at switches off
 
 // --- own routes, jobs, static files ---
-pub const ROOT_PAGE_NONE: &str = "none";
 pub const ROUTE_FOLDER: &str = "sql";
 pub const ROUTE_KEY: [&str; 4] = ["sql", "code", "input", "is_one_row"]; // a route's work; null on Electron's
 pub const ROUTE_CALLER: &str = "caller";
@@ -194,7 +194,6 @@ pub const ROUTE_FILE_MEDIA: &str = "application/octet-stream";
 // --- jobs (`function/job.rs`): schedule in settings.json, each run a row of job_run ---
 pub const JOB_LOCK_CLASS: i32 = 7_316_102; // with the job's name: one run at a time, on any server
 pub const JOB_RUN_TABLE: &str = "job_run";
-pub const JOB_TIMEZONE_KEY: &str = "job_timezone";
 pub const JOB_SCHEDULE_OFF: &str = "off";
 pub const JOB_EVERY_MINUTE: [u32; 11] = [1, 2, 3, 4, 5, 6, 10, 12, 15, 20, 30]; // divide an hour: the same minutes every hour
 pub const JOB_EVERY_HOUR: [u32; 7] = [1, 2, 3, 4, 6, 8, 12]; // divide a day: the same hours every day
@@ -206,7 +205,6 @@ pub const JOB_STATUS_RUNNING: i16 = 1; // still so after a crash of its server: 
 pub const JOB_STATUS_OK: i16 = 2;
 pub const JOB_STATUS_ERROR: i16 = 3;
 pub const JOB_MESSAGE_LENGTH_MAX: usize = 2000;
-pub const JOB_RUN_RETENTION_DAY: i32 = 90; // finished runs older are deleted by log_cleanup
 pub const JOB_READ_RUNS: i64 = 10; // last runs per job in /admin/job-read
 pub const STATIC_FOLDER: &str = "static";
 pub const PAGE_INDEX: &str = "index.html"; // makes a folder a page
@@ -222,7 +220,6 @@ pub const ROOT_USER_USERNAME: &str = "admin";
 pub const ROOT_USER_ROLE: i16 = 1;
 pub const PASSWORD_LENGTH_MIN: usize = 8;
 pub const PASSWORD_LENGTH_MAX: usize = 200;
-pub const SIGNUP_ROLE_NONE: &str = "none";
 // Argon2id; a hash keeps its own values, so a change affects only passwords set after it
 pub const PASSWORD_HASH_MEMORY_KB: u32 = 19 * 1024;
 pub const PASSWORD_HASH_ITERATIONS: u32 = 2;
@@ -267,7 +264,7 @@ pub const LOG_FLUSH_ROWS: usize = 5000;
 pub const LOG_FLUSH_SEC: u64 = 5;
 pub const LOG_BUFFER_ROWS_MAX: usize = 50_000; // while the database is unreachable; then the oldest drop
 pub const LOG_ERROR_LENGTH_MAX: usize = 500;
-pub const LOG_RETENTION_BATCH_ROWS: i64 = 10_000; // log_cleanup deletes in batches: one huge delete would block vacuum and flood a replica
+pub const LOG_RETENTION_BATCH_ROWS: i64 = 10_000; // log_api_cleanup deletes in batches: one huge delete would block vacuum and flood a replica
 pub const LOG_TABLE: &str = "log_api";
 pub const LOG_METHOD: [(&str, i16); 5] = [("GET", 1), ("POST", 2), ("PUT", 3), ("PATCH", 4), ("DELETE", 5)]; // HEAD logs as GET
 
@@ -310,7 +307,6 @@ pub const API_TITLE: &str = "Electron";
 pub const OPENAPI_VERSION: &str = "3.1.0";
 pub const API_METHOD: [&str; 5] = ["GET", "POST", "PUT", "PATCH", "DELETE"];
 pub const RATE_LIMIT_CLEANUP_SEC: u64 = 60;
-pub const CORS_ORIGIN_NONE: &str = "none";
 pub const CORS_ORIGIN_ANY: &str = "*";
 pub const CORS_MAX_AGE_SEC: u64 = 600;
 pub const CORS_ALLOW_HEADER: &str = "authorization, content-type";
@@ -363,10 +359,10 @@ mod tests {
         for tunable in TUNABLE {
             assert!(tunable.min <= tunable.default && tunable.default <= tunable.max, "{}", tunable.name);
         }
-        assert_eq!((tuned().log_retention_day, tuned().refresh_token_expire_sec, tuned().read_limit_max, tuned().static_mb_max), (30, 30 * 24 * 3600, 1000, 64));
+        assert_eq!((tuned().log_api_retention_day, tuned().refresh_token_expire_sec, tuned().read_limit_max, tuned().static_mb_max), (30, 30 * 24 * 3600, 1000, 64));
         let defaults: Vec<u64> = TUNABLE.iter().map(|tunable| tunable.default).collect();
-        let tuned = Tuned::new(&[&[90], &defaults[1..]].concat());
-        assert_eq!((tuned.log_retention_day, tuned.access_token_expire_sec, tuned.postgres_pool_size_max), (90, 3600, 32));
+        let tuned = Tuned::new(&[&[64], &defaults[1..]].concat());
+        assert_eq!((tuned.postgres_pool_size_max, tuned.access_token_expire_sec, tuned.job_run_retention_day), (64, 3600, 90));
     }
 
     // the settings topic lists every tunable as declared, and no other
@@ -374,8 +370,8 @@ mod tests {
     fn the_documents_list_the_tunables_as_they_are() {
         let guide = include_str!("../docs/guide/settings.md");
         for tunable in TUNABLE {
-            let Tunable { name, default, min, max, .. } = *tunable;
-            assert!(guide.contains(&format!("| `{name}` | {default} | {min} to {max} | ")), "docs/guide/settings.md: {name}");
+            let Tunable { group, name, default, min, max, .. } = *tunable;
+            assert!(guide.contains(&format!("| `{group}.{name}` | {default} | {min} to {max} | ")), "docs/guide/settings.md: {group}.{name}");
         }
     }
 

@@ -448,7 +448,9 @@ mod tests {
     fn the_guide_examples_are_a_project_electron_takes() {
         let guide = crate::guide::text(Some(crate::constant::COMMAND_GUIDE_ALL)).unwrap();
         let blocks: Vec<&str> = guide.split("```json\n").skip(1).map(|block| block.split("```").next().unwrap()).collect();
-        let [tables, own_sql, words, reach, changed, in_sql, in_code, tests] = blocks[..] else { panic!("the guide has {} json examples, not 8", blocks.len()) };
+        let [settings, tables, own_sql, words, reach, changed, in_sql, in_code, tests] = blocks[..] else { panic!("the guide has {} json examples, not 9", blocks.len()) };
+        let env = "config_postgres_url=postgres://localhost/x\nconfig_token_secret_key=0123456789abcdef0123456789abcdef\nconfig_root_user_password=password-1\n";
+        assert_eq!(crate::load::settings_checked(env, settings).map(|config| config.root_page).ok().flatten().as_deref(), Some("api"), "the guide's settings.json is refused");
         let schema = crate::postgres::schema::read(&schema(tables).unwrap()).unwrap();
         assert_eq!(schema.table["task"].unique[0].only.as_deref(), Some("deactivated_at IS NULL"));
         let with_sql = crate::postgres::schema::read(&self::schema(own_sql).unwrap()).unwrap();

@@ -3,7 +3,7 @@
 
 use serde_json::{json, Value};
 
-use crate::constant::{ACCESS_KEY, COMMAND_CORE, COMMAND_FORMAT, COMMAND_FORMAT_CHECK, COMMAND_GUIDE, COMMAND_JSON, COMMAND_NEW, COMMAND_NEW_POSTGRES_URL, COMMAND_SCHEMA_PLAN, COMMAND_TEST, APP_KEY_PREFIX, ENV_FILE, ENV_KEY_PREFIX, JOB_KEY_PREFIX, SETTINGS_FILE, TUNABLE, API_FILE, API_METHOD};
+use crate::constant::{ACCESS_KEY, COMMAND_CORE, COMMAND_FORMAT, COMMAND_FORMAT_CHECK, COMMAND_GUIDE, COMMAND_JSON, COMMAND_NEW, COMMAND_NEW_POSTGRES_URL, COMMAND_SCHEMA_PLAN, COMMAND_TEST, APP_KEY_PREFIX, ENV_FILE, ENV_KEY_PREFIX, SETTINGS_FILE, API_FILE, API_METHOD};
 
 pub enum Word {
     Serve,
@@ -170,7 +170,7 @@ const KEY_TABLE: &str = "table '";
 // said after the route key (`access.rs`)
 const KEY_ACCESS: &str = "'access': ";
 // setting problems name no file, only the key
-const SETTING_WORDING: [&str; 3] = ["missing key '", "unknown key '", "key '"];
+const SETTING_WORDING: [&str; 5] = ["missing key '", "unknown key '", "key '", "missing group '", "unknown group '"];
 
 impl Problem {
     pub fn read(line: &str) -> Problem {
@@ -200,13 +200,13 @@ impl Problem {
         // setting: named after a wording (`missing key '…'`), or quoted first
         let quoted = SETTING_WORDING.iter().find_map(|wording| rest.strip_prefix(wording)).or_else(|| rest.strip_prefix('\'').filter(|word| word.split_once('\'').is_some_and(|(word, _)| is_setting(word))));
         if let Some((setting, _)) = quoted.filter(|_| is_settings).and_then(|word| word.split_once('\'')) {
-            // unnamed: a secret's file, else settings.json (an `app_` key may be in either: settings.json, where most are)
-            file.get_or_insert_with(|| if setting.starts_with(ENV_KEY_PREFIX) { ENV_FILE } else { SETTINGS_FILE }.to_string());
+            // unnamed: `.env` for a flat key (a secret), settings.json for a path
+            file.get_or_insert_with(|| setting_file(setting).to_string());
             key = Some(setting.to_string());
         } else if file.is_none() {
             // a setting named before its problem (`'job_x': 'hourly' is no schedule`), or a route problem found after reading (work made ready)
             file = match key.as_deref() {
-                Some(named) if is_setting(named) => Some(if named.starts_with(ENV_KEY_PREFIX) { ENV_FILE } else { SETTINGS_FILE }.to_string()),
+                Some(named) if is_setting(named) => Some(setting_file(named).to_string()),
                 Some(named) if is_route(named) => Some(API_FILE.to_string()),
                 _ => None,
             };
@@ -225,8 +225,12 @@ impl Problem {
     }
 }
 
+fn setting_file(key: &str) -> &'static str {
+    if key.contains('.') { SETTINGS_FILE } else { ENV_FILE }
+}
+
 fn is_setting(key: &str) -> bool {
-    [ENV_KEY_PREFIX, APP_KEY_PREFIX, JOB_KEY_PREFIX].iter().any(|prefix| key.starts_with(prefix)) || crate::load::SERVER.contains(&key) || TUNABLE.iter().any(|tunable| tunable.name == key)
+    [ENV_KEY_PREFIX, APP_KEY_PREFIX].iter().any(|prefix| key.starts_with(prefix)) || key.split_once('.').is_some_and(|(group, _)| crate::load::GROUPS.contains(&group))
 }
 
 fn is_route(key: &str) -> bool {
@@ -265,10 +269,11 @@ mod tests {
         assert_eq!(read("'api.json': 'GET /my/profile': 'access': table 'users' has no column 'x'"), json!({"file": "api.json", "key": "GET /my/profile", "message": "'access': table 'users' has no column 'x'", "topic": "access"}));
         assert_eq!(read(".env: missing key 'config_postgres_url'"), json!({"file": ".env", "key": "config_postgres_url", "message": "missing key 'config_postgres_url'", "topic": "settings"}));
         assert_eq!(read("'config_token_secret_key' must be at least 32 characters, got 5"), json!({"file": ".env", "key": "config_token_secret_key", "message": "'config_token_secret_key' must be at least 32 characters, got 5", "topic": "settings"}));
-        assert_eq!(read("'read_limit_max' must be a whole number from 1 to 10000 (rows), got 0"), json!({"file": "settings.json", "key": "read_limit_max", "message": "'read_limit_max' must be a whole number from 1 to 10000 (rows), got 0", "topic": "settings"}));
-        assert_eq!(read("settings.json: unknown key 'read_limit_mx': Electron's are"), json!({"file": "settings.json", "key": "read_limit_mx", "message": "unknown key 'read_limit_mx': Electron's are", "topic": "settings"}));
-        assert_eq!(read("'job_sales_sync': 'hourly' is no schedule"), json!({"file": "settings.json", "key": "job_sales_sync", "message": "'hourly' is no schedule", "topic": "settings"}));
-        assert_eq!(read("'app_storage_key' is written in both .env and settings.json"), json!({"file": "settings.json", "key": "app_storage_key", "message": "'app_storage_key' is written in both .env and settings.json", "topic": "settings"}));
+        assert_eq!(read("'limit.read_limit_max' must be a whole number from 1 to 10000 (rows), got 0"), json!({"file": "settings.json", "key": "limit.read_limit_max", "message": "'limit.read_limit_max' must be a whole number from 1 to 10000 (rows), got 0", "topic": "settings"}));
+        assert_eq!(read("settings.json: unknown key 'limit.read_limit_mx': limit holds"), json!({"file": "settings.json", "key": "limit.read_limit_mx", "message": "unknown key 'limit.read_limit_mx': limit holds", "topic": "settings"}));
+        assert_eq!(read("'schedule.sales_sync': 'hourly' is no schedule"), json!({"file": "settings.json", "key": "schedule.sales_sync", "message": "'hourly' is no schedule", "topic": "settings"}));
+        assert_eq!(read("missing key 'app.region': the program declares app_region"), json!({"file": "settings.json", "key": "app.region", "message": "missing key 'app.region': the program declares app_region", "topic": "settings"}));
+        assert_eq!(read(".env: unknown key 'app_other': a setting"), json!({"file": ".env", "key": "app_other", "message": "unknown key 'app_other': a setting", "topic": "settings"}));
         assert_eq!(read(".env line 3: expected key=value"), json!({"file": ".env", "key": null, "message": "line 3: expected key=value", "topic": "settings"}));
         assert_eq!(read("'sql/old.sql' is used by no route"), json!({"file": "sql/old.sql", "key": null, "message": "'sql/old.sql' is used by no route", "topic": "sql"}));
         assert_eq!(read("meta.json: not a valid JSON object: EOF while parsing"), json!({"file": "meta.json", "key": null, "message": "not a valid JSON object: EOF while parsing", "topic": "meta"}));

@@ -19,7 +19,7 @@ One mapping for every route that reads or writes rows, including a project's sta
 | Classes `22`, `23`, `P0`, `44`, `54` otherwise (`REFUSED_CLASS`) | 400 with Postgres's words |
 | Class `40` | 409 `another change was made at the same moment: try again` |
 | `EL400`, `EL403`, `EL404`, `EL409` | That status with the statement's words (`electron_refuse`, `response::chosen`). Any other `EL` state (`EL000` for a bad code or null message, or one a statement raised) falls to 500: a statement cannot forge another status |
-| `25006` read-only | 403 `nothing is written here (is_read_only)` (`response::read_only`) |
+| `25006` read-only | 403 `nothing is written here (server.is_read_only)` (`response::read_only`) |
 | `57014`, `55P03` | 504, 503 (`response::stopped`) |
 | A connection lost | 503 `postgres cannot be reached` |
 | Anything else | 500 `something went wrong`; the server prints all of it (`postgres::described`) |

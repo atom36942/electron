@@ -13,7 +13,7 @@ use axum::response::{IntoResponse, Response};
 use futures_util::FutureExt;
 use serde::{Deserialize, Serialize};
 
-use crate::constant::{API_METHOD, CACHE_HEADER, CACHE_HEADER_HIT, CORS_ALLOW_HEADER, CORS_EXPOSE_HEADER, CORS_MAX_AGE_SEC, CORS_ORIGIN_ANY, CORS_ORIGIN_NONE, PROXY_ADDRESS_HEADER, RATE_LIMIT_CLEANUP_SEC, PAGE_CONTENT_POLICY, REQUEST_ID_HEADER, SECURITY_HEADER, REFUSAL_BYTES_MAX, REQUEST_TIMEOUT_SEC};
+use crate::constant::{API_METHOD, CACHE_HEADER, CACHE_HEADER_HIT, CORS_ALLOW_HEADER, CORS_EXPOSE_HEADER, CORS_MAX_AGE_SEC, CORS_ORIGIN_ANY, PROXY_ADDRESS_HEADER, RATE_LIMIT_CLEANUP_SEC, PAGE_CONTENT_POLICY, REQUEST_ID_HEADER, SECURITY_HEADER, REFUSAL_BYTES_MAX, REQUEST_TIMEOUT_SEC};
 use crate::load::written;
 use crate::function::log;
 use crate::router::response::{route_off, Failure, FailureMessage};
@@ -111,15 +111,16 @@ pub enum Cors {
 }
 
 impl Cors {
-    pub fn read(text: &str) -> Result<Cors, String> {
-        let wrong = || format!("must be {CORS_ORIGIN_NONE}, {CORS_ORIGIN_ANY}, or origins separated by commas, each http:// or https:// with its host and no path, each once (https://app.example.com)");
-        match text.trim() {
-            CORS_ORIGIN_NONE => return Ok(Cors::None),
-            CORS_ORIGIN_ANY => return Ok(Cors::Any),
+    // [] none, ["*"] any, else origins
+    pub fn read(written: &[String]) -> Result<Cors, String> {
+        let wrong = || format!("must be [] (none), [\"{CORS_ORIGIN_ANY}\"] (any), or origins, each http:// or https:// with its host and no path, each once ([\"https://app.example.com\"])");
+        match written {
+            [] => return Ok(Cors::None),
+            [any] if any == CORS_ORIGIN_ANY => return Ok(Cors::Any),
             _ => {}
         }
         let mut origins: Vec<String> = Vec::new();
-        for origin in text.split(',').map(str::trim) {
+        for origin in written {
             let host = origin.strip_prefix("https://").or_else(|| origin.strip_prefix("http://")).ok_or_else(wrong)?;
             if host.is_empty() || host.contains(|character: char| character == '/' || character.is_whitespace()) || origins.iter().any(|known| known == origin) {
                 return Err(wrong());
@@ -148,7 +149,7 @@ pub async fn cors(State(app): State<App>, request: Request, next: Next) -> Respo
     let is_question = request.method() == Method::OPTIONS && request.headers().contains_key(header::ACCESS_CONTROL_REQUEST_METHOD);
     let mut response = match (is_question, &allowed) {
         (true, Some(_)) => (StatusCode::NO_CONTENT, [(header::ACCESS_CONTROL_ALLOW_METHODS, API_METHOD.join(", ")), (header::ACCESS_CONTROL_ALLOW_HEADERS, CORS_ALLOW_HEADER.to_string()), (header::ACCESS_CONTROL_MAX_AGE, CORS_MAX_AGE_SEC.to_string())]).into_response(),
-        (true, None) => Failure::new(StatusCode::FORBIDDEN, "origin not allowed (cors_origin)").into_response(),
+        (true, None) => Failure::new(StatusCode::FORBIDDEN, "origin not allowed (server.cors_origin)").into_response(),
         (false, _) => next.run(request).await,
     };
     if let Some(allowed) = allowed {

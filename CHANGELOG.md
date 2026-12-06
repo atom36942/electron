@@ -2,6 +2,28 @@
 
 Every version of Electron, the newest first: what is new, what a project must change, and what a caller sees differently. `GUIDE.md` and `docs/guide/` (`electron guide`) and `README.md` describe only the present version.
 
+## 8.0.0 (2026-12-06)
+`settings.json` is nested: six groups, each setting named by its path `<group>.<key>`. Electron's cleanup job is two, one per table, each with its own retention.
+
+**What a project must change**
+- Rewrite `settings.json` as groups (`electron guide settings`; `electron format` does not convert a 7.0.0 file, the start names each wrong key):
+  - `server`: `is_behind_proxy`, `cors_origin`, `is_read_only`, `root_page`, `timezone` (was `job_timezone`), `postgres_pool_size_max`, `object_buffer_flush_sec`.
+  - `user`: `signup_role`, `access_token_expire_sec`, `refresh_token_expire_sec`.
+  - `limit`: `read_limit_default`, `read_limit_max`, `export_row_max`, `static_mb_max`, `route_file_mb_max`.
+  - `retention_day`: `log_api` (was `log_retention_day`), `job_run` (new, 90).
+  - `schedule`: `log_api_cleanup` and `job_run_cleanup` (both were `job_log_cleanup`), and `<name>` for each job of the project (was `job_<name>`).
+  - `app`: `<name>` for each non-secret `app_<name>` (was `app_<name>` at the top). A secret stays `app_<name>` in `.env`.
+- Values are JSON: `cors_origin` a list (`[]` none, `["*"]` any, else origins), `signup_role` a list (`[]` none, `[2]`), `root_page` `null` for none or a page name.
+- A project's job may not be named `log_api_cleanup` or `job_run_cleanup`.
+
+**New**
+- `retention_day.job_run`: days a finished `job_run` row is kept, by the job `job_run_cleanup`.
+
+**What a caller sees differently**
+- 403 `nothing is written here (server.is_read_only)`; `origin not allowed (server.cors_origin)`.
+- `GET /admin/monitor` `config` names settings by path (`server.is_read_only`, `user.signup_role` as a list, `server.is_behind_proxy`, `server.cors_origin` as a list).
+- `GET /admin/job-read` lists the two cleanup jobs in place of `log_cleanup`.
+
 ## 7.0.0 (2026-12-06)
 `.env` holds only secrets; every other setting is the new committed `settings.json`, each value under one name. Jobs run on schedules, one run at a time on any number of servers, each recorded in the new table `job_run`.
 

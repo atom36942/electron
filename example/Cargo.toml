@@ -1,6 +1,6 @@
 # A project with code: a program of its own that declares its settings, its routes in code and
 # its jobs, and starts Electron. A real project names Electron by its version:
-# electron = { git = "https://github.com/atom36942/electron", tag = "v7.0.0" }
+# electron = { git = "https://github.com/atom36942/electron", tag = "v8.0.0" }
 [package]
 name = "example"
 version = "0.1.0"

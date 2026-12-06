@@ -154,7 +154,7 @@ pub struct FailureMessage(pub String);
 
 // one message on `is_read_only`, whoever refused (route, Electron or Postgres)
 pub fn read_only() -> Failure {
-    Failure::new(StatusCode::FORBIDDEN, "nothing is written here (is_read_only)")
+    Failure::new(StatusCode::FORBIDDEN, "nothing is written here (server.is_read_only)")
 }
 
 // timeout or lock wait: said plainly so the caller narrows or retries

@@ -23,7 +23,7 @@
 For many low-value rows (events, readings): `POST /<tier>/object-create/<table>?mode=buffer` answers `"buffered"` at once (no row, no id); rows are written together shortly after. `mode=now` (the default) writes at once.
 
 - Only where the table's entry under that create route has `buffer_rows` (`{"event": {"blocked_column": [], "buffer_rows": 500}}`), else 400. One row or `obj_list`.
-- Written when `buffer_rows` rows wait, and every 5 seconds (`object_buffer_flush_sec`). `created_at` is the write time.
+- Written when `buffer_rows` rows wait, and every 5 seconds (`server.object_buffer_flush_sec`). `created_at` is the write time.
 - Refused on arrival like any create: a column not taken, a wrong kind, a missing or `null` `is_not_null` column without default (400 `'title' cannot be null`).
 - Refused at write time (a `check`, `unique`, missing `parent`, unreadable value): that row alone is dropped, said only in the server output (`electron: buffer: a row of 'event' cannot be written and is left out: ...`). Do not buffer rows whose refusal the caller must hear of.
 - At most 100,000 rows wait; beyond (database out of reach) a create answers 503. On stop waiting rows are written; a killed server loses at most the last 5 seconds.

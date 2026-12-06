@@ -5,11 +5,12 @@
 // - `schema.json`: objects one key per line down to lists; list of objects one item per line, plain lists inline.
 // - `meta.json`: one line per key, `label` one per table.
 // - `tests.json` (`electron guide test`), if present: one line per user, one per test step.
-// - `settings.json`: one line per key, Electron's first in their order, a missing one added at its default; then the rest as written.
+// - `settings.json`: its groups in order, one key per line inside each; Electron's keys first in their order, a missing one added at
+//   its default; then the rest as written (the start refuses what is unknown).
 
 use serde_json::Value;
 
-use crate::constant::{API_FILE, META_FILE, META_KEY_LABEL, ROOT_PAGE_NONE, SCHEMA_FILE, SETTINGS_FILE, TESTS_FILE};
+use crate::constant::{API_FILE, META_FILE, META_KEY_LABEL, SCHEMA_FILE, SETTINGS_FILE, TESTS_FILE};
 
 const INDENT: &str = "  ";
 
@@ -40,9 +41,12 @@ pub fn layout(text: &str, layout: Layout) -> Result<String, String> {
         Layout::Meta => file.iter().map(|(key, value)| format!("{INDENT}{} {}", key_text(key), if key == META_KEY_LABEL { meta_label(value) } else { compact(value) })).collect(),
         Layout::Tests => file.iter().map(|(key, value)| format!("{INDENT}{} {}", key_text(key), tests(value))).collect(),
         Layout::Settings => {
-            let electron = crate::load::settings_default(ROOT_PAGE_NONE);
-            let ordered = electron.iter().map(|(key, default)| (key, file.get(key).unwrap_or(default))).chain(file.iter().filter(|(key, _)| !electron.iter().any(|(known, _)| known == *key)));
-            ordered.map(|(key, value)| format!("{INDENT}{} {}", key_text(key), compact(value))).collect()
+            let electron = crate::load::settings_default(None);
+            let groups = electron.iter().map(|(name, default)| (name, settings_group(file.get(name), default))).chain(file.iter().filter(|(name, _)| !electron.contains_key(*name)).map(|(name, value)| (name, value.clone())));
+            groups.map(|(name, value)| format!("{INDENT}{} {}", key_text(name), match &value {
+                Value::Object(keys) if !keys.is_empty() => format!("{{\n{}\n{INDENT}}}", keys.iter().map(|(key, value)| format!("{INDENT}{INDENT}{} {}", key_text(key), compact(value))).collect::<Vec<_>>().join(",\n")),
+                other => compact(other),
+            })).collect()
         }
     };
     Ok(format!("{{\n{}\n}}\n", lines.join(",\n")))
@@ -67,6 +71,19 @@ fn schema(value: &Value, depth: usize) -> String {
         Value::Object(map) if !map.is_empty() => format!("{{\n{}\n{outer}}}", map.iter().map(|(key, value)| format!("{inner}{} {}", key_text(key), schema(value, depth + 1))).collect::<Vec<_>>().join(",\n")),
         Value::Array(items) if items.iter().any(|item| item.is_object() || item.is_array()) => format!("[\n{}\n{outer}]", items.iter().map(|item| format!("{inner}{}", compact(item))).collect::<Vec<_>>().join(",\n")),
         other => compact(other),
+    }
+}
+
+// Electron's keys of a group first (written, or the default), then the group's others as written; a group not an object stays as written
+fn settings_group(written: Option<&Value>, default: &Value) -> Value {
+    match (written, default) {
+        (None, default) => default.clone(),
+        (Some(Value::Object(keys)), Value::Object(defaults)) => {
+            let mut group: serde_json::Map<String, Value> = defaults.iter().map(|(key, default)| (key.clone(), keys.get(key).unwrap_or(default).clone())).collect();
+            group.extend(keys.iter().filter(|(key, _)| !defaults.contains_key(*key)).map(|(key, value)| (key.clone(), value.clone())));
+            Value::Object(group)
+        }
+        (Some(other), _) => other.clone(),
     }
 }
 
@@ -158,12 +175,13 @@ mod tests {
     }
 
     #[test]
-    fn settings_are_one_line_per_key_electrons_first_and_missing_ones_added() {
-        let laid = layout(r#"{"app_region": "south", "read_limit_max": 50, "is_read_only": true, "job_sales_sync": "every 15m"}"#, Layout::Settings).unwrap();
+    fn settings_are_groups_with_one_key_per_line_electrons_first_and_missing_ones_added() {
+        let laid = layout(r#"{"app": {"region": "south"}, "limit": {"read_limit_max": 50}, "server": {"is_read_only": true}, "schedule": {"sales_sync": "every 15m"}}"#, Layout::Settings).unwrap();
         assert_eq!(layout(&laid, Layout::Settings).unwrap(), laid);
-        let lines: Vec<&str> = laid.lines().collect();
-        assert_eq!((lines[1], lines[3], lines[5]), ("  \"is_behind_proxy\": false,", "  \"is_read_only\": true,", "  \"root_page\": \"none\","));
-        assert!(laid.contains("  \"read_limit_max\": 50,\n") && laid.ends_with("  \"job_log_cleanup\": \"daily 02:00\",\n  \"app_region\": \"south\",\n  \"job_sales_sync\": \"every 15m\"\n}\n"), "{laid}");
+        assert!(laid.starts_with("{\n  \"server\": {\n    \"is_behind_proxy\": false,\n    \"cors_origin\": [],\n    \"is_read_only\": true,\n    \"root_page\": null,\n    \"timezone\": \"UTC\",\n"), "{laid}");
+        assert!(laid.contains("    \"read_limit_max\": 50,\n") && laid.contains("  \"user\": {\n    \"signup_role\": [],\n"), "{laid}");
+        assert!(laid.ends_with("  \"schedule\": {\n    \"log_api_cleanup\": \"daily 02:00\",\n    \"job_run_cleanup\": \"daily 02:00\",\n    \"sales_sync\": \"every 15m\"\n  },\n  \"app\": {\n    \"region\": \"south\"\n  }\n}\n"), "{laid}");
+        assert_eq!(layout("{}", Layout::Settings).unwrap(), layout(&serde_json::Value::Object(crate::load::settings_default(None)).to_string(), Layout::Settings).unwrap());
     }
 
     #[test]
@@ -185,7 +203,7 @@ mod tests {
         assert!(layout(&example, Layout::Tests).unwrap() == example, "example/{TESTS_FILE} is not in layout: run `electron format` in example/");
         let guide = crate::guide::text(Some(crate::constant::COMMAND_GUIDE_ALL)).unwrap();
         let blocks: Vec<&str> = guide.split("```json\n").skip(1).map(|block| block.split("```").next().unwrap()).collect();
-        let kinds = [Layout::Schema, Layout::Schema, Layout::Meta, Layout::Routes, Layout::Routes, Layout::Routes, Layout::Routes, Layout::Tests];
+        let kinds = [Layout::Settings, Layout::Schema, Layout::Schema, Layout::Meta, Layout::Routes, Layout::Routes, Layout::Routes, Layout::Routes, Layout::Tests];
         assert_eq!(blocks.len(), kinds.len());
         for (block, kind) in blocks.iter().zip(kinds) {
             assert_eq!(layout(block, kind).unwrap(), *block);

@@ -59,12 +59,12 @@ const ROUTE_JOIN: &str = "LEFT JOIN unnest($2::smallint[], $3::text[]) AS a(id, 
 
 // never more than the log keeps
 pub fn usage_day_default() -> i32 {
-    USAGE_DAY_DEFAULT.min(tuned().log_retention_day)
+    USAGE_DAY_DEFAULT.min(tuned().log_api_retention_day)
 }
 
 // most called first
 pub async fn usage(app: &AppState, caller: i64, day: Option<i64>) -> Result<Vec<u8>, Failure> {
-    let day = number(day, "day", usage_day_default(), tuned().log_retention_day)?;
+    let day = number(day, "day", usage_day_default(), tuned().log_api_retention_day)?;
     let (ids, keys) = routes(app);
     let sql = format!(
         "SELECT json_build_object('day', $1::integer, 'count', coalesce(sum(x.count), 0)::bigint, 'failed_count', coalesce(sum(x.failed_count), 0)::bigint, 'api', coalesce(json_agg(x ORDER BY x.count DESC, x.api), '[]'))::text \
@@ -258,10 +258,10 @@ fn server(app: &AppState) -> Vec<u8> {
             {"name": "config_postgres_url", "value": set(&app.config.config_postgres_url)},
             {"name": "config_token_secret_key", "value": set(&app.config.config_token_secret_key)},
             {"name": "config_root_user_password", "value": set(&app.config.config_root_user_password)},
-            {"name": "is_read_only", "value": app.config.is_read_only},
-            {"name": "signup_role", "value": app.config.signup_role},
-            {"name": "is_behind_proxy", "value": app.config.is_behind_proxy},
-            {"name": "cors_origin", "value": app.config.cors_origin},
+            {"name": "server.is_read_only", "value": app.config.is_read_only},
+            {"name": "user.signup_role", "value": app.config.signup_role},
+            {"name": "server.is_behind_proxy", "value": app.config.is_behind_proxy},
+            {"name": "server.cors_origin", "value": app.config.cors_origin},
         ],
     })
     .to_string()
