@@ -46,7 +46,7 @@ One `key=value` per line, no quotes. The eight `config_*` keys: mandatory, non-e
 
 | Key | Value |
 |---|---|
-| `config_postgres_url` | `postgres://user:password@host:5432/database`; `?sslmode=require` for a cloud database (encrypted, certificate checked), `disable`, or unset (encrypted when the server offers it) |
+| `config_postgres_url` | `postgres://user:password@host:5432/database`; `?sslmode=require` for a cloud database (encrypted, certificate checked), `disable`, or unset (encrypted when the server offers it). A unix socket: `postgres://%2Ftmp/database` (the folder, `/` written `%2F`), never encrypted: `require` there stops the start |
 | `config_token_secret_key` | 32 or more characters; signs the tokens |
 | `config_root_user_password` | 8 or more characters; password of `admin` (id 1, role 1) |
 | `config_is_read_only` | `false`; `true` only on a read replica: nothing written (403 `nothing is written here (config_is_read_only)`), schema only checked, no job, no log |

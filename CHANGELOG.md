@@ -13,6 +13,9 @@ Every version of Electron, the newest first: what is new, what a project must ch
 **New**
 - Every table under a route's `access` may name `allowed_column` (only these columns are answered or taken; a column added later is closed until listed) in place of `blocked_column` (all but these). Each table names exactly one of the two; both or neither stops the start. `users` keeps its rule: `allowed_column` where others see it or it is changed, `blocked_column` elsewhere. A delete, deactivate or activate names `blocked_column: []`.
 
+**Fixes**
+- A unix socket URL (`postgres://%2Ftmp/database`) connects: it stopped the start with `error performing TLS handshake`, whatever its `sslmode`. `sslmode=require` with a socket, which Postgres never encrypts, stops the start, named.
+
 **What changes otherwise**
 - Problems of an `access` are named `'api.json': '<route>': 'access': ...` (with `--json`, topic `access`). `electron core "<route>"` shows the entry with its `access`; `electron core <table>` the routes whose `access` reaches it. `electron new` writes no `access.json`. Nothing a caller sees changes.
 

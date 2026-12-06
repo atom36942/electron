@@ -12,7 +12,8 @@ use std::time::Duration;
 
 use deadpool_postgres::{Manager, ManagerConfig, Object, Pool, RecyclingMethod, Runtime};
 use tokio_postgres::types::{ToSql, Type};
-use tokio_postgres::{Error, Row, Statement};
+use tokio_postgres::tls::{MakeTlsConnect, TlsConnect};
+use tokio_postgres::{Error, Row, Socket, Statement};
 use tokio_postgres_rustls::MakeRustlsConnect;
 
 use crate::constant::{POSTGRES_SHARED_READ_KNOWN_MAX, POSTGRES_SHARED_READ_MICROS, POSTGRES_SHARED_READ_TIMES, POSTGRES_SHARED_DEPTH, POSTGRES_SHARED_KEYED_MAX, POSTGRES_SHARED_READ_MAX, POSTGRES_SHARED_SILENT_MICROS, POSTGRES_SHARED_WRITE_MAX, POSTGRES_SHARED_SILENT_TIMES, POSTGRES_KEEPALIVE_IDLE_SEC, POSTGRES_KEEPALIVE_INTERVAL_SEC, POSTGRES_KEEPALIVE_RETRIES, POSTGRES_POOL_WARM, POSTGRES_POOL_WARM_ALONE, POSTGRES_UNANSWERED_TIMEOUT_SEC, POSTGRES_CONNECT_TIMEOUT_SEC, POSTGRES_POOL_WAIT_TIMEOUT_SEC, POSTGRES_READ_ONLY_OPTION, POSTGRES_IDLE_TRANSACTION_TIMEOUT_SEC, POSTGRES_LOCK_TIMEOUT_SEC, POSTGRES_STATEMENT_KEPT_MAX, POSTGRES_STATEMENT_TIMEOUT_SEC};
@@ -20,14 +21,61 @@ use crate::constant::{POSTGRES_SHARED_READ_KNOWN_MAX, POSTGRES_SHARED_READ_MICRO
 // How a connection is encrypted. The URL decides whether it is: `sslmode=require` (it must be),
 // `sslmode=disable` (never), or nothing written (when the server offers it). An encrypted
 // connection always checks the server's certificate and name against the public authorities.
-pub fn tls() -> MakeRustlsConnect {
+pub fn tls() -> Tls {
     let roots = rustls::RootCertStore::from_iter(webpki_roots::TLS_SERVER_ROOTS.iter().cloned());
     let config = rustls::ClientConfig::builder_with_provider(std::sync::Arc::new(rustls::crypto::ring::default_provider()))
         .with_safe_default_protocol_versions()
         .expect("the built-in TLS versions are valid")
         .with_root_certificates(roots)
         .with_no_client_auth();
-    MakeRustlsConnect::new(config)
+    Tls(MakeRustlsConnect::new(config))
+}
+
+// The encryption of every connection, made per host before a connection asks for it, whatever
+// its `sslmode`. A unix socket (`postgres://%2Ftmp/shop`) has no host name to check a certificate
+// against, and Postgres offers no TLS there: it gets no connector, so its connection is never
+// encrypted (rustls refuses an empty name, which stopped every socket connection).
+#[derive(Clone)]
+pub struct Tls(MakeRustlsConnect);
+
+pub enum Connector<C> {
+    Named(C),
+    Unnamed,
+}
+
+impl MakeTlsConnect<Socket> for Tls {
+    type Stream = <MakeRustlsConnect as MakeTlsConnect<Socket>>::Stream;
+    type TlsConnect = Connector<<MakeRustlsConnect as MakeTlsConnect<Socket>>::TlsConnect>;
+    type Error = <MakeRustlsConnect as MakeTlsConnect<Socket>>::Error;
+
+    fn make_tls_connect(&mut self, host: &str) -> Result<Self::TlsConnect, Self::Error> {
+        if host.is_empty() {
+            return Ok(Connector::Unnamed);
+        }
+        MakeTlsConnect::<Socket>::make_tls_connect(&mut self.0, host).map(Connector::Named)
+    }
+}
+
+impl<C> TlsConnect<Socket> for Connector<C>
+where
+    C: TlsConnect<Socket>,
+    C::Stream: Send + 'static,
+    C::Future: Send + 'static,
+{
+    type Stream = C::Stream;
+    type Error = Box<dyn std::error::Error + Send + Sync>;
+    type Future = std::pin::Pin<Box<dyn Future<Output = Result<C::Stream, Self::Error>> + Send>>;
+
+    fn connect(self, stream: Socket) -> Self::Future {
+        match self {
+            Connector::Named(connector) => {
+                let connecting = connector.connect(stream);
+                Box::pin(async move { connecting.await.map_err(Into::into) })
+            }
+            // reached only when the server offered TLS where no host is named: never over a socket
+            Connector::Unnamed => Box::pin(std::future::ready(Err("no host name to check the server's certificate against: name the host, or write sslmode=disable".into()))),
+        }
+    }
 }
 
 // In read-only mode every connection is opened read-only, so Postgres itself refuses any write.
@@ -36,6 +84,9 @@ pub fn tls() -> MakeRustlsConnect {
 // database's time zone. (PgWeb, a person's tool, times its work itself.)
 pub fn pool_create(postgres_url: &str, is_read_only: bool, size_max: usize, is_timed: bool) -> Result<Pool, String> {
     let mut config: tokio_postgres::Config = postgres_url.parse().map_err(|error| format!("not a valid Postgres URL: {error}"))?;
+    if config.get_ssl_mode() == tokio_postgres::config::SslMode::Require && config.get_hosts().iter().any(|host| !matches!(host, tokio_postgres::config::Host::Tcp(_))) {
+        return Err("a unix socket with sslmode=require, which Postgres never encrypts: write sslmode=disable, or leave it out".to_string());
+    }
     config.connect_timeout(Duration::from_secs(POSTGRES_CONNECT_TIMEOUT_SEC));
     // a connection the network dropped is found and closed, not handed to request after request
     config.keepalives(true);
@@ -370,5 +421,58 @@ impl Shared {
         let client = Arc::new(self.pool.get().await.map_err(|error| error.to_string())?);
         *self.slots[position].client.write().unwrap_or_else(std::sync::PoisonError::into_inner) = Some(client.clone());
         Ok(client)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    // A server on a unix socket that only reads how a connection opens: the code of each first
+    // message (SSLRequest is answered "no", as Postgres answers on a socket, and the next read).
+    fn socket_server(path: &std::path::Path, connections: usize) -> std::thread::JoinHandle<Vec<u32>> {
+        const SSL_REQUEST: u32 = 80_877_103;
+        let listener = std::os::unix::net::UnixListener::bind(path).expect("the socket is made");
+        std::thread::spawn(move || {
+            let mut codes = Vec::new();
+            for _ in 0..connections {
+                let (mut stream, _) = listener.accept().expect("a connection");
+                let read = |stream: &mut std::os::unix::net::UnixStream| {
+                    let mut head = [0u8; 8];
+                    std::io::Read::read_exact(stream, &mut head).expect("a first message");
+                    u32::from_be_bytes([head[4], head[5], head[6], head[7]])
+                };
+                let mut code = read(&mut stream);
+                if code == SSL_REQUEST {
+                    std::io::Write::write_all(&mut stream, b"N").expect("the answer is sent");
+                    code = read(&mut stream);
+                }
+                codes.push(code);
+            }
+            codes
+        })
+    }
+
+    // A unix socket (`postgres://%2Ftmp/shop`) connects without TLS, with sslmode disable or
+    // unset: the connection reaches the server's startup. Before, the TLS connector refused the
+    // socket's empty host name first, and every socket URL stopped the start. `require` there
+    // could never be met: it stops the pool being made, named.
+    #[test]
+    fn a_unix_socket_connects_unencrypted() {
+        const STARTUP_PROTOCOL: u32 = 196_608;
+        let folder = std::path::PathBuf::from(format!("/tmp/electron-socket-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&folder);
+        std::fs::create_dir_all(&folder).unwrap();
+        let server = socket_server(&folder.join(".s.PGSQL.5432"), 2);
+        let host = folder.to_str().unwrap().replace('/', "%2F");
+        let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+        for options in ["?sslmode=disable", ""] {
+            let error = runtime.block_on(tokio_postgres::connect(&format!("postgres://{host}/shop{options}"), tls())).err().expect("the server closes after the startup");
+            assert!(!error.to_string().contains("TLS"), "{options}: {error}");
+        }
+        assert_eq!(server.join().unwrap(), [STARTUP_PROTOCOL, STARTUP_PROTOCOL]);
+        assert_eq!(pool_create(&format!("postgres://{host}/shop?sslmode=require"), false, 1, false).err().unwrap(), "a unix socket with sslmode=require, which Postgres never encrypts: write sslmode=disable, or leave it out");
+        assert!(pool_create("postgres://localhost/shop?sslmode=require", false, 1, false).is_ok());
+        std::fs::remove_dir_all(&folder).unwrap();
     }
 }
