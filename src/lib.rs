@@ -7,6 +7,7 @@ mod config;
 mod constant;
 mod core;
 mod function;
+mod guide;
 mod load;
 mod postgres;
 mod project;

@@ -1,5 +1,5 @@
 # Electron agent guide
-For an agent changing Electron itself: a minimal Postgres-first server in Rust (Postgres and one server, nothing else). What a project may write and what a caller sees is `GUIDE.md`; this file names the section instead of repeating it. It holds only what exists; a step is done when its test passes and this file matches.
+For an agent changing Electron itself: a minimal Postgres-first server in Rust (Postgres and one server, nothing else). What a project may write and what a caller sees is `GUIDE.md` (`electron guide <topic>`); this file names the topic instead of repeating it. It holds only what exists; a step is done when its test passes and this file matches.
 
 ## Rules
 - Explicit over implicit: nothing happens that is not written; no hidden default, no guessed value.
@@ -25,12 +25,12 @@ The repo is laid out as a project on Electron is: Electron's own files at the ro
 |---|---|
 | Root: `schema.json`, `api.json`, `access.json`, `meta.json`, `sql/`, `static/` | What every project inherits, packed by `include_str!`. No Rust. A start here runs as the empty project (`load::Folder::Electron`, `core::EMPTY_*`): nothing of the folder is laid on Electron's, since it is Electron's. Known by one file byte for byte a packed one (`core::packed`); then every one must be and `sql/`, `static/` hold nothing else, or the start stops naming what differs (changed only to change Electron, packed by building; a project is a folder of its own) |
 | `static/` | Electron's three pages (`api.html`, `monitor.html`, `pgweb.html`). A new one: a file there, an `include_str!` beside the code that needs it, a line in `start.rs` |
-| `src/` | `lib.rs` (library root), `main.rs` (the program `electron`), `start.rs`, `project.rs` (the public surface), `config.rs`, `constant.rs`, `load.rs`, `core.rs` (packs Electron's files, lays a project's on them) |
+| `src/` | `lib.rs` (library root), `main.rs` (the program `electron`), `start.rs`, `project.rs` (the public surface), `config.rs`, `constant.rs`, `load.rs`, `core.rs` (packs Electron's files, lays a project's on them), `guide.rs` (`GUIDE.md` by topic) |
 | `src/router/` | `mod.rs` (Electron's route functions, registered by name; the router built from entries), `middleware.rs`, `input.rs` (what a route takes; the one reader of what a caller sent), `response.rs`, `openapi.rs` |
 | `src/function/` | The work behind routes, one file per subject (`read.rs`, `object.rs`, `users.rs`, ...); PgWeb has a folder |
 | `src/postgres/` | `mod.rs` (connections), `schema.rs`, `migrate.rs` |
 | `.env` (root) | The settings of development and the tests (never in Git; a throwaway local database) |
-| `example/` | A project with code (see A project with code) |
+| `example/` | A project with code (`electron guide code`) |
 
 ## Docs
 A fact is written in one file and pointed to from the others.
@@ -38,12 +38,12 @@ A fact is written in one file and pointed to from the others.
 | File | Holds |
 |---|---|
 | `README.md` | The entry point: what Electron is, the three ways to use it, where each rule lives. No history; nothing the guide says in full |
-| `GUIDE.md` | The present version's rules for a project, packed in the program (`electron guide`, `COMMAND_GUIDE`). Changed in the step that changes what a project may write. A test runs its 7 `json` examples, in order, through the real checks (`core::tests`); another holds its tunable table to `TUNABLE`; error messages quote its section names ("Settings of the project's own", "A route in code"): keep them |
+| `GUIDE.md` | The present version's rules for a project, packed in the program and printed by topic (`guide.rs`): each topic a heading `## <name> — <line>` (one fact per topic, others point with `electron guide <topic>`); the text before the first heading is the head. `electron guide` prints head and index (one line per topic; under `GUIDE_INDEX_BYTES_MAX`, about 600 tokens), `electron guide <topic>` one topic, `electron guide all` everything; an unknown word stops with the list. Tests: every heading parses, the index matches the topics and stays short, every `electron guide <word>` in docs, `src/` and `tests/` names a topic (`guide::tests`); its 7 `json` examples run, in order, through the real checks (`core::tests`: topics `schema` (2), `meta`, `access`, `routes`, `sql`, `code`); its tunable table is held to `TUNABLE`. Refusal messages point to a topic (`see 'electron guide code'`). Changed in the step that changes what a project may write |
 | `CHANGELOG.md` | Every version's changes, newest first: new, what a project must change, what a caller sees differently. A release adds its dated entry at the top; the release notes are that entry |
 | `AGENTS.md` | This file: only what someone changing Electron needs |
 
 ## A project (`src/core.rs`, `function/page.rs`, `function/route.rs`, `function/statement.rs`)
-What a project is and holds: `GUIDE.md`, What a project is. Electron's own tables (`users`, `log_api`, `message`, `test`), routes, access rules and statements are packed in the library; the project's four files are laid on them at start. So a new version brings its tables and routes, a project cannot remove anything of Electron's, and Electron's code stays closed.
+What a project is and holds: `electron guide start`. Electron's own tables (`users`, `log_api`, `message`, `test`), routes, access rules and statements are packed in the library; the project's four files are laid on them at start. So a new version brings its tables and routes, a project cannot remove anything of Electron's, and Electron's code stays closed.
 
 | File | How a project's is laid on Electron's (`core.rs`) |
 |---|---|
@@ -53,11 +53,11 @@ What a project is and holds: `GUIDE.md`, What a project is. Electron's own table
 | `access.json` | A route written replaces Electron's entry whole; one not written keeps Electron's |
 
 - A key written twice in one object of any JSON file, at any depth, stops startup, named with file and place (`core::written`): JSON would keep the last silently.
-- Static files (`function/page.rs`; rules: `GUIDE.md`, Static files and pages): one rule for Electron's (root `static/`, packed) and a project's. Kinds: `STATIC_KIND`. A page is also at `/static/<name>.html`, listed (`x-page`), and nameable by `config_root_page`. Limits: `STATIC_FILE_BYTES_MAX`, `STATIC_MB_MAX`, `STATIC_FILES_MAX`, `STATIC_DEPTH_MAX`.
-- Upgrading (`GUIDE.md`, Upgrading): a project's files change only with a major version, whose `CHANGELOG.md` entry says how.
+- Static files (`function/page.rs`; rules: `electron guide static`): one rule for Electron's (root `static/`, packed) and a project's. Kinds: `STATIC_KIND`. A page is also at `/static/<name>.html`, listed (`x-page`), and nameable by `config_root_page`. Limits: `STATIC_FILE_BYTES_MAX`, `STATIC_MB_MAX`, `STATIC_FILES_MAX`, `STATIC_DEPTH_MAX`.
+- Upgrading (`electron guide upgrade`): a project's files change only with a major version, whose `CHANGELOG.md` entry says how.
 
 ## Routes as entries (`function/route.rs`, `router/input.rs`, `function/statement.rs`)
-What a project may write: `GUIDE.md`, Routes. Electron's entries and a project's are read by the same code; `route::written` takes `is_core` only for what is Electron's to choose (its keys `/`, `/openapi.json`, `/static/{*path}`, its ids, an input named `role`).
+What a project may write: `electron guide routes`. Electron's entries and a project's are read by the same code; `route::written` takes `is_core` only for what is Electron's to choose (its keys `/`, `/openapi.json`, `/static/{*path}`, its ids, an input named `role`).
 - `id` unique, 1 to 32767 (the range of `log_api.api_id`); a project's from `ROUTE_ID_MIN`.
 - Refused paths: one an Electron route could answer (`load::answers`: `/my/object-read/task` would pass `access.json` by), two differing only in value names (`route::together`), `ROUTE_PATH_TAKEN`.
 - Token keys must agree (startup): `is_token: false` needs `role` and `user_check_mode` `null` and `is_permission: false`; `is_token: true` needs a `user_check_mode`; `is_permission: true` needs `postgres`; `role` is never `[]`.
@@ -65,7 +65,7 @@ What a project may write: `GUIDE.md`, Routes. Electron's entries and a project's
 - The closed loop (`route::together`, from `load::api_read`): every `code` named is registered, every registered function named by exactly one entry, for Electron's registry (`router::electron`) and a project's, kept apart (a name of one is no name of the other); every `sql` of an Electron entry is a packed statement (`core::STATEMENT`) and every packed statement named once; ids unique. So the program `electron` stops on an entry with `code` and says a project with code is started by its own program. Tests hold Electron's side: registry, packed statements and the root `api.json` name each other one to one; every file of root `sql/` is packed; every entry writes `input` fully and one of `code`/`sql`; brace names in a key equal its `path` inputs.
 - A key is added to `Entry` and to every entry of `api.json` in the step that builds its feature; also to `/openapi.json` and the API page's `routeAccess`.
 
-### Inputs (`route::written`, `input::Input`; rules: `GUIDE.md`, Inputs)
+### Inputs (`route::written`, `input::Input`; rules: `electron guide inputs`)
 - `input` maps a name to `{"datatype", "is_required", "in"}`; datatype in `POSTGRES_DATATYPE` or `ROUTE_FILE`; `in` a `Place`. Every rule checked at startup, each problem named.
 - The one reader (`Input::read`, called by `route::answer` for every route): path, then query string, then body (a JSON object on POST/PUT without a file; none sent is `{}`; GET/DELETE read none). Refusals are 400 in one wording, joined by `; ` (also `the body must be a JSON object`). A value sent as null is not sent; `\u0000` is refused anywhere in a body. A body over its limit is 413 (`REQUEST_BODY_BYTES_MAX`; a file route its own).
 - Exact for every route (`Input::read`, `input::problem`): each value checked against its datatype before the work, from a body as JSON and from path or query as JSON would be written. `date`, `timestamptz`, `uuid` are text here; Postgres reads them. The reading does not know whether a statement or a function follows.
@@ -74,7 +74,8 @@ What a project may write: `GUIDE.md`, Routes. Electron's entries and a project's
 - A file: body bytes, any content type, at most `ROUTE_FILE_MB_MAX` (413 past it; these routes have it in place of `REQUEST_BODY_BYTES_MAX`, as imports have theirs). An empty body is a file not sent.
 - Open body (`ROUTE_INPUT_OPEN`, `*`): on a route in code, never beside a file. Keys reach the function as sent, nulls kept (`Call::rest`), and the function checks them: object create/update against the table's columns, the two `users` updates against the columns `access.json` allows, both with `input::check` (same refusals and wording; kind checked, datatype left to Postgres); PgWeb as its action reads them. Only Electron's entries may write `*` with `"in": "query"`: on `/`, `/page/{name}`, `/static/{*path}` it leaves the query string to the page; on `GET /health` an uptime probe's is ignored. `GET /info` and `GET /openapi.json` refuse a query string.
 
-### A route in SQL (`function/statement.rs`; rules: `GUIDE.md`, A route in SQL)
+### A route in SQL (`function/statement.rs`; rules: `electron guide sql`)
+- Electron's route is a statement in root `sql/` when it is one fixed statement (message send, mark read, thread delete); Rust when its statement depends on the project's files or settings, built at start (`/my/profile`: the `users` columns `access.json` allows, and its `last_active_at` update unless `config_is_read_only`; the object routes; inbox and thread with the tunable limits). A project's statement is always fixed text (`electron guide routes`).
 - `:name` becomes a numbered value said to be its datatype (`($1::smallint)`), sent as text (`statement::text`); a name inside a text, a quoted name or a comment is left. `:caller`/`:role` need `is_token: true` and `is_per_user: true` where cached, since without a token both are null and a kept answer would be one caller's.
 - `electron_refuse(code integer, message text)`: written `AND (SELECT CASE WHEN ... THEN electron_refuse(...) ELSE true END)`; the `CASE` fixes the order, and the bracketed `SELECT` has no column, so Postgres decides it once before the rows (a one-time filter over an init plan), also when no row is found. The function is volatile, so never called while planning.
 - Same middleware checks as every route; listed on the API page from the same `input` (`openapi::document`). A GET in SQL shares a connection as a table read does (`Shared::read`); any other statement goes with the writes (`Lane::Write`). A function takes a connection alone when it asks.
@@ -84,7 +85,7 @@ What a project may write: `GUIDE.md`, Routes. Electron's entries and a project's
 - Every statement is prepared at start (missing file, unknown name, rejected statement, a column Electron cannot write as JSON: stops, named). Run-time refusals go through `response::refused` (see What Postgres refuses).
 
 ## A project with code (`src/lib.rs`, `src/project.rs`, `src/function/job.rs`, `example/`)
-Electron is a library and a program: `main.rs` is `electron::Project::new().start()`. What a project declares and may use: `GUIDE.md`, A project with code, and What the program may use (which lists every public name).
+Electron is a library and a program: `main.rs` is `electron::Project::new().start()`. What a project declares and may use: `electron guide code` (which lists every public name).
 - The public surface is `project.rs` alone: every module of `lib.rs` is private; names are public only at the crate root. Stable within a major version; a name is added with a minor one and its line in the guide. `Failure` is `response.rs`'s, `User` is `middleware::User`, `Postgres` a pool connection that `Deref`s to `tokio_postgres::Client`, `Project::start() -> !` builds the runtime.
 - Nothing in it reaches the router, middleware or `AppState`. `.route` only lists a function by name; it is served when an entry names it, behind the middleware.
 - Handlers are boxed once (`Handler`, `JobHandler`). Declaration mistakes (a name, a setting not `app_`, a duplicate, a job every 0 seconds) stop the start, all named (`Project::problems`), before the settings are read.
@@ -92,17 +93,17 @@ Electron is a library and a program: `main.rs` is `electron::Project::new().star
 - `Postgres` is a connection alone (`Pool::get`), with every pool connection's limits; it returns to the pool as it is, so nothing is `SET` outside a transaction. Connections for work alone are the pool's size less the shared lanes.
 - `Answer::file` with a name is a download (`content-disposition`, `no-store`) and is never cached (`middleware::is_kept`). An answer no header can carry (bad content type or file name) is 500, printed.
 - Settings of its own: `AppState.setting`, read by `Call::setting` and `Job::setting`.
-- Jobs (`function/job.rs`; what a project sees: `GUIDE.md`, Jobs): one task per job, run when the server listens then every `every_sec` (`JOB_EVERY_SEC_MIN` or more) from start to start; a long run delays the next. Across servers a run first takes `pg_try_advisory_lock(JOB_LOCK_CLASS, hashtext(<name>))` without waiting, on a connection kept for the run, and releases it after; no lock, the run is skipped. No job starts when read-only. On stop, no new run; a running one has what is left of `SHUTDOWN_WAIT_SEC`. The monitor's App tab lists each (`Job <name>`).
+- Jobs (`function/job.rs`; what a project sees: `electron guide code`): one task per job, run when the server listens then every `every_sec` (`JOB_EVERY_SEC_MIN` or more) from start to start; a long run delays the next. Across servers a run first takes `pg_try_advisory_lock(JOB_LOCK_CLASS, hashtext(<name>))` without waiting, on a connection kept for the run, and releases it after; no lock, the run is skipped. No job starts when read-only. On stop, no new run; a running one has what is left of `SHUTDOWN_WAIT_SEC`. The monitor's App tab lists each (`Job <name>`).
 - `example/`: a route in SQL with a path value that refuses in its own words; four in code (a setting and a row, a file whose statement refuses the same way, an open body beside a query value, a download); one job. Its own package and workspace root (`[workspace]`), with `electron = { path = ".." }`, so the root build does not see it. `tests/api.rs` starts the built program as a deployment, so the public surface cannot change without a test failing. Its `Cargo.lock` is Electron's plus itself (a test holds them equal), so it reuses compiled dependencies.
 
 ## Settings (`src/config.rs`, `src/load.rs`)
-The eight settings and their values: `GUIDE.md`, Settings.
+The eight settings and their values: `electron guide settings`.
 - `Config` holds exactly the settings needed to start, each field named as its `.env` key; derived things live in the code that uses them. `load.rs` reads and checks; a test fails when a key is not a `Config` field. Code reads `config.<key>`.
 - Source: `.env` in the start folder; only when it does not exist, the process environment (keys starting `config_`, `constant_`, `app_`). Never both. No `.env.example`: the guide's table, `config.rs` and the tunables table are the list.
 - A one-line value goes in `.env`; structured values are the four JSON files (`SCHEMA_FILE`, `API_FILE`, `ACCESS_FILE`, `META_FILE`).
 - A setting is added only when a deployer must consciously choose it, in `config.rs`, `load.rs` and the guide's table together. Everything else is a constant in `constant.rs`; nothing overrides one except `PORT` and the tunables. `constant.rs` holds every value a later version may change (limits, lifetimes, sizes, lists such as `SYSTEM_COLUMN`), with its unit; not messages, and not Electron's fixed names (its `electron_*` guards, the token format).
 - `config_root_page` `none` answers `ok` at `/`; a packed page is named by its `PAGE_NAME`.
-- Project settings (`ENV_APP_KEY_PREFIX`, `load::check`; `GUIDE.md`, Settings of the project's own): not `Config` fields; kept by key in `AppState.setting`. Never printed (the start says `electron: app settings read (2): <the names>`), sent or logged.
+- Project settings (`ENV_APP_KEY_PREFIX`, `load::check`; `electron guide code`): not `Config` fields; kept by key in `AppState.setting`. Never printed (the start says `electron: app settings read (2): <the names>`), sent or logged.
 - `config_postgres_url` `sslmode` (`postgres::tls`, for Electron's database and PgWeb's): `require` (encrypted; certificate and name checked against public authorities), `disable`, or unset (when the server offers it).
 - `config_is_behind_proxy` (`middleware::caller`, which the rate limit counts by): `false`, the connecting address (a proxy header is ignored); `true`, the last `X-Forwarded-For` entry (the one the proxy added; earlier ones are untrusted).
 - `config_is_read_only=true`: the schema is only checked, every connection opens read-only. A writing route answers 403 `nothing is written here (config_is_read_only)`: Electron's routes in code before asking Postgres, a route in SQL when Postgres refuses it (before the statement decides anything, its own refusal too). `false` on a read-only database stops startup.
@@ -129,7 +130,7 @@ The eight settings and their values: `GUIDE.md`, Settings.
 - Add one only when a deployer has a reason of their own and every value in range is safe: in `tunable!`, this table and the guide's together.
 
 ## Schema (`src/postgres/schema.rs`, `src/postgres/migrate.rs`)
-What a project writes: `GUIDE.md`, Tables, and What the keys cannot say. The schema as Electron reads it after laying the project's on its own:
+What a project writes: `electron guide schema`. The schema as Electron reads it after laying the project's on its own:
 | Level | Keys |
 |---|---|
 | Top | `control`, `table`, `sql` |
@@ -151,7 +152,7 @@ What a project writes: `GUIDE.md`, Tables, and What the keys cannot say. The sch
 | Changed | A column renamed by `old_name`; a differing default set again; a check whose `sql` changed replaced |
 | Removed | An index, unique rule, check or parent Electron made that the file no longer lists; a guard switched off |
 | Never touched | Tables, columns, indexes and checks Electron did not make (known by comment `electron`, and `electron: <sql>` on a check) |
-| Refused, startup stops | `GUIDE.md`, Tables. A trial-table refusal is answered with Postgres's code and words |
+| Refused, startup stops | `electron guide schema`. A trial-table refusal is answered with Postgres's code and words |
 
 - Three steps (`migrate::apply_locked`): 1, tables, columns, checks, parents, guards in one transaction; 2, unique rules and indexes one by one `CONCURRENTLY` (a failed build stops startup and is rebuilt next start); 3, every `sql` entry in name order in one transaction, last so entries can rely on step 2 (`ON CONFLICT` on a unique rule failed at a first start when run earlier). A refused entry stops startup with Postgres's code and words (`'sql' entry 'seed' is refused by Postgres: ERROR 42P01: ...`); steps 1 and 2 stay.
 - Postgres's words about the schema are printed whole (`postgres::described`: code, words, detail, hint, rule, table, column).
@@ -166,7 +167,7 @@ What a project writes: `GUIDE.md`, Tables, and What the keys cannot say. The sch
 - CORS (`middleware::cors`, `Cors`), a layer around the whole router: `none` answers nothing (only Electron's own pages can call from a browser); a list answers a preflight 204 for a listed origin (methods, `authorization, content-type`, `CORS_MAX_AGE_SEC`) and 403 otherwise, and names the origin on every answer to it; `*` the same for any. No cookies, so credentials are never allowed.
 
 ## Cache (`src/function/cache.rs`, the middleware)
-What a project writes: `GUIDE.md`, Routes (`cache`).
+What a project writes: `electron guide cache`.
 - Every entry ships `null` except `GET /public/object-group/{table}` and `GET /private/object-group/{table}`: `{"ttl_sec": 10, "is_per_user": false}` (the costliest read; a project wanting live counts writes `null`).
 - Kept: a 200 `GET` answer, keyed by route id, path with query string as sent, and user when `is_per_user`. Not kept (`middleware::is_kept`): an answer the route compressed itself, one over `CACHE_ANSWER_BYTES_MAX` (1 MB), a download (`content-disposition`): only body and type are kept. So a cached export runs every call.
 - Startup refuses `is_per_user: true` without a token and `false` on a `/my` route.
@@ -177,7 +178,7 @@ What a project writes: `GUIDE.md`, Routes (`cache`).
 - Step 4, after token, role, permission and rate limit: a user who loses access gets no kept answer. Hits carry `x-cache: hit` and are logged.
 
 ## Access (`src/function/access.rs`)
-What a project writes and what each key means: `GUIDE.md`, Who reaches what.
+What a project writes and what each key means: `electron guide access`.
 - Routes that take an entry: `access::ROUTE` (each must be in the file; fixed-field routes such as `/login` have none), one table of every fact about each: its tier, its work (`access::Work`: user read, profile, object read, group, export, create, update, switch, delete, import, ...), whether its rows are the caller's own, whether `users` names `allowed_column` there, whether `users` is required. The route functions (`access::route(call.key())`), the API list and the checks read it there; nothing is guessed from a path. `access::parse` checks everything the guide says, asked by what each route is (reads or writes, about `users` alone, needs `users`, finds own rows, writes, updates, deletes, switches, exports), every problem named (`'access.json': 'PUT /my/profile-update': table 'users' cannot allow 'role' (it has its own route)`).
 - `users` names `allowed_column` wherever it is shown to anyone but its owner and an admin, or changed (`Route::is_users_allowed`). Written the other way, startup says what to write (`... so it names allowed_column, the only columns answered, and no blocked_column: write {"users": {"allowed_column": ["id", "name"]}}`). Why allow lists there: as block lists, a user wrote their own tenant column and joined another tenant, and a relation under `/my` answered another user's whole row.
 - Constants: `USERS_OWN_ROUTE_COLUMN` and `SYSTEM_COLUMN`/`USERS_SYSTEM_COLUMN` are never allowed under the updates; `USERS_READ_BLOCKED_COLUMN` (`password`) is blocked on every read; `DEACTIVATED_COLUMN` is taken by no object create, update or import, blocked or not. Ownership is nowhere in `constant.rs`: a project names its column.
@@ -186,7 +187,7 @@ What a project writes and what each key means: `GUIDE.md`, Who reaches what.
 - A table under a deactivate route is told what it lacks (`table 'message' needs a column 'deactivated_at' of type timestamptz, which says a row is switched off`).
 
 ## Object writes (`src/function/object.rs`, `src/function/buffer.rs`)
-What a caller sends and gets: `GUIDE.md`, Writing rows, and Buffered create. Nothing here knows a particular table.
+What a caller sends and gets: `electron guide write`. Nothing here knows a particular table.
 - Create on `/public`, `/my`, `/admin` (no private one). The body is checked against `object::Writable` (made at startup): the table's columns minus `SYSTEM_COLUMN`, `DEACTIVATED_COLUMN` and `blocked_column`. Refused: 400 `table 'x' cannot be created in`, a column not accepted, an empty body (`send at least one column`), and what Postgres refuses (What Postgres refuses).
 - Update on `/my`, `/admin`: `id` required; only the key sent is 400 `send at least one column to change`. `updated_by_id` the caller, `updated_at` the database's.
 - Deactivate/activate (`object::switch`) and delete: keys 1 to `OBJECT_ID_MAX`, each once (400 `'id' holds 1 to 100 values`, `'id' is a list of whole numbers` / `'id' is whole numbers, comma separated`, `'id' names 5 twice`). One statement, all or nothing: 404 `row not found or already deactivated` (activate: `not deactivated`), `row not found`. Delete keys are in the query string: a DELETE has no body a proxy must keep. No soft delete.
@@ -224,7 +225,7 @@ One pool of `POSTGRES_POOL_SIZE_MAX` connections, used two ways (and `POSTGRES_H
 
 ## Startup (`src/start.rs`, only startup, in this order)
 `Project::start` builds the runtime and runs it; `electron` and a project's program start the same way.
-1. Check what the program declared (`Project::problems`). Read and check the settings, tunables written and declared project settings, then `schema.json`, `meta.json`, `api.json`, `access.json`, each laid on Electron's (`load.rs`, `core.rs`, `postgres/schema.rs`, `function/access.rs`); `api.json` against the routes and code registered, `access.json` against the schema; the static files (`function/page.rs`) with `config_root_page` one of the pages. `electron core` (`COMMAND_CORE`) prints Electron's four files and statements and ends; `electron guide` (`COMMAND_GUIDE`) prints the guide and ends. Any other word is refused.
+1. Check what the program declared (`Project::problems`). Read and check the settings, tunables written and declared project settings, then `schema.json`, `meta.json`, `api.json`, `access.json`, each laid on Electron's (`load.rs`, `core.rs`, `postgres/schema.rs`, `function/access.rs`); `api.json` against the routes and code registered, `access.json` against the schema; the static files (`function/page.rs`) with `config_root_page` one of the pages. `electron core` (`COMMAND_CORE`) prints Electron's four files and statements and ends; `electron guide [<topic>|all]` (`COMMAND_GUIDE`, `guide::text`) prints the guide's index, a topic or all, and ends. Any other word is refused.
 2. Open the Postgres pool and run one query (`postgres/mod.rs`); stop if it does not answer.
 3. Apply the schema (`postgres/migrate.rs`); read-only: only check it. `electron schema-plan` (`COMMAND_SCHEMA_PLAN`) stops here instead: prints what a start would change and its SQL (`migrate::preview`), then lists the `sql` entries without trying them, applies nothing and ends. What the plan would refuse is printed as the error; an index or `sql` entry Postgres would refuse is found only by a start.
 4. Set the root user (`function/users.rs`), when `is_root_user_set` and not read-only.
@@ -274,7 +275,7 @@ One mapping for every route that reads or writes rows, including a project's sta
 `/admin/query-read` is outside it: every refusal there is answered in Postgres's words.
 
 ## Read (`src/function/read.rs`)
-One engine for every row read; it knows no table. A route says which table and columns may be read (`read::Table`, made at startup); the caller says the rest (`GUIDE.md`, Reading rows, Relation). Limits: `READ_LIMIT_DEFAULT`, `READ_LIMIT_MAX`, `READ_FILTER_MAX`, `READ_LIST_MAX`, `READ_RELATION_MAX`, `READ_RELATION_ROWS_DEFAULT`, `READ_RELATION_ROWS_MAX`.
+One engine for every row read; it knows no table. A route says which table and columns may be read (`read::Table`, made at startup); the caller says the rest (`electron guide read`, `relation`). Limits: `READ_LIMIT_DEFAULT`, `READ_LIMIT_MAX`, `READ_FILTER_MAX`, `READ_LIST_MAX`, `READ_RELATION_MAX`, `READ_RELATION_ROWS_DEFAULT`, `READ_RELATION_ROWS_MAX`.
 - Relations (`read::Tables`) are read in the same statement, as part of each row's JSON: one trip. `to` must be in the other table's `found_by` (`schema::is_found_by`, the parent rule: a btree index, unique rule or primary key starting with it, no `where`), made at startup, else 400: a `to` read whole once per row let 40 reads of 1,000 rows hold the whole pool. `row` and `rows` take the newest by the other table's key, the order led by `to` so its index finds them. The key added is `as` (`read::is_key_name`, since it is written into the statement) or the table's name; one key twice is refused.
 - Keyset pages: the order always ends with the key, so no row is skipped or repeated; empty values sort last ascending, first descending. The page condition puts the first order column alone in front (`t."created_at" <= $1 AND (...)`), without `IS NULL` for a never-empty column, so its index starts at the page (1,000,000 rows, 600,000 deep: 352 ms before, 0.5 ms after). An ascending order on a nullable column has no such start.
 - Encoding (`src/function/encode.rs`, `Style::Api`): Postgres sends raw column bytes and Electron writes JSON in one pass (about 40% less database work per read). Output equals `row_to_json` (a test holds it for every datatype): numbers with every digit, json as is, times in UTC (connections are UTC).
@@ -283,7 +284,7 @@ One engine for every row read; it knows no table. A route says which table and c
 - 400 with what is wrong: unreadable column (also in filter or order), unknown query key, operator unfit for the column, a value Postgres cannot cast (its words), an `after` of another list.
 
 ## Group (`function/group.rs`)
-`GUIDE.md`, Group (`GROUP_COLUMN_MAX`). A column named `count`, or a taken value named like a grouped column or the count, is refused (400, the clash named). A list column counts a row once per value; an empty list is in no group. Each tier has its own `access.json` entry, in its `object-read` shape. Stopped past `GROUP_TIMEOUT_SEC` (504), on the server too. Measured: about 200,000 rows in 0.015 s.
+`electron guide group` (`GROUP_COLUMN_MAX`). A column named `count`, or a taken value named like a grouped column or the count, is refused (400, the clash named). A list column counts a row once per value; an empty list is in no group. Each tier has its own `access.json` entry, in its `object-read` shape. Stopped past `GROUP_TIMEOUT_SEC` (504), on the server too. Measured: about 200,000 rows in 0.015 s.
 
 ## Export (`src/function/export.rs`, `read::export_sql`)
 - Four tiers, each its own `access.json` entry in its `object-read` shape (a table can be read but not exported); `test` only as shipped; in a read-only transaction. Query keys: a read's minus `after` and `relation` (refused); `limit` defaults to `EXPORT_ROW_MAX`.
@@ -316,7 +317,7 @@ Read-only transactions stopped past `MONITOR_TIMEOUT_SEC` (504). The log lags by
 - Rows older than `LOG_RETENTION_DAY` are deleted at start and daily, `LOG_RETENTION_BATCH_ROWS` per short transaction, oldest first. Add a btree only for a real query.
 
 ## Users (`src/function/users.rs`, `src/function/token.rs`)
-What a caller sees: `GUIDE.md`, Calling the routes, Who reaches what, Security checklist.
+What a caller sees: `electron guide users`, `access`, `security`.
 - One `username` per `role`. Passwords 8 to 200 characters, Argon2id (`PASSWORD_HASH_*`) off the request threads; each hash holds `PASSWORD_HASH_MEMORY_KB` (19 MB), so `PASSWORD_HASH_CONCURRENT_MAX` (4) at once.
 - `/signup` only for `config_signup_role` (403 otherwise). Value formats are only `schema.json` checks (`users_email_format`, `users_mobile_format`, lengths), which the API page also checks; no route has its own format rule. `parent_id` is a plain number, unchecked.
 - `/login`: 401 `wrong username or password` for unknown user and wrong password alike, after the same work; deactivated 403.
@@ -374,7 +375,7 @@ A developer database tool on the machine running the server, connecting to any P
 - CI (`.github/workflows/test.yml`), every push and pull request: writes test settings to the root's `.env` against a throwaway Postgres, runs clippy, builds, builds `example/`, runs every test.
 
 ## Release
-Only when the user says. A version bump touches: `Cargo.toml` `version` (and `Cargo.lock`), `example/Cargo.toml` (the commented tag line) and `example/Cargo.lock`, the two tags in `GUIDE.md` (A project with code, Building it for a server), the install tag in `README.md`, and a dated entry at the top of `CHANGELOG.md` (what is new, what a project must change, what a caller sees differently). Then tag `vX.Y.Z` and publish the GitHub release with that entry as its notes.
+Only when the user says. A version bump touches: `Cargo.toml` `version` (and `Cargo.lock`), `example/Cargo.toml` (the commented tag line) and `example/Cargo.lock`, the two tags in `GUIDE.md` (topics `code`, `deploy`), the install tag in `README.md`, and a dated entry at the top of `CHANGELOG.md` (what is new, what a project must change, what a caller sees differently). Then tag `vX.Y.Z` and publish the GitHub release with that entry as its notes.
 
 ## Not yet
 No foreign key but `parent` (`parent_id`, `created_by_id` are plain numbers). Not in `schema.json` until a feature needs them: generated columns (with search), more datatypes. Jobs run every so many seconds, not at a time of day, each server by its own clock. No file store: a sent file is handed to the route. A route in SQL answers JSON only. The public surface cannot add a middleware, a WebSocket or a streamed answer. Encrypted connections not yet run against a real hosted database.

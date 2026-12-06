@@ -110,6 +110,11 @@ pub fn tuned() -> &'static Tuned {
 pub const COMMAND_SCHEMA_PLAN: &str = "schema-plan";
 pub const COMMAND_CORE: &str = "core";
 pub const COMMAND_GUIDE: &str = "guide";
+// `electron guide` by topic: each topic of `GUIDE.md` starts at a heading `## <name> — <line>`;
+// this word prints them all
+pub const COMMAND_GUIDE_ALL: &str = "all";
+pub const GUIDE_TOPIC_HEADING: &str = "\n## ";
+pub const GUIDE_TOPIC_SEPARATOR: &str = " — ";
 pub const PORT: u16 = 3000;
 // The host sets the port through this environment variable (Azure and others do).
 pub const PORT_ENV: &str = "PORT";

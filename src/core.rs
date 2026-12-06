@@ -15,8 +15,6 @@ pub const SCHEMA: &str = include_str!("../schema.json");
 pub const API: &str = include_str!("../api.json");
 pub const ACCESS: &str = include_str!("../access.json");
 pub const META: &str = include_str!("../meta.json");
-// how a project is built on this version, for the agent that builds it: `electron guide` prints it
-pub const GUIDE: &str = include_str!("../GUIDE.md");
 // Electron's own statements: each a file of the repo's `sql`, under the name one entry of `api.json`
 // gives as its `sql`. They are no files of a project's folder `sql`: the two are apart.
 pub const STATEMENT: [(&str, &str); 3] = [
@@ -494,7 +492,7 @@ mod tests {
     // into every project built from it
     #[test]
     fn the_guide_examples_are_a_project_electron_takes() {
-        let blocks: Vec<&str> = GUIDE.split("```json\n").skip(1).map(|block| block.split("```").next().unwrap()).collect();
+        let blocks: Vec<&str> = crate::guide::GUIDE.split("```json\n").skip(1).map(|block| block.split("```").next().unwrap()).collect();
         let [tables, own_sql, words, reach, changed, in_sql, in_code] = blocks[..] else { panic!("the guide has {} json examples, not 7", blocks.len()) };
         let schema = crate::postgres::schema::read(&schema(tables).unwrap()).unwrap();
         // a partial unique rule, and SQL of the project's own beside an extension it needs

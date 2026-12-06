@@ -12,7 +12,7 @@ use crate::{constant, core, load, postgres, App, AppState};
 pub async fn run(project: Project) {
     // `electron` serves; `electron schema-plan` shows what a start would change in the database and
     // ends; `electron core` prints the four files every project inherits and ends; `electron guide` prints
-    // how a project is built on this version and ends
+    // how a project is built on this version, by topic (`guide.rs`), and ends
     let is_schema_plan = match std::env::args().nth(1).as_deref() {
         None => false,
         Some(constant::COMMAND_SCHEMA_PLAN) => true,
@@ -26,10 +26,13 @@ pub async fn run(project: Project) {
             }
             return;
         }
-        Some(constant::COMMAND_GUIDE) => {
-            println!("{}\n\nElectron {}", core::GUIDE.trim_end(), env!("CARGO_PKG_VERSION"));
-            return;
-        }
+        Some(constant::COMMAND_GUIDE) => match crate::guide::text(std::env::args().nth(2).as_deref()) {
+            Ok(text) => {
+                println!("{text}");
+                return;
+            }
+            Err(problem) => stop(&[problem]),
+        },
         Some(other) => stop(&[format!("'{other}' is not a command: start with no word to serve, with '{}' to see what a start would change in the database, with '{}' to see what every project inherits, or with '{}' to read how a project is built", constant::COMMAND_SCHEMA_PLAN, constant::COMMAND_CORE, constant::COMMAND_GUIDE)]),
     };
     // what the program declared: its settings, its routes in code and its jobs

@@ -6,17 +6,17 @@ A Postgres-first server in Rust: one Postgres database and one server are the wh
 
 | Way | Get it | A project is | Run |
 |---|---|---|---|
-| 1. Try it, or use only its built-ins | `git clone https://github.com/atom36942/electron` | This repo: its root runs as the empty project. A `.env` at the root (the eight settings, GUIDE.md, Settings) | `cargo run --release` in the root |
+| 1. Try it, or use only its built-ins | `git clone https://github.com/atom36942/electron` | This repo: its root runs as the empty project. A `.env` at the root (the eight settings: `electron guide settings`) | `cargo run --release` in the root |
 | 2. A project of files only | `cargo install --git https://github.com/atom36942/electron --tag v5.0.2 electron` | A folder of its own: `.env`, `schema.json`, `api.json`, `access.json`, `meta.json`; `sql/` and `static/` when needed | `electron schema-plan`, then `electron`, in that folder |
 | 3. A project with code | Electron as a library in the project's own `Cargo.toml`, at a tag | Way 2's files, plus `src/` with its routes, jobs and settings (`app_`) in Rust ([example/](example)) | `cargo run --release` in that folder |
 
-Port 3000 (`PORT` for another). Log in on `/page/api` as `admin`, role `1`, with `config_root_user_password`. A project's `AGENTS.md` holds one line: "Run `electron guide` and follow it."
+Port 3000 (`PORT` for another). Log in on `/page/api` as `admin`, role `1`, with `config_root_user_password`. A project's `AGENTS.md` holds one line: "Run `electron guide` and read the topics you need."
 
 ## Where each rule lives
 
 | File | Holds |
 |---|---|
-| [GUIDE.md](GUIDE.md) | Building a project on this version: every file, key, route and rule; packed in the program (`electron guide`). `electron core` prints what every project inherits |
+| [GUIDE.md](GUIDE.md) | Building a project on this version: every file, key, route and rule, one topic each; packed in the program. `electron guide` prints the index, `electron guide <topic>` one topic (`cache`, `rate-limit`, ...), `electron guide all` everything. `electron core` prints what every project inherits |
 | [CHANGELOG.md](CHANGELOG.md) | Every version: what is new, what a project must change, what a caller sees differently |
 | [AGENTS.md](AGENTS.md) | Changing Electron itself: layout, internals, tests (`cargo test --release` in the root, against the root's `.env`, a throwaway database) |
 

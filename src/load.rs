@@ -111,7 +111,7 @@ fn folder() -> Result<Folder, Vec<String>> {
     if differ.is_empty() {
         return Ok(Folder::Electron);
     }
-    Err(vec![format!("this folder holds Electron's own files (the root of its repo), but not all as this program packed them (changed, or not packed: {}). Electron's own files are changed only to change Electron, and building the program packs them (cargo run --release); a project is a folder of its own, holding only what is its own (see 'electron guide', What a project is)", differ.join(", "))])
+    Err(vec![format!("this folder holds Electron's own files (the root of its repo), but not all as this program packed them (changed, or not packed: {}). Electron's own files are changed only to change Electron, and building the program packs them (cargo run --release); a project is a folder of its own, holding only what is its own (see 'electron guide start')", differ.join(", "))])
 }
 
 // Blank lines and lines starting with `#` are skipped. The value is everything after the first
@@ -169,7 +169,7 @@ fn check(pairs: Vec<(String, String)>, declared: &[String]) -> Result<Checked, V
         } else if key.starts_with(ENV_CONSTANT_KEY_PREFIX) {
             errors.push(format!("unknown key '{key}': the constants that may be set are {}", tunable.join(", ")));
         } else if key.starts_with(ENV_APP_KEY_PREFIX) {
-            let known = if declared.is_empty() { "it declares none: a project with settings of its own is started by its own program (see GUIDE.md, Settings of the project's own)".to_string() } else { format!("it declares {}", declared.join(", ")) };
+            let known = if declared.is_empty() { "it declares none: a project with settings of its own is started by its own program (see 'electron guide code')".to_string() } else { format!("it declares {}", declared.join(", ")) };
             errors.push(format!("unknown key '{key}': a setting of the project's own is accepted only when its program declares it (.setting(\"{key}\")), and {known}"));
         } else {
             errors.push(format!("unknown key '{key}': only {} are accepted, and the optional {ENV_CONSTANT_KEY_PREFIX} keys", KEYS.join(", ")));
@@ -517,7 +517,7 @@ mod tests {
             "missing key 'app_region'",
         ]);
         // the files-only program declares none, so it takes none
-        assert_eq!(read("app_storage_key=a\n", &[]).unwrap_err(), ["unknown key 'app_storage_key': a setting of the project's own is accepted only when its program declares it (.setting(\"app_storage_key\")), and it declares none: a project with settings of its own is started by its own program (see GUIDE.md, Settings of the project's own)"]);
+        assert_eq!(read("app_storage_key=a\n", &[]).unwrap_err(), ["unknown key 'app_storage_key': a setting of the project's own is accepted only when its program declares it (.setting(\"app_storage_key\")), and it declares none: a project with settings of its own is started by its own program (see 'electron guide code')"]);
     }
 
     #[test]

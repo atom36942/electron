@@ -281,7 +281,7 @@ pub fn together(written: &[Written], electron: &[String], project: &[String], st
         };
         match route.is_core {
             true if !electron.contains(name) => errors.push(format!("'{}': code '{name}' is not a function of Electron's: router/mod.rs registers each by its name", route.key)),
-            false if !project.contains(name) => errors.push(format!("'{}': code '{name}' is not a route of this program: a project with routes in code is started by its own program, which names each with .route(\"{name}\", ...) (see GUIDE.md, A route in code)", route.key)),
+            false if !project.contains(name) => errors.push(format!("'{}': code '{name}' is not a route of this program: a project with routes in code is started by its own program, which names each with .route(\"{name}\", ...) (see 'electron guide code')", route.key)),
             _ => {}
         }
         if let Some(other) = written[..position].iter().find(|other| is_work_of(other, name, route.is_core)) {
@@ -457,7 +457,7 @@ mod tests {
         assert!(together(&whole, &registered(&["health"]), &registered(&["report_import"]), &[]).is_empty());
         assert_eq!(together(&[route("GET /task/{id}", &sql(&id("id"))), route("PUT /task/{task}", &sql(&id("task")))], &[], &[], &[]), ["'PUT /task/{task}': its path is the path of 'GET /task/{id}' with its values named differently: write the same path the same way"]);
         // an entry whose code no program registered: what the files-only program says of every such entry
-        assert_eq!(together(&whole[..4], &[], &[], &[]), ["'POST /report/import': code 'report_import' is not a route of this program: a project with routes in code is started by its own program, which names each with .route(\"report_import\", ...) (see GUIDE.md, A route in code)"]);
+        assert_eq!(together(&whole[..4], &[], &[], &[]), ["'POST /report/import': code 'report_import' is not a route of this program: a project with routes in code is started by its own program, which names each with .route(\"report_import\", ...) (see 'electron guide code')"]);
         assert_eq!(together(&whole[..3], &[], &registered(&["report_import"]), &[]), ["code route 'report_import' is registered by the program (.route) and no entry of api.json names it: a route is served only with its entry"]);
         assert_eq!(together(&[route("POST /a", &code("same", "{}")), route("POST /b", &code("same", "{}"))], &[], &registered(&["same"]), &[]), ["'POST /b': code 'same' is already the work of 'POST /a': one entry names it"]);
         // the same loop for Electron's own, apart from the project's: a name of one is no name of the other

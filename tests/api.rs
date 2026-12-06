@@ -725,7 +725,7 @@ fn api_file_problems_stop_startup() {
     let (code, message) = own(json!({"sql": null, "code": null, "input": {}, "is_one_row": null}));
     assert!(code == Some(1) && message.contains("'api.json': 'GET /nothing': is not a route of Electron's, so it is the project's own and needs its work: sql (a file of the folder 'sql') or code (a route of the project's program)"), "got: {message}");
     let (code, message) = own(json!({"sql": null, "code": "nothing_read", "input": {}, "is_one_row": null}));
-    assert!(code == Some(1) && message.contains("'api.json': 'GET /nothing': code 'nothing_read' is not a route of this program: a project with routes in code is started by its own program, which names each with .route(\"nothing_read\", ...) (see GUIDE.md, A route in code)"), "got: {message}");
+    assert!(code == Some(1) && message.contains("'api.json': 'GET /nothing': code 'nothing_read' is not a route of this program: a project with routes in code is started by its own program, which names each with .route(\"nothing_read\", ...) (see 'electron guide code')"), "got: {message}");
     // the work of a route of Electron's is Electron's: none of its four keys is a project's to write
     deployment.api(&api_with("GET /health", r#"{"is_active": true, "sql": null, "input": {}}"#));
     let message = deployment.stops(&postgres_url()).1;
@@ -2618,7 +2618,7 @@ fn a_folder_of_electrons_own_files_runs_as_the_empty_project_or_stops_when_chang
     std::fs::write(deployment.folder.join("static/mine.html"), "<p>mine</p>").unwrap();
     std::fs::write(deployment.folder.join("meta.json"), r#"{"label": {}}"#).unwrap();
     let (code, error) = deployment.stops(&postgres_url());
-    assert_eq!((code, error.as_str()), (Some(1), "electron: this folder holds Electron's own files (the root of its repo), but not all as this program packed them (changed, or not packed: meta.json, static/mine.html). Electron's own files are changed only to change Electron, and building the program packs them (cargo run --release); a project is a folder of its own, holding only what is its own (see 'electron guide', What a project is)\n"));
+    assert_eq!((code, error.as_str()), (Some(1), "electron: this folder holds Electron's own files (the root of its repo), but not all as this program packed them (changed, or not packed: meta.json, static/mine.html). Electron's own files are changed only to change Electron, and building the program packs them (cargo run --release); a project is a folder of its own, holding only what is its own (see 'electron guide start')\n"));
     let output = Command::new(env!("CARGO_BIN_EXE_electron")).current_dir(PROJECT).env_clear().arg("core").output().expect("the server binary starts");
     let out = String::from_utf8_lossy(&output.stdout);
     assert!(output.status.code() == Some(0) && out.contains(include_str!("../schema.json").trim_end()), "{out}");
@@ -2646,9 +2646,21 @@ fn the_schema_plan_shows_what_a_start_would_change() {
     assert!(code == Some(0) && out.contains("# schema.json") && out.contains(r#""users": {"#) && out.contains("# api.json") && out.contains(r#""GET /health":"#) && out.contains("# access.json") && out.contains(r#""GET /my/profile":"#), "{out}");
     // and the statement of each of its routes in SQL
     assert!(out.contains("# my_message_send.sql") && out.contains("INSERT INTO message AS m"), "{out}");
-    // `electron guide` prints how a project is built on this version, for the agent that builds it
+    // `electron guide` prints how a project is built on this version, for the agent that builds
+    // it: the head and one line per topic; then a topic, all of it, or the topics when the word is none
+    let version = format!("Electron {}", env!("CARGO_PKG_VERSION"));
     let (code, out, _) = run("guide");
-    assert!(code == Some(0) && out.starts_with("# Building a project on Electron") && out.contains("## Routes (`api.json`)") && out.trim_end().ends_with(&format!("Electron {}", env!("CARGO_PKG_VERSION"))), "{out}");
+    assert!(code == Some(0) && out.starts_with("# Electron guide") && out.contains("\nTopics:\nstart — ") && out.contains("\ncache — answers kept in memory for GET routes\n") && !out.contains("## routes") && out.trim_end().ends_with(&version), "{out}");
+    let guide = |words: &[&str]| {
+        let output = deployment.command(&postgres_url()).args(words).output().expect("the server binary starts");
+        (output.status.code(), String::from_utf8_lossy(&output.stdout).to_string(), String::from_utf8_lossy(&output.stderr).to_string())
+    };
+    let (code, out, _) = guide(&["guide", "cache"]);
+    assert!(code == Some(0) && out.starts_with("## cache — ") && !out.contains("## routes") && out.trim_end().ends_with(&version), "{out}");
+    let (code, out, _) = guide(&["guide", "all"]);
+    assert!(code == Some(0) && out.starts_with("# Electron guide") && out.contains("\n## routes — ") && out.contains("\n## errors — "), "{out}");
+    let (code, _, error) = guide(&["guide", "nothing"]);
+    assert!(code == Some(1) && error.contains("'nothing' is not a topic of the guide: start, settings,"), "{error}");
 }
 
 // A row that belongs to a row of another table (`parent` in schema.json): its column holds that
