@@ -2,6 +2,40 @@
 
 Every version of Electron, the newest first: what is new, what a project must change, and what a caller sees differently. `GUIDE.md` (`electron guide`) and `README.md` describe only the present version.
 
+## 5.1.0 (2026-12-06)
+Security fixes, docs and code for AI readers, and three additions.
+
+**Security**
+- A relation whose `to` column starts no index of the other table is refused (400, naming the index to add): it was looked up once per row, and a few calls could hold every connection.
+- `GET /health` asks Postgres on a connection of its own: a busy pool no longer answers 503.
+- An admin other than the root user gives only permissions it holds, and changes (update, password, username, permissions, role, deactivate, activate, logout) only a user who is not role 1 and holds no permission it lacks (403). Before, the permission to set permissions could give itself all of them.
+- On `user_check_mode: "token"` routes, an access token made before this server ended its user's tokens (logout, deactivation, a password, role or permission change) is refused (401 `token ended: renew it`). Per server process; a restart or another instance falls back to the token's life.
+- One export at a time per caller (429); an export whose caller stops reading for 20 seconds is ended.
+- `pin-project-lite` 0.2.18 (yanked) to 0.2.19.
+
+**New**
+- `electron guide` prints an index; `electron guide <topic>` one topic, `electron guide all` everything. Refusals name the topic to read.
+- `electron format` lays out the four JSON files one item per line; `electron format --check` names the files not in layout. Nothing is checked at start.
+- A relation takes `"as"`, the key its answer is written under: two relations to one table are told apart.
+- Electron's repo starts as the empty project at its root, `.env` there (`tests/project/` is gone).
+
+**Changes a 5.0 project must make**
+
+| Where | Change |
+|---|---|
+| A page reading a relation whose `to` has no index | Add the index the 400 names to `schema.json` |
+| Two relations to one table in one read | Name one with `"as"` (the second was refused) |
+| The four JSON files | None needed; run `electron format` to keep them in layout |
+
+**What a caller sees differently**
+
+| Where | Change |
+|---|---|
+| `take: "row"` of a relation | The newest row found (by the other table's key); it was whichever Postgres found first |
+| A cached answer | The same bytes; one copy is kept (gzip), so about three times more answers fit |
+| Token routes after logout or a change | 401 `token ended: renew it` at once; pages renew on any 401 |
+| A second export at once | 429 |
+
 ## 5.0.2 (2026-12-06)
 - Two servers that start on a new database at the same moment both start: the one that writes the root user second finds it there and goes on. Before, it stopped with `root user cannot be set: ... users_pkey`.
 - No change for a project.

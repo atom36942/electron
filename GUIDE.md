@@ -393,7 +393,7 @@ version = "0.1.0"
 edition = "2021"
 
 [dependencies]
-electron = { git = "https://github.com/atom36942/electron", tag = "v5.0.2" }
+electron = { git = "https://github.com/atom36942/electron", tag = "v5.1.0" }
 
 [profile.release]
 lto = true
@@ -742,7 +742,7 @@ Files only: install the program, copy the files.
 
 ```dockerfile
 FROM rust:1 AS build
-RUN cargo install --locked --git https://github.com/atom36942/electron --tag v5.0.2 --root /out electron
+RUN cargo install --locked --git https://github.com/atom36942/electron --tag v5.1.0 --root /out electron
 
 FROM debian:stable-slim
 COPY --from=build /out/bin/electron /usr/local/bin/electron
