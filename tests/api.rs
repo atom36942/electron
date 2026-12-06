@@ -21,12 +21,30 @@ impl Drop for Server {
     }
 }
 
-fn wait_until_listening(port: u16) {
+// Where a started server's own words go (what it prints when it stops or waits), by its port.
+fn server_said(port: u16) -> std::path::PathBuf {
+    std::env::temp_dir().join(format!("electron-test-{}-{port}.err", std::process::id()))
+}
+
+// A server started for a test: what it prints is kept, so a start that fails says why.
+fn spawn(command: &mut Command, port: u16) -> Server {
+    let said = std::fs::File::create(server_said(port)).expect("the file for the server's words is made");
+    Server(command.env("PORT", port.to_string()).stdout(Stdio::null()).stderr(said).spawn().expect("the server binary starts"))
+}
+
+// Waits until the server listens. One that ended, or did not listen in time, fails the test with
+// what it printed.
+fn wait_until_listening(port: u16, server: &mut Server) {
     let deadline = Instant::now() + Duration::from_secs(START_TIMEOUT_SEC);
+    let said = || std::fs::read_to_string(server_said(port)).unwrap_or_default();
     while TcpStream::connect(("127.0.0.1", port)).is_err() {
-        assert!(Instant::now() < deadline, "the server did not start within {START_TIMEOUT_SEC} seconds: is .env present and Postgres running?");
+        if let Ok(Some(status)) = server.0.try_wait() {
+            panic!("the server on port {port} ended at its start ({status}): {}", said());
+        }
+        assert!(Instant::now() < deadline, "the server on port {port} did not start within {START_TIMEOUT_SEC} seconds: is .env present and Postgres running? It printed: {}", said());
         std::thread::sleep(Duration::from_millis(50));
     }
+    let _ = std::fs::remove_file(server_said(port));
 }
 
 // One request; returns the status code and the body exactly as sent.
@@ -256,9 +274,8 @@ impl Deployment {
 
     // Starts and waits until it listens; it stops when the returned value is dropped.
     fn serve(&self, port: u16) -> Server {
-        let child = self.command(&postgres_url()).env("PORT", port.to_string()).stdout(Stdio::null()).stderr(Stdio::null()).spawn().expect("the server binary starts");
-        let server = Server(child);
-        wait_until_listening(port);
+        let mut server = spawn(&mut self.command(&postgres_url()), port);
+        wait_until_listening(port, &mut server);
         server
     }
 
@@ -277,9 +294,8 @@ impl Deployment {
 #[test]
 fn routes_answer() {
     const PORT: u16 = 8052;
-    let child = Command::new(env!("CARGO_BIN_EXE_electron")).env("PORT", PORT.to_string()).stdout(Stdio::null()).stderr(Stdio::null()).spawn().expect("the server binary starts");
-    let _server = Server(child);
-    wait_until_listening(PORT);
+    let mut _server = spawn(&mut Command::new(env!("CARGO_BIN_EXE_electron")), PORT);
+    wait_until_listening(PORT, &mut _server);
     // what `/` holds is the project's own choice (config_root_page): "ok", or a page
     assert_eq!(request(PORT, "GET", "/").0, 200);
     assert_eq!(request(PORT, "GET", "/health"), (200, r#"{"status":1,"message":"ok"}"#.to_string()));
@@ -312,9 +328,8 @@ fn routes_answer() {
     drop(_server);
     let _changing = ROOT_USER.write().unwrap_or_else(std::sync::PoisonError::into_inner);
     sql("UPDATE users SET password = 'changed' WHERE id = 1");
-    let child = Command::new(env!("CARGO_BIN_EXE_electron")).env("PORT", PORT.to_string()).stdout(Stdio::null()).stderr(Stdio::null()).spawn().expect("the server binary starts");
-    let _server = Server(child);
-    wait_until_listening(PORT);
+    let mut _server = spawn(&mut Command::new(env!("CARGO_BIN_EXE_electron")), PORT);
+    wait_until_listening(PORT, &mut _server);
     assert_eq!(sql(ROOT), ["admin 1 true"]);
 }
 
@@ -904,9 +919,8 @@ fn refused(port: u16, method: &str, path: &str, token: Option<&str>, body: Value
 #[test]
 fn a_user_signs_up_logs_in_and_owns_their_row() {
     const PORT: u16 = 8058;
-    let child = Command::new(env!("CARGO_BIN_EXE_electron")).env("PORT", PORT.to_string()).stdout(Stdio::null()).stderr(Stdio::null()).spawn().expect("the server binary starts");
-    let _server = Server(child);
-    wait_until_listening(PORT);
+    let mut _server = spawn(&mut Command::new(env!("CARGO_BIN_EXE_electron")), PORT);
+    wait_until_listening(PORT, &mut _server);
     let username = format!("electron_test_{}", std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos());
     let user = |password: &str, role: i64| json!({"username": username, "password": password, "role": role});
 
