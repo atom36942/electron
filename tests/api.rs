@@ -1075,13 +1075,23 @@ fn a_user_signs_up_logs_in_and_owns_their_row() {
     // the password: a new one, of the accepted length; afterwards the old one no longer logs in
     assert_eq!(refused(PORT, "PUT", "/my/password-update", Some(&access), json!({"password": "short"})), (400, "password must be 8 to 200 characters".to_string()));
     assert_eq!(refused(PORT, "PUT", "/my/password-update", Some(&access), json!({"password_current": "password-1", "password": "password-2"})), (400, "'password_current' is not accepted".to_string()));
+    // tokens are dated in whole seconds: the change waits into a second after the one `access` was made in
+    let second = || std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_secs();
+    let made = second();
+    while second() == made {
+        std::thread::sleep(Duration::from_millis(20));
+    }
     let (code, pair) = call(PORT, "PUT", "/my/password-update", Some(&access), json!({"password": "password-2"}));
     assert_eq!(code, 200, "{pair}");
+    assert_eq!(refused(PORT, "GET", "/my/profile", Some(&access), Value::Null), (401, "token ended: renew it".to_string()));
     assert_eq!(refused(PORT, "POST", "/login", None, user("password-1", 2)), wrong);
     assert_eq!(call(PORT, "POST", "/login", None, user("password-2", 2)).0, 200);
     // a refresh token made before a password change is refused (the change is moved ahead of the clock tolerance)
     sql(&format!("UPDATE users SET password_changed_at = now() + interval '1 minute' WHERE username = '{username}'"));
     assert_eq!(refused(PORT, "POST", "/token-refresh", Some(&refresh), Value::Null), (401, "password changed: log in again".to_string()));
+
+    // the pair the change answered was made in the second it ended the others, so it is not ended
+    let access = pair["message"]["access_token"].as_str().expect("the change answers a new pair").to_string();
 
     // a deactivated user: no login, no refresh, and no write on their own row, at once; a read with a token that has not ended still answers
     sql(&format!("UPDATE users SET deactivated_at = now(), password_changed_at = NULL WHERE username = '{username}'"));
