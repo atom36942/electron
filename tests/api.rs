@@ -2731,6 +2731,71 @@ fn format_lays_out_the_four_files_and_check_names_those_not_in_layout() {
     assert!(code == Some(1) && error.contains("'--fix' is not a word of 'format'"), "{error}");
 }
 
+// `electron test` runs tests.json on a database it makes beside the one of the settings and drops,
+// whatever the result: the settings' own is never touched.
+#[test]
+fn electron_test_runs_tests_json_on_a_database_of_its_own() {
+    let deployment = Deployment::new("runner");
+    deployment.schema(r#"{"extension": [], "table": {"runner_note": {"column": [{"name": "id", "datatype": "bigint", "is_not_null": true, "default": null, "identity": "always", "old_name": null}, {"name": "name", "datatype": "text", "is_not_null": true, "default": null, "identity": null, "old_name": null}], "primary_key": ["id"], "unique": [], "index": [], "check": [], "parent": [], "is_update_disabled": false, "is_delete_disabled": false}}, "extend": {}, "sql": {}}"#);
+    deployment.access(r#"{"POST /public/object-create/{table}": {"runner_note": {"blocked_column": []}}}"#);
+    let settings = postgres_url_apart("tests");
+    let tests = |text: &str| std::fs::write(deployment.folder.join("tests.json"), text).unwrap();
+    let run = |words: &[&str]| {
+        let output = deployment.command(&settings).arg("test").args(words).output().expect("the server binary starts");
+        (output.status.code(), String::from_utf8_lossy(&output.stdout).to_string(), String::from_utf8_lossy(&output.stderr).to_string())
+    };
+    // what is left of the tests' databases on the server (none, after each run), and of the tests in the settings' own (nothing)
+    let left = || sql("SELECT count(*) FROM pg_database WHERE datname LIKE 'electron_test_electron_agent_tests_%'");
+    let touched = || sql_try_on(&settings, "SELECT count(*) FROM pg_tables WHERE tablename IN ('users', 'runner_note')").unwrap();
+    tests(r#"{
+      "user": {"ravi": {"role": 2, "permissions": []}, "mira": {"role": 3, "permissions": ["PUT /admin/user-update"]}},
+      "test": {
+        "a user is changed by who may": [
+          {"as": "ravi", "call": "GET /my/profile", "query": {}, "body": null, "status": 200, "answer": {"message": {"username": "ravi", "role": 2}}, "keep": {"ravi_id": "message.id"}},
+          {"as": "mira", "call": "PUT /admin/user-update", "query": {}, "body": {"id": "{ravi_id}", "name": "Ravi {ravi_id}"}, "status": 200, "answer": {"message": {"id": "{ravi_id}", "name": "Ravi {ravi_id}"}}, "keep": {}},
+          {"as": "ravi", "call": "PUT /admin/user-update", "query": {}, "body": {"id": "{ravi_id}", "name": "x"}, "status": 403, "answer": {"status": 0, "message": "permission missing"}, "keep": {}},
+          {"as": "admin", "call": "PUT /admin/user-update", "query": {}, "body": {"id": "{ravi_id}", "name": "Ravi"}, "status": 200, "answer": null, "keep": {}}
+        ],
+        "anyone writes a note": [
+          {"as": null, "call": "POST /public/object-create/runner_note", "query": {}, "body": {"name": "a"}, "status": 200, "answer": {"message": {"id": 1}}, "keep": {"note_id": "message.id"}},
+          {"as": null, "call": "POST /public/object-create/runner_note", "query": {}, "body": {"name": "b"}, "status": 200, "answer": {"message": {"id": 2}}, "keep": {}}
+        ],
+        "a token is needed": [
+          {"as": null, "call": "GET /my/profile", "query": {}, "body": null, "status": 200, "answer": null, "keep": {}}
+        ]
+      }
+    }"#);
+    let (code, out, error) = run(&[]);
+    assert_eq!((code, out.as_str(), error.as_str()), (Some(1), "FAIL 'a token is needed' step 1 GET /my/profile: status expected 200, got 401; answer {\"status\":0,\"message\":\"token missing\"}\ntests: 2 passed, 1 failed\n", ""));
+    assert_eq!((left(), touched()), (vec!["0".to_string()], vec!["0".to_string()]));
+    let (code, out, _) = run(&["--json"]);
+    assert_eq!((code, serde_json::from_str::<Value>(&out).unwrap()), (Some(1), json!({"ok": false, "passed": 2, "failed": 1, "failures": [{"test": "a token is needed", "step": 1, "call": "GET /my/profile", "at": "status", "expected": 200, "got": 401, "answer": "{\"status\":0,\"message\":\"token missing\"}"}]})));
+    // an answer that differs is named by its path; all pass is exit 0
+    let text = std::fs::read_to_string(deployment.folder.join("tests.json")).unwrap();
+    tests(&text.replace(r#""answer": {"message": {"id": 2}}"#, r#""answer": {"message": {"id": "{note_id}"}}"#));
+    let (code, out, _) = run(&[]);
+    assert!(code == Some(1) && out.starts_with("FAIL 'anyone writes a note' step 2 POST /public/object-create/runner_note: answer.message.id expected 1, got 2; answer "), "{out}");
+    tests(&text.replace(r#""status": 200, "answer": null, "keep": {}}
+        ]
+      }"#, r#""status": 401, "answer": {"message": "token missing"}, "keep": {}}
+        ]
+      }"#));
+    assert_eq!(run(&[]), (Some(0), "tests: 3 passed, 0 failed\n".to_string(), String::new()));
+    // a wrong file runs nothing, every problem named: exit 2
+    tests(r#"{"user": {"ravi": {"role": 2, "permissions": []}}, "test": {"t": [{"as": "nobody", "call": "GET /nothing", "query": {}, "body": null, "status": 200, "answer": null, "keep": {}, "more": 1}]}}"#);
+    let (code, out, error) = run(&[]);
+    assert_eq!((code, out.as_str(), error.as_str()), (Some(2), "", "electron: 'tests.json': 't': step 1: unknown key 'more'\n"));
+    tests(r#"{"user": {"ravi": {"role": 2, "permissions": []}}, "test": {"t": [{"as": "nobody", "call": "GET /nothing", "query": {}, "body": null, "status": 200, "answer": {"id": "{x}"}, "keep": {}}]}}"#);
+    let (code, out, _) = run(&["--json"]);
+    let problem = |message: &str| json!({"file": "tests.json", "key": "t", "message": format!("step 1: {message}"), "topic": "test"});
+    assert_eq!((code, serde_json::from_str::<Value>(&out).unwrap()), (Some(2), json!({"ok": false, "problems": [problem("'as' must be null, \"admin\" or a user of 'user', got \"nobody\""), problem("'call' GET /nothing is no route of api.json (Electron's or the project's)"), problem("{x} is used and no earlier step keeps 'x'")]})));
+    // without the file, nothing runs
+    std::fs::remove_file(deployment.folder.join("tests.json")).unwrap();
+    let (code, _, error) = run(&[]);
+    assert!(code == Some(2) && error.starts_with("electron: 'tests.json' cannot be read: "), "{error}");
+    assert_eq!((left(), touched()), (vec!["0".to_string()], vec!["0".to_string()]));
+}
+
 // A row that belongs to a row of another table (`parent` in schema.json): its column holds that
 // row's key, a key no row has is refused, and it is removed with the row it belongs to.
 #[test]
@@ -3314,7 +3379,7 @@ fn the_example_project_runs_its_routes_in_code_and_its_job() {
 
     let mut deployment = Deployment::new("example");
     deployment.program = target.join(profile).join("example");
-    for file in ["schema.json", "api.json", "access.json", "meta.json", "sql/note_title.sql"] {
+    for file in ["schema.json", "api.json", "access.json", "meta.json", "tests.json", "sql/note_title.sql"] {
         std::fs::create_dir_all(deployment.folder.join("sql")).unwrap();
         std::fs::copy(PathBuf::from("example").join(file), deployment.folder.join(file)).unwrap();
     }
@@ -3329,6 +3394,9 @@ fn the_example_project_runs_its_routes_in_code_and_its_job() {
     let Output { stdout, stderr, .. } = deployment.command("postgres://localhost:1/nothing").output().unwrap();
     let said = format!("{}{}", String::from_utf8_lossy(&stdout), String::from_utf8_lossy(&stderr));
     assert!(said.contains("electron: app settings read (1): app_note_source\n") && !said.contains(SOURCE), "{said}");
+    // its own tests.json passes, run by its own program on a database of the tests' own
+    let output = deployment.command(&postgres_url()).arg("test").output().unwrap();
+    assert_eq!((output.status.code(), String::from_utf8_lossy(&output.stdout).as_ref()), (Some(0), "tests: 3 passed, 0 failed\n"), "{}", String::from_utf8_lossy(&output.stderr));
     // the closed loop, from both sides: a route the program registered that no entry names stops
     // the start, and so does an entry whose code this program does not have (the program
     // `electron` has none, and takes no setting of a project's own)

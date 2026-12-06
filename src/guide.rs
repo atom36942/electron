@@ -65,8 +65,9 @@ pub fn text(word: Option<&str>) -> Result<String, String> {
 mod tests {
     use super::*;
 
-    // what `electron guide` with no topic may print: about 600 tokens, read before anything else
-    const GUIDE_INDEX_BYTES_MAX: usize = 2400;
+    // what `electron guide` with no topic may print: about 625 tokens, read before anything else
+    // (2400 until `electron test` added a file row and a topic line)
+    const GUIDE_INDEX_BYTES_MAX: usize = 2500;
 
     // every heading is `## <name> — <line>`: a short lowercase name, once, and a line saying what it holds
     #[test]

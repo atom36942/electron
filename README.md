@@ -16,7 +16,7 @@ Port 3000 (`PORT` for another). Log in on `/page/api` as `admin`, role `1`, with
 
 | File | Holds |
 |---|---|
-| [GUIDE.md](GUIDE.md) | Building a project on this version: every file, key, route and rule, one topic each; packed in the program. `electron guide` prints the index, `electron guide <topic>` one topic (`cache`, `rate-limit`, ...), `electron guide all` everything. `electron core` prints what every project inherits; `electron format` lays out the four JSON files (`--check` only fails) |
+| [GUIDE.md](GUIDE.md) | Building a project on this version: every file, key, route and rule, one topic each; packed in the program. `electron guide` prints the index, `electron guide <topic>` one topic (`cache`, `rate-limit`, ...), `electron guide all` everything. `electron core` prints what every project inherits; `electron format` lays out the four JSON files (`--check` only fails); `electron test` runs a project's `tests.json` on a database of its own |
 | [CHANGELOG.md](CHANGELOG.md) | Every version: what is new, what a project must change, what a caller sees differently |
 | [AGENTS.md](AGENTS.md) | Changing Electron itself: layout, internals, tests (`cargo test --release` in the root, against the root's `.env`, a throwaway database) |
 

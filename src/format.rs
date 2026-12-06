@@ -9,10 +9,12 @@
 // - `schema.json`: every object one key per line, down to the lists; a list of objects one item per
 //   line, a list of plain values on its key's line.
 // - `meta.json`: one line per key, `label` one line per table.
+// - `tests.json` (`electron guide test`), laid out too when the folder has one: one line per user,
+//   one line per step of each test.
 
 use serde_json::Value;
 
-use crate::constant::{ACCESS_FILE, API_FILE, META_FILE, META_KEY_LABEL, SCHEMA_FILE};
+use crate::constant::{ACCESS_FILE, API_FILE, META_FILE, META_KEY_LABEL, SCHEMA_FILE, TESTS_FILE};
 
 const INDENT: &str = "  ";
 
@@ -21,6 +23,7 @@ pub enum Layout {
     Routes,
     Schema,
     Meta,
+    Tests,
 }
 
 // the four files, in the order they are read at start
@@ -40,6 +43,7 @@ pub fn layout(text: &str, layout: Layout) -> Result<String, String> {
         }
         Layout::Schema => file.iter().map(|(key, value)| format!("{INDENT}{} {}", key_text(key), schema(value, 1))).collect(),
         Layout::Meta => file.iter().map(|(key, value)| format!("{INDENT}{} {}", key_text(key), if key == META_KEY_LABEL { meta_label(value) } else { compact(value) })).collect(),
+        Layout::Tests => file.iter().map(|(key, value)| format!("{INDENT}{} {}", key_text(key), tests(value))).collect(),
     };
     Ok(format!("{{\n{}\n}}\n", lines.join(",\n")))
 }
@@ -76,13 +80,26 @@ fn meta_label(value: &Value) -> String {
     }
 }
 
+// a key of `tests.json`: one line per user or test, a test's steps one per line
+fn tests(value: &Value) -> String {
+    let (inner, step) = (INDENT.repeat(2), INDENT.repeat(3));
+    match value {
+        Value::Object(map) if !map.is_empty() => format!("{{\n{}\n{INDENT}}}", map.iter().map(|(key, value)| format!("{inner}{} {}", key_text(key), match value {
+            Value::Array(items) if !items.is_empty() => format!("[\n{}\n{inner}]", items.iter().map(|item| format!("{step}{}", compact(item))).collect::<Vec<_>>().join(",\n")),
+            other => compact(other),
+        })).collect::<Vec<_>>().join(",\n")),
+        other => compact(other),
+    }
+}
+
 // `electron format [--check]` in the current folder: every file read and laid out before any is
 // written, so a refused file leaves all four as they were. Answers the files not in layout
 // (rewritten unless `is_check`), or every problem.
 pub fn run(is_check: bool) -> Result<Vec<&'static str>, Vec<String>> {
     let mut problems = Vec::new();
     let mut differ = Vec::new();
-    for (name, kind) in FILES {
+    let tests = std::path::Path::new(TESTS_FILE).exists().then_some((TESTS_FILE, Layout::Tests));
+    for (name, kind) in FILES.into_iter().chain(tests) {
         match std::fs::read_to_string(name) {
             Err(error) => problems.push(format!("{name}: cannot be read ({error})")),
             Ok(text) => match layout(&text, kind) {
@@ -138,6 +155,12 @@ mod tests {
         assert_eq!(holds(r#"{"label": {}}"#, Layout::Meta), "{\n  \"label\": {}\n}\n");
     }
 
+    #[test]
+    fn tests_are_one_line_per_user_and_per_step() {
+        let text = r#"{"user": {"ravi": {"role": 2, "permissions": []}}, "test": {"t": [{"as": null, "call": "GET /health"}, {"as": "ravi"}], "u": []}}"#;
+        assert_eq!(holds(text, Layout::Tests), "{\n  \"user\": {\n    \"ravi\": {\"role\": 2, \"permissions\": []}\n  },\n  \"test\": {\n    \"t\": [\n      {\"as\": null, \"call\": \"GET /health\"},\n      {\"as\": \"ravi\"}\n    ],\n    \"u\": []\n  }\n}\n");
+    }
+
     // what is not one JSON object, or writes a key twice, is refused rather than laid out
     #[test]
     fn what_is_not_one_object_is_refused() {
@@ -155,8 +178,10 @@ mod tests {
             let example = std::fs::read_to_string(std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("example").join(name)).unwrap();
             assert!(layout(&example, *kind).unwrap() == example, "example/{name} is not in layout: run `electron format` in example/");
         }
+        let example = std::fs::read_to_string(std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("example").join(TESTS_FILE)).unwrap();
+        assert!(layout(&example, Layout::Tests).unwrap() == example, "example/{TESTS_FILE} is not in layout: run `electron format` in example/");
         let blocks: Vec<&str> = crate::guide::GUIDE.split("```json\n").skip(1).map(|block| block.split("```").next().unwrap()).collect();
-        let kinds = [Layout::Schema, Layout::Schema, Layout::Meta, Layout::Routes, Layout::Routes, Layout::Routes, Layout::Routes];
+        let kinds = [Layout::Schema, Layout::Schema, Layout::Meta, Layout::Routes, Layout::Routes, Layout::Routes, Layout::Routes, Layout::Tests];
         assert_eq!(blocks.len(), kinds.len());
         for (block, kind) in blocks.iter().zip(kinds) {
             assert_eq!(layout(block, kind).unwrap(), *block);

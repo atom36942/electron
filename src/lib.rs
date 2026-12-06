@@ -15,6 +15,7 @@ mod postgres;
 mod project;
 mod router;
 mod start;
+mod test;
 
 pub use project::{Answer, Call, Failure, Job, Postgres, Project, StatusCode, User};
 // what a project's code touches of these two is the version Electron itself is built with

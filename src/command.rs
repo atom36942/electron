@@ -5,7 +5,7 @@
 
 use serde_json::{json, Value};
 
-use crate::constant::{COMMAND_CORE, COMMAND_FORMAT, COMMAND_FORMAT_CHECK, COMMAND_GUIDE, COMMAND_JSON, COMMAND_SCHEMA_PLAN, ENV_APP_KEY_PREFIX, ENV_CONSTANT_KEY_PREFIX, ENV_FILE, ENV_KEY_PREFIX, API_FILE, API_METHOD};
+use crate::constant::{COMMAND_CORE, COMMAND_FORMAT, COMMAND_FORMAT_CHECK, COMMAND_GUIDE, COMMAND_JSON, COMMAND_SCHEMA_PLAN, COMMAND_TEST, ENV_APP_KEY_PREFIX, ENV_CONSTANT_KEY_PREFIX, ENV_FILE, ENV_KEY_PREFIX, API_FILE, API_METHOD};
 
 // What a start was asked to do.
 pub enum Word {
@@ -14,6 +14,7 @@ pub enum Word {
     Core(Option<String>),
     Guide(Option<String>),
     Format { is_check: bool },
+    Test,
 }
 
 // The words after the program's name, `--json` left out (it may stand anywhere).
@@ -41,7 +42,8 @@ pub fn read() -> Result<Word, String> {
             Some(COMMAND_FORMAT_CHECK) => (Word::Format { is_check: true }, more(COMMAND_FORMAT, 2, "it takes one word at most")),
             Some(other) => return Err(format!("'{other}' is not a word of '{COMMAND_FORMAT}': none to lay out the four files, or '{COMMAND_FORMAT_CHECK}' to change nothing and fail when one is not in layout")),
         },
-        Some(other) => return Err(format!("'{other}' is not a command: start with no word to serve, with '{COMMAND_SCHEMA_PLAN}' to see what a start would change in the database, with '{COMMAND_CORE}' to see what every project inherits, with '{COMMAND_GUIDE}' to read how a project is built, or with '{COMMAND_FORMAT}' to lay out the four JSON files")),
+        Some(COMMAND_TEST) => (Word::Test, more(COMMAND_TEST, 1, "it takes none")),
+        Some(other) => return Err(format!("'{other}' is not a command: start with no word to serve, with '{COMMAND_SCHEMA_PLAN}' to see what a start would change in the database, with '{COMMAND_CORE}' to see what every project inherits, with '{COMMAND_GUIDE}' to read how a project is built, with '{COMMAND_FORMAT}' to lay out the four JSON files, or with '{COMMAND_TEST}' to run the project's tests.json")),
     };
     if let Some(extra) = extra {
         return Err(extra);
@@ -107,8 +109,12 @@ pub fn core(word: Option<&str>) -> Result<String, String> {
 
 const CORE_ROUTES: &str = "routes";
 
-// A line the program says as it goes: on stdout, or on stderr when stdout is kept for the JSON answer.
+// A line the program says as it goes: on stdout, or on stderr when stdout is kept for the JSON
+// answer; never under `electron test`, whose output is its results.
 pub fn say(line: &str) {
+    if words().first().is_some_and(|word| word == COMMAND_TEST) {
+        return;
+    }
     if is_json() {
         eprintln!("electron: {line}");
     } else {
@@ -123,6 +129,11 @@ pub fn answer(value: &Value) {
 
 // Prints every problem, one per line (with `--json`, one object), and ends the process.
 pub fn stop(messages: &[String]) -> ! {
+    stop_with(messages, STOP_EXIT_CODE)
+}
+
+// The same, ending with this exit code.
+pub fn stop_with(messages: &[String], code: i32) -> ! {
     if is_json() {
         answer(&refused(&messages.iter().map(|message| Problem::read(message)).collect::<Vec<_>>()));
     } else {
@@ -130,8 +141,11 @@ pub fn stop(messages: &[String]) -> ! {
             eprintln!("electron: {message}");
         }
     }
-    std::process::exit(1)
+    std::process::exit(code)
 }
+
+// what a refused command ends with
+const STOP_EXIT_CODE: i32 = 1;
 
 // What a refused command answers with `--json`.
 pub fn refused(problems: &[Problem]) -> Value {

@@ -10,6 +10,7 @@ use crate::command::{self, say, stop, Word};
 use crate::{constant, load, postgres, App, AppState};
 
 // The whole start, in the order of AGENTS.md "Startup"; it returns when the server has stopped.
+// `electron test` runs the same start on a database of its own (`test.rs`).
 pub async fn run(project: Project) {
     // `electron` serves; `electron schema-plan` shows what a start would change in the database and
     // ends; `electron core` prints the four files every project inherits and ends; `electron guide` prints
@@ -38,129 +39,158 @@ pub async fn run(project: Project) {
             format(is_check);
             return;
         }
+        Ok(Word::Test) => std::process::exit(crate::test::run(project).await),
     };
-    // what the program declared: its settings, its routes in code and its jobs
+    let read = read(project).unwrap_or_else(|errors| stop(&errors));
+    let (pool, health) = connect(&read.loaded.config).await.unwrap_or_else(|errors| stop(&errors));
+    if is_schema_plan {
+        plan(&pool, &read.loaded.postgres_schema).await;
+        return;
+    }
+    let port = port_read();
+    let ready = prepare(read, pool, health, port).await.unwrap_or_else(|errors| stop(&errors));
+    let listener = match tokio::net::TcpListener::bind((constant::BIND_ADDRESS, port)).await {
+        Ok(listener) => listener,
+        Err(error) => stop(&[format!("port {port} cannot be opened: {error}")]),
+    };
+    say(&format!("listening on port {port}"));
+    if command::is_json() {
+        command::answer(&serde_json::json!({"ok": true, "port": port}));
+    }
+    // asked to stop: Ctrl+C, or the host's signal
+    serve_until(ready, listener, stop_asked(), true).await;
+}
+
+// What step 1 reads: the program's declarations, the settings and the four files, the static files.
+pub struct Read {
+    pub loaded: load::Loaded,
+    registered: Vec<(String, crate::project::Handler)>,
+    job: Vec<(String, u64, crate::project::JobHandler)>,
+    functions: Vec<(&'static str, crate::project::Handler)>,
+    pages: page::Pages,
+}
+
+// 1. What the program declared (its settings, its routes in code and its jobs), the settings and
+// the four files, and the static files; each said as it is read.
+pub fn read(project: Project) -> Result<Read, Vec<String>> {
     let problems = project.problems();
     if !problems.is_empty() {
-        stop(&problems);
+        return Err(problems);
     }
     let Project { setting: declared, route: registered, job } = project;
     let code: Vec<String> = registered.iter().map(|(name, _)| name.clone()).collect();
     // Electron's own functions, registered by name as the project's are
     let functions = router::electron();
     let electron_code: Vec<String> = functions.iter().map(|(name, _)| name.to_string()).collect();
-    // 1. the settings
-    let load::Loaded { config, setting, tuned, tuned_changed, source, folder, postgres_schema, meta, api, access, route, signup_role } = match load::read(&load::Declared { setting: &declared, code: &code, electron: &electron_code }) {
-        Ok(loaded) => loaded,
-        Err(errors) => stop(&errors),
-    };
+    let loaded = load::read(&load::Declared { setting: &declared, code: &code, electron: &electron_code })?;
     // the tunable constants, before anything reads one (the static files below are the first)
-    constant::tune(tuned);
+    constant::tune(loaded.tuned);
     // the static files: Electron's three pages, packed inside, and the project's folder `static`
     // (in Electron's repo that folder is the packed pages themselves: `load::Folder`)
     const HTML: &str = "text/html; charset=utf-8";
     let electron = vec![(openapi::PAGE_NAME, response::Kept::new(openapi::PAGE, HTML)), (pgweb::PAGE_NAME, response::Kept::new(pgweb::PAGE, HTML)), (monitor::PAGE_NAME, response::Kept::new(monitor::PAGE, HTML))];
-    let static_folder = match folder {
+    let static_folder = match loaded.folder {
         load::Folder::Project => Some(std::path::Path::new(constant::STATIC_FOLDER)),
         load::Folder::Electron => None,
     };
-    let page::Pages { page, file, name: page_name } = match page::read(static_folder, electron) {
-        Ok(pages) => pages,
-        Err(errors) => stop(&errors),
-    };
-    if config.config_root_page != constant::ROOT_PAGE_NONE && !page_name.contains(&config.config_root_page) {
-        stop(&[format!("'config_root_page' must be {} or a page ({}); got '{}'", constant::ROOT_PAGE_NONE, page_name.join(", "), config.config_root_page)]);
+    let pages = page::read(static_folder, electron)?;
+    let config = &loaded.config;
+    if config.config_root_page != constant::ROOT_PAGE_NONE && !pages.name.contains(&config.config_root_page) {
+        return Err(vec![format!("'config_root_page' must be {} or a page ({}); got '{}'", constant::ROOT_PAGE_NONE, pages.name.join(", "), config.config_root_page)]);
     }
-    match source {
+    match loaded.source {
         load::Source::File => say(&format!("settings read from {}", constant::ENV_FILE)),
         load::Source::Environment => say(&format!("settings read from the environment (no {} file)", constant::ENV_FILE)),
     }
-    if let load::Folder::Electron = folder {
+    if let load::Folder::Electron = loaded.folder {
         say("the root of Electron's repo, its files as packed: run as the empty project");
     }
     // a setting of the project's own is named, never shown
-    if !setting.is_empty() {
-        say(&format!("app settings read ({}): {}", setting.len(), declared.join(", ")));
+    if !loaded.setting.is_empty() {
+        say(&format!("app settings read ({}): {}", loaded.setting.len(), declared.join(", ")));
     }
     say(&format!("config_is_read_only={}", config.config_is_read_only));
-    say(&format!("{} read (tables: {})", constant::SCHEMA_FILE, postgres_schema.table.len()));
-    say(&format!("{} read (routes: {})", constant::API_FILE, api.len()));
-    say(&format!("{} read (routes: {})", constant::ACCESS_FILE, access.len()));
-    say(&format!("{} read (keys: {})", constant::META_FILE, meta.len()));
+    say(&format!("{} read (tables: {})", constant::SCHEMA_FILE, loaded.postgres_schema.table.len()));
+    say(&format!("{} read (routes: {})", constant::API_FILE, loaded.api.len()));
+    say(&format!("{} read (routes: {})", constant::ACCESS_FILE, loaded.access.len()));
+    say(&format!("{} read (keys: {})", constant::META_FILE, loaded.meta.len()));
     say(&format!("config_signup_role={}", config.config_signup_role));
     say(&format!("config_is_behind_proxy={}", config.config_is_behind_proxy));
     say(&format!("config_cors_origin={}", config.config_cors_origin));
     // a constant is said only when it is not its default
-    tuned_changed.iter().for_each(|changed| say(changed));
-    // checked when the settings were read
-    let cors = middleware::Cors::read(&config.config_cors_origin).unwrap_or(middleware::Cors::None);
+    loaded.tuned_changed.iter().for_each(|changed| say(changed));
+    Ok(Read { loaded, registered, job, functions, pages })
+}
 
-    // 2. postgres
-    let pool = match postgres::pool_create(&config.config_postgres_url, config.config_is_read_only, constant::tuned().postgres_pool_size_max, true) {
-        Ok(pool) => pool,
-        Err(error) => stop(&[format!("'config_postgres_url' is {error}")]),
-    };
-    if let Err(error) = postgres::ping(&pool).await {
-        stop(&[error]);
-    }
-    let health = match postgres::pool_create(&config.config_postgres_url, config.config_is_read_only, constant::POSTGRES_HEALTH_POOL_SIZE, true) {
-        Ok(health) => health,
-        Err(error) => stop(&[format!("'config_postgres_url' is {error}")]),
-    };
+// 2. Postgres: the pool, asked once, and the pool of `GET /health` apart from it.
+pub async fn connect(config: &crate::config::Config) -> Result<(deadpool_postgres::Pool, deadpool_postgres::Pool), Vec<String>> {
+    let pool = postgres::pool_create(&config.config_postgres_url, config.config_is_read_only, constant::tuned().postgres_pool_size_max, true).map_err(|error| vec![format!("'config_postgres_url' is {error}")])?;
+    postgres::ping(&pool).await.map_err(|error| vec![error])?;
+    let health = postgres::pool_create(&config.config_postgres_url, config.config_is_read_only, constant::POSTGRES_HEALTH_POOL_SIZE, true).map_err(|error| vec![format!("'config_postgres_url' is {error}")])?;
     say("postgres connected");
-    if is_schema_plan {
-        let (changed, statements) = match migrate::preview(&pool, &postgres_schema).await {
-            Ok(plan) => plan,
-            Err(errors) => stop(&errors),
-        };
-        // the file's own SQL is no change of the plan: it runs at every start, after everything above
-        let sql: Vec<(&String, String)> = postgres_schema.sql.iter().map(|(name, statement)| (name, statement.split_whitespace().collect::<Vec<_>>().join(" "))).collect();
-        if command::is_json() {
-            command::answer(&serde_json::json!({"ok": true, "changes": changed, "statements": statements, "sql": sql.iter().map(|(name, statement)| serde_json::json!({"name": name, "statement": statement})).collect::<Vec<_>>()}));
-            return;
-        }
-        if changed.is_empty() {
-            say("schema plan: nothing to change");
-        } else {
-            say(&format!("schema plan: a start would change {} (nothing is applied now):", changed.len()));
-            changed.iter().for_each(|change| println!("  {change}"));
-            say("schema plan: the SQL it would run:");
-            statements.iter().for_each(|statement| println!("  {statement};"));
-        }
-        if !sql.is_empty() {
-            say(&format!("schema plan: 'sql' of {} runs after that, at every start, in this order (not tried here: a start says what Postgres refuses):", constant::SCHEMA_FILE));
-            sql.iter().for_each(|(name, statement)| println!("  {name}: {statement}"));
-        }
+    Ok((pool, health))
+}
+
+// `electron schema-plan`: what a start would change in the database, applying nothing.
+async fn plan(pool: &deadpool_postgres::Pool, postgres_schema: &crate::postgres::schema::Schema) {
+    let (changed, statements) = match migrate::preview(pool, postgres_schema).await {
+        Ok(plan) => plan,
+        Err(errors) => stop(&errors),
+    };
+    // the file's own SQL is no change of the plan: it runs at every start, after everything above
+    let sql: Vec<(&String, String)> = postgres_schema.sql.iter().map(|(name, statement)| (name, statement.split_whitespace().collect::<Vec<_>>().join(" "))).collect();
+    if command::is_json() {
+        command::answer(&serde_json::json!({"ok": true, "changes": changed, "statements": statements, "sql": sql.iter().map(|(name, statement)| serde_json::json!({"name": name, "statement": statement})).collect::<Vec<_>>()}));
         return;
     }
+    if changed.is_empty() {
+        say("schema plan: nothing to change");
+    } else {
+        say(&format!("schema plan: a start would change {} (nothing is applied now):", changed.len()));
+        changed.iter().for_each(|change| println!("  {change}"));
+        say("schema plan: the SQL it would run:");
+        statements.iter().for_each(|statement| println!("  {statement};"));
+    }
+    if !sql.is_empty() {
+        say(&format!("schema plan: 'sql' of {} runs after that, at every start, in this order (not tried here: a start says what Postgres refuses):", constant::SCHEMA_FILE));
+        sql.iter().for_each(|(name, statement)| println!("  {name}: {statement}"));
+    }
+}
 
+// A server ready to listen: what every request shares, its router, and the jobs to start.
+pub struct Ready {
+    pub app: App,
+    router: axum::Router,
+    job: Vec<(String, u64, crate::project::JobHandler)>,
+}
+
+// 3 to 5, and what serving needs: the schema, the root user, the routes made ready, the shared
+// state with its timers. `port` is the one the server will listen on (PgWeb names it).
+pub async fn prepare(read: Read, pool: deadpool_postgres::Pool, health: deadpool_postgres::Pool, port: u16) -> Result<Ready, Vec<String>> {
+    let Read { loaded, registered, job, functions, pages } = read;
+    let load::Loaded { config, setting, postgres_schema, meta, api, access, route, signup_role, .. } = loaded;
+    let page::Pages { page, file, name: page_name } = pages;
+    // checked when the settings were read
+    let cors = middleware::Cors::read(&config.config_cors_origin).unwrap_or(middleware::Cors::None);
     // 3. the schema: applied, or on a read replica only checked
     if config.config_is_read_only {
-        if let Err(errors) = migrate::verify(&pool, &postgres_schema).await {
-            stop(&errors);
-        }
+        migrate::verify(&pool, &postgres_schema).await?;
         say("postgres schema checked, nothing applied (config_is_read_only=true)");
     } else {
-        match migrate::apply(&pool, &postgres_schema).await {
-            Ok(changed) if changed.is_empty() => say("postgres schema applied, nothing to change"),
-            Ok(changed) => say(&format!("postgres schema applied, changed: {}", changed.join(", "))),
-            Err(errors) => stop(&errors),
+        match migrate::apply(&pool, &postgres_schema).await? {
+            changed if changed.is_empty() => say("postgres schema applied, nothing to change"),
+            changed => say(&format!("postgres schema applied, changed: {}", changed.join(", "))),
         }
         // 4. the root user
         if postgres_schema.control.is_root_user_set {
-            match users::root_set(&pool, &config.config_root_user_password, &middleware::permission_ids(&api)).await {
-                Ok(done) => say(&format!("root user {done}")),
-                Err(error) => stop(&[error]),
-            }
+            let done = users::root_set(&pool, &config.config_root_user_password, &middleware::permission_ids(&api)).await.map_err(|error| vec![error])?;
+            say(&format!("root user {done}"));
         }
     }
 
     // 5. the routes, Electron's and the project's own: each takes its function, and each
     // statement is read and prepared, so a wrong one stops here
-    let route = match function::route::prepare(&pool, route, functions.into_iter().map(|(name, handler)| (name.to_string(), handler)).collect(), registered.into_iter().collect()).await {
-        Ok(route) => route,
-        Err(errors) => stop(&errors),
-    };
+    let route = function::route::prepare(&pool, route, functions.into_iter().map(|(name, handler)| (name.to_string(), handler)).collect(), registered.into_iter().collect()).await?;
     let own = route.iter().filter(|ready| !ready.route.is_core).count();
     if own > 0 {
         say(&format!("the project's own routes are ready: {own}"));
@@ -168,7 +198,6 @@ pub async fn run(project: Project) {
 
     // 6. serve
     users::prepare();
-    let port = port_read();
     let read: std::collections::HashMap<&'static str, read::Tables> = access::ROUTE.iter().filter(|route| route.is_engine_read()).map(|route| (route.key, access::read_tables(&access, &postgres_schema, route.key))).collect();
     let write = object::writables(&access, &postgres_schema);
     // what Electron says itself, then `meta.json` whole: the labels and the project's own keys
@@ -196,19 +225,16 @@ pub async fn run(project: Project) {
         buffer::flush_start(app.clone());
     }
     let router = router::create(app.clone(), route);
-    let listener = match tokio::net::TcpListener::bind((constant::BIND_ADDRESS, port)).await {
-        Ok(listener) => listener,
-        Err(error) => stop(&[format!("port {port} cannot be opened: {error}")]),
-    };
-    say(&format!("listening on port {port}"));
-    if command::is_json() {
-        command::answer(&serde_json::json!({"ok": true, "port": port}));
-    }
-    // the project's jobs: only where the database can be written
-    let jobs = function::job::start(&app, if app.config.config_is_read_only { Vec::new() } else { job });
-    // asked to stop (Ctrl+C, or the host's signal): no job starts a new run, requests in progress
-    // finish, a run in progress has what is left of the same time, then the waiting log lines are written
-    let asked = serve(listener, router, || jobs.stop()).await;
+    Ok(Ready { app, router, job })
+}
+
+// Serves until `until` ends: the project's jobs too when `is_job` (and the database can be
+// written). Then no job starts a new run, requests in progress finish, a run in progress has what
+// is left of the same time, and the waiting rows and log lines are written.
+pub async fn serve_until(ready: Ready, listener: tokio::net::TcpListener, until: impl std::future::Future<Output = ()>, is_job: bool) {
+    let Ready { app, router, job } = ready;
+    let jobs = function::job::start(&app, if app.config.config_is_read_only || !is_job { Vec::new() } else { job });
+    let asked = serve(listener, router, until, || jobs.stop()).await;
     jobs.finish(asked + std::time::Duration::from_secs(constant::SHUTDOWN_WAIT_SEC)).await;
     if !app.config.config_is_read_only {
         buffer::flush_last(&app.pool, &app.buffer).await;
@@ -242,15 +268,15 @@ fn format(is_check: bool) {
 // them, and an idle one does not hold the server open when it is asked to stop. Asked to stop,
 // no new connection is taken, the requests in progress finish, and whatever is still open after
 // SHUTDOWN_WAIT_SEC is closed.
-// `asked`: called once when the server is asked to stop. Answers when that was.
-async fn serve(listener: tokio::net::TcpListener, router: axum::Router, asked: impl FnOnce()) -> tokio::time::Instant {
+// `until`: ends when the server is to stop; `asked` is called then, once. Answers when that was.
+async fn serve(listener: tokio::net::TcpListener, router: axum::Router, until: impl std::future::Future<Output = ()>, asked: impl FnOnce()) -> tokio::time::Instant {
     use hyper_util::rt::{TokioIo, TokioTimer};
     use tower_service::Service;
     // HTTP/1.1, which is what a browser, a tool and a proxy in front all speak to a server without TLS of its own
     let mut builder = hyper::server::conn::http1::Builder::new();
     builder.timer(TokioTimer::new()).header_read_timeout(std::time::Duration::from_secs(constant::CONNECTION_IDLE_SEC));
     let graceful = hyper_util::server::graceful::GracefulShutdown::new();
-    let mut stopping = std::pin::pin!(stop_asked());
+    let mut stopping = std::pin::pin!(until);
     loop {
         let (stream, address) = tokio::select! {
             accepted = listener.accept() => match accepted {

@@ -493,7 +493,7 @@ mod tests {
     #[test]
     fn the_guide_examples_are_a_project_electron_takes() {
         let blocks: Vec<&str> = crate::guide::GUIDE.split("```json\n").skip(1).map(|block| block.split("```").next().unwrap()).collect();
-        let [tables, own_sql, words, reach, changed, in_sql, in_code] = blocks[..] else { panic!("the guide has {} json examples, not 7", blocks.len()) };
+        let [tables, own_sql, words, reach, changed, in_sql, in_code, tests] = blocks[..] else { panic!("the guide has {} json examples, not 8", blocks.len()) };
         let schema = crate::postgres::schema::read(&schema(tables).unwrap()).unwrap();
         // a partial unique rule, and SQL of the project's own beside an extension it needs
         assert_eq!(schema.table["task"].unique[0].only.as_deref(), Some("deactivated_at IS NULL"));
@@ -513,5 +513,8 @@ mod tests {
         let Ok((api, route)) = crate::load::api_read(in_code, &keys, &["report_import".to_string()]) else { panic!("the guide's route in code is refused") };
         let file = route.iter().find(|written| written.route.key == "POST /report/import").is_some_and(|written| written.route.input.body == crate::router::input::Body::File);
         assert!(api["POST /report/import"].code.as_deref() == Some("report_import") && file);
+        // the tests call the routes in SQL above and Electron's own
+        let Ok((api, _)) = crate::load::api_read(in_sql, &keys, &[]) else { panic!("the guide's routes in SQL are refused") };
+        assert_eq!(crate::test::parse_count(tests, &api), Ok((1, 2)));
     }
 }

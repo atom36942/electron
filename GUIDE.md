@@ -11,6 +11,7 @@ Electron is a Postgres-first HTTP server in Rust: one database and one server ar
 | `sql/` | Routes in SQL, optional (`sql`) |
 | `static/` | Pages, optional (`static`) |
 | `Cargo.toml`, `src/` | Only with code (`code`) |
+| `tests.json` | Tests, optional (`test`) |
 
 `electron guide <topic>` prints one topic, `electron guide all` everything. Start with `start`.
 
@@ -40,12 +41,12 @@ Rules:
 - Electron's routes first, then a route in SQL, then code (`electron guide routes`).
 - Every key of every file is written, even empty (`null`, `false`, `[]`, `{}`). An unknown, missing or repeated key (at any depth) stops the start. The four JSON files always exist.
 - Never change what Electron holds (its tables' columns, guards, a route's work or id); what is missing is asked of Electron and comes with a version. `electron core` output is read, never copied: a `schema.json` that is Electron's own stops the start.
-- Anything wrong stops the start, named, all problems at once. Files are read only at start. Commands: `schema-plan`, `guide`, `core`, `format`; any other word stops. `--json`: `electron guide errors`.
+- Anything wrong stops the start, named, all problems at once. Files are read only at start. Commands: `schema-plan`, `guide`, `core`, `format`, `test`; any other word stops. `--json`: `electron guide errors`.
 - The four JSON files are always in `electron format` layout (one route, column, index, label table per line, as the examples here): run it after editing; `electron format --check` changes nothing and fails naming the files not in it. Values and key order are kept; a file that is not JSON is refused. Never checked at start.
 - Names (tables, columns, checks, `sql` entries and files, inputs, `code`, settings, jobs): lowercase letters, digits, `_`, starting with a letter; tables, columns, checks 63 characters at most.
 - Users are deactivated, never deleted. `users` and `log_api` are never written through an object route.
 - Try things on a throwaway local database, never a real one.
-- The folder may hold other folders and files of its own (`docs/`, `data/`): Electron reads only `.env`, the four JSON files, `sql/` and `static/`, and ignores the rest.
+- The folder may hold other folders and files of its own (`docs/`, `data/`): a start reads only `.env`, the four JSON files, `sql/` and `static/`, and ignores the rest; `tests.json` is read only by `electron test`.
 - Files at run time: a route in SQL cannot read one (it runs in Postgres). Without code, data needed at run time goes into a table (a CSV through `POST /admin/object-import-create/{table}`, `electron guide write`), public files into `static/`; private files need code (`electron guide code`).
 
 ## settings — `.env`: the eight settings, the port, tunable constants
@@ -798,6 +799,48 @@ From 4.x to 5.0.0 no project file changes, except:
 
 Nothing a program used changed. What callers of Electron's routes see differently, and earlier versions: `CHANGELOG.md` (https://github.com/atom36942/electron/blob/main/CHANGELOG.md).
 
+## test — `tests.json`: routes called as written, on a database of their own
+`electron test` (with code: `cargo run --release -- test`) proves the project works without a script: it calls the routes as `tests.json` writes and checks each answer.
+
+Safety: it never touches the database `.env` names. It makes one of its own on the same server (`electron_test_<database>_<16 hex>`, from the server's `postgres` database), starts the project there in its own process on a free port of 127.0.0.1, runs the tests and drops that database at the end, also when the start is refused, a test panics or Ctrl+C stops it. A server where the `.env` user cannot create a database (a hosted production one) stops it: point `.env` at a local Postgres. The tests' database is written whatever `config_is_read_only` says; jobs do not run.
+
+```json
+{
+  "user": {
+    "ravi": {"role": 2, "permissions": []}
+  },
+  "test": {
+    "a task is closed once": [
+      {"as": "ravi", "call": "POST /my/object-create/task", "query": {}, "body": {"title": "Call back"}, "status": 200, "answer": {"status": 1}, "keep": {"task_id": "message.id"}},
+      {"as": "ravi", "call": "PUT /task/{task_id}/close", "query": {}, "body": {"note": "done"}, "status": 200, "answer": {"message": {"id": "{task_id}", "status": 2}}, "keep": {}},
+      {"as": "ravi", "call": "PUT /task/{task_id}/close", "query": {}, "body": {"note": "again"}, "status": 409, "answer": {"message": "the task is already closed"}, "keep": {}},
+      {"as": "ravi", "call": "GET /task/summary", "query": {"status": 2}, "body": null, "status": 200, "answer": {"message": [{"status": 2, "count": 1}]}, "keep": {}}
+    ],
+    "no summary without a token": [
+      {"as": null, "call": "GET /task/summary", "query": {}, "body": null, "status": 401, "answer": {"message": "token missing"}, "keep": {}}
+    ]
+  }
+}
+```
+
+| Key | Value |
+|---|---|
+| `user` | Users made before the tests, by name (the username; not `admin`): `role` 2 to 32767, `permissions` the keys of `is_permission` routes. `{}` for none |
+| `test` | Tests by name, run in file order on one database (a test sees what earlier ones wrote); each a list of steps, run in order until one fails |
+| `as` | `null` (no token), `"admin"` (the root user) or a user's name: the step sends an access token made as a login now would (role and permissions as stored) |
+| `call` | `METHOD /path` of a route of `api.json` (Electron's or the project's); a route taking a file is not callable |
+| `query` | Query string values (texts, numbers, booleans); `{}` for none |
+| `body` | The JSON body; `null` for none (always on GET and DELETE) |
+| `status` | The HTTP code expected |
+| `answer` | The whole answer (`{"status", "message"}`) expected, or `null` not to check: an object holds at least its keys written, a list exactly as many items, each as written; anything else equal |
+| `keep` | Names to paths in the answer (`"message.id"`, `"message.0.id"`): later steps of the test use them as `{task_id}` in `call`, `query`, `body`, `answer`. A text that is only `{name}` is the kept value as it is (a number stays one); inside a text, its text. `{}` for none |
+
+- Every key is written; checked before anything runs, all problems at once (unknown or missing key, a user named twice, a call that is no route, a `{name}` no earlier step keeps): exit 2.
+- Rate limits hold as served: all calls come from one address.
+- Output: one line per failed test (`FAIL '<test>' step 2 PUT /task/7/close: status expected 200, got 409; answer {...}`; `at` is `status`, `answer.<path>`, `keep.<name>`, `as` or `call`), then `tests: 4 passed, 1 failed`. With `--json`: `{"ok": false, "passed": 4, "failed": 1, "failures": [{"test", "step", "call", "at", "expected", "got", "answer"}]}`; a run that could not start, as `electron guide errors`.
+- Exit code: 0 all passed, 1 any failed, 2 could not run.
+- `electron format` lays out `tests.json` too: one line per user and per step.
+
 ## errors — the answer's shape; what is refused, by status code
 Every answer is `{"status": 1, "message": ...}`, or `{"status": 0, "message": "<why>"}` with the HTTP code. Every route answers Postgres's refusals the same way (in code through `Failure::postgres`); a refusal caused by the caller or the schema is never a 500.
 
@@ -823,7 +866,7 @@ Every answer is `{"status": 1, "message": ...}`, or `{"status": 0, "message": "<
 | 504 | `the database took too long and the statement was stopped: narrow the request` | A statement past 30 seconds (a group past 5) |
 | 500 | `something went wrong` | Server or schema fault; the server output has Postgres's code, words, detail, rule |
 
-On the command line a refused command prints `electron: <problem>` lines on stderr and exits 1. With `--json` (anywhere among the words; a start, `schema-plan`, `format`) stdout is one JSON object, exit codes the same:
+On the command line a refused command prints `electron: <problem>` lines on stderr and exits 1. With `--json` (anywhere among the words; a start, `schema-plan`, `format`, `test`) stdout is one JSON object, exit codes the same:
 
 | Case | stdout |
 |---|---|
@@ -831,3 +874,4 @@ On the command line a refused command prints `electron: <problem>` lines on stde
 | A start that listens | `{"ok": true, "port": 3000}`; its other lines on stderr |
 | `schema-plan` | `{"ok": true, "changes": ["table task"], "statements": ["CREATE TABLE ..."], "sql": [{"name": "seed", "statement": "..."}]}` |
 | `format` | `{"ok": true, "laid_out": ["api.json"]}`; with `--check` each file not in layout is a problem, `laid_out` empty when none |
+| `test` | `electron guide test` |

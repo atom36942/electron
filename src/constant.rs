@@ -32,6 +32,7 @@ macro_rules! tunable {
     ($($name:ident $field:ident: $kind:ty = $default:literal, $min:literal, $max:literal, $unit:literal;)*) => {
         pub const TUNABLE: &[Tunable] = &[$(Tunable { name: stringify!($name), default: $default, min: $min, max: $max, unit: $unit }),*];
 
+        #[derive(Clone, Copy)]
         pub struct Tuned {
             $(pub $field: $kind),*
         }
@@ -111,18 +112,35 @@ pub const COMMAND_SCHEMA_PLAN: &str = "schema-plan";
 pub const COMMAND_CORE: &str = "core";
 pub const COMMAND_GUIDE: &str = "guide";
 pub const COMMAND_FORMAT: &str = "format";
+pub const COMMAND_TEST: &str = "test";
 // `electron format` with this word changes nothing: it fails when a file is not in layout
 pub const COMMAND_FORMAT_CHECK: &str = "--check";
 // the guide's topic that says the layout (a file not in it is a problem of that topic, not the file's)
 pub const FORMAT_TOPIC: &str = "start";
 // with this word, anywhere, a command that an agent reads answers one JSON object on stdout
-// (`command.rs`): a start, `schema-plan`, `format`
+// (`command.rs`): a start, `schema-plan`, `format`, `test`
 pub const COMMAND_JSON: &str = "--json";
 // `electron guide` by topic: each topic of `GUIDE.md` starts at a heading `## <name> — <line>`;
 // this word prints them all
 pub const COMMAND_GUIDE_ALL: &str = "all";
 pub const GUIDE_TOPIC_HEADING: &str = "\n## ";
 pub const GUIDE_TOPIC_SEPARATOR: &str = " — ";
+// `electron test` (`test.rs`): the file it reads (never read by a start), the prefix of the
+// database it makes beside the one of `.env` and drops at the end (`<prefix><database>_<16 hex>`,
+// at most Postgres's 63-byte name), the server's database it makes and drops it from, the address
+// it serves on, how long a call may take, how much of an answer a failure shows, the length of a
+// test user's generated password, and its exit codes
+pub const TESTS_FILE: &str = "tests.json";
+pub const TEST_DATABASE_PREFIX: &str = "electron_test_";
+pub const TEST_DATABASE_NAME_BYTES_MAX: usize = 63;
+pub const TEST_MAINTENANCE_DATABASE: &str = "postgres";
+pub const TEST_BIND_ADDRESS: &str = "127.0.0.1";
+pub const TEST_CALL_TIMEOUT_SEC: u64 = 60;
+pub const TEST_ANSWER_SHOWN_CHARS_MAX: usize = 200;
+pub const TEST_PASSWORD_BYTES: usize = 16;
+pub const TEST_EXIT_PASSED: i32 = 0;
+pub const TEST_EXIT_FAILED: i32 = 1;
+pub const TEST_EXIT_NOT_RUN: i32 = 2;
 pub const PORT: u16 = 3000;
 // The host sets the port through this environment variable (Azure and others do).
 pub const PORT_ENV: &str = "PORT";
