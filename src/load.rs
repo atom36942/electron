@@ -7,15 +7,15 @@ use crate::constant::{Tunable, Tuned, ACCESS_FILE, CACHE_TTL_SEC_MAX, API_FILE, 
 use crate::router::middleware::{Api, Entry, UserCheckMode};
 use crate::postgres::schema::{self, Schema};
 
-const KEY_POSTGRES_URL: &str = "config_postgres_url";
-const KEY_TOKEN_SECRET_KEY: &str = "config_token_secret_key";
-const KEY_ROOT_USER_PASSWORD: &str = "config_root_user_password";
-const KEY_IS_READ_ONLY: &str = "config_is_read_only";
-const KEY_SIGNUP_ROLE: &str = "config_signup_role";
-const KEY_IS_BEHIND_PROXY: &str = "config_is_behind_proxy";
-const KEY_CORS_ORIGIN: &str = "config_cors_origin";
-const KEY_ROOT_PAGE: &str = "config_root_page";
-const KEYS: [&str; 8] = [KEY_POSTGRES_URL, KEY_TOKEN_SECRET_KEY, KEY_ROOT_USER_PASSWORD, KEY_IS_READ_ONLY, KEY_SIGNUP_ROLE, KEY_IS_BEHIND_PROXY, KEY_CORS_ORIGIN, KEY_ROOT_PAGE];
+pub const KEY_POSTGRES_URL: &str = "config_postgres_url";
+pub const KEY_TOKEN_SECRET_KEY: &str = "config_token_secret_key";
+pub const KEY_ROOT_USER_PASSWORD: &str = "config_root_user_password";
+pub const KEY_IS_READ_ONLY: &str = "config_is_read_only";
+pub const KEY_SIGNUP_ROLE: &str = "config_signup_role";
+pub const KEY_IS_BEHIND_PROXY: &str = "config_is_behind_proxy";
+pub const KEY_CORS_ORIGIN: &str = "config_cors_origin";
+pub const KEY_ROOT_PAGE: &str = "config_root_page";
+pub const KEYS: [&str; 8] = [KEY_POSTGRES_URL, KEY_TOKEN_SECRET_KEY, KEY_ROOT_USER_PASSWORD, KEY_IS_READ_ONLY, KEY_SIGNUP_ROLE, KEY_IS_BEHIND_PROXY, KEY_CORS_ORIGIN, KEY_ROOT_PAGE];
 
 // One source, never both: the `.env` file in the folder Electron is started from; only when that
 // file does not exist, the process environment (how a host such as Azure passes settings).
@@ -377,6 +377,13 @@ fn api_check(api: &Api) -> Vec<String> {
 #[cfg(test)]
 pub fn repo_routes() -> Vec<crate::function::route::Written> {
     api_read(crate::core::EMPTY_API, &crate::router::electron_names(), &[]).expect("the empty project's api.json is accepted").1
+}
+
+// A `.env` text read and checked as a start reads it, with no setting of a program's own: for the
+// tests of what `electron new` writes.
+#[cfg(test)]
+pub fn settings_checked(text: &str) -> Result<Config, Vec<String>> {
+    check(file_pairs(text)?, &[]).map(|checked| checked.config)
 }
 
 #[cfg(test)]

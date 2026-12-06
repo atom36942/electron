@@ -15,7 +15,8 @@ pub async fn run(project: Project) {
     // `electron` serves; `electron schema-plan` shows what a start would change in the database and
     // ends; `electron core` prints the four files every project inherits and ends; `electron guide` prints
     // how a project is built on this version, by topic (`guide.rs`), and ends; `electron format` lays
-    // out the folder's four files (`format.rs`), or with `--check` only fails when one is not, and ends.
+    // out the folder's four files (`format.rs`), or with `--check` only fails when one is not, and ends;
+    // `electron new <folder>` makes a project of files only there (`new.rs`) and ends.
     // With `--json` a start, a plan and `format` answer one JSON object on stdout (`command.rs`)
     let is_schema_plan = match command::read() {
         Err(problem) => stop(&[problem]),
@@ -40,6 +41,10 @@ pub async fn run(project: Project) {
             return;
         }
         Ok(Word::Test) => std::process::exit(crate::test::run(project).await),
+        Ok(Word::New { folder, postgres_url }) => {
+            new(&folder, postgres_url.as_deref());
+            return;
+        }
     };
     let read = read(project).unwrap_or_else(|errors| stop(&errors));
     let (pool, health) = connect(&read.loaded.config).await.unwrap_or_else(|errors| stop(&errors));
@@ -261,6 +266,21 @@ fn format(is_check: bool) {
         (false, false) if differ.is_empty() => say("the four files are in layout"),
         (false, false) => say(&format!("laid out: {}", differ.join(", "))),
     }
+}
+
+// `electron new`: the files written, named (never what `.env` holds), and the commands that follow.
+fn new(folder: &str, postgres_url: Option<&str>) {
+    let made = crate::new::run(folder, postgres_url).unwrap_or_else(|problem| stop(&[problem]));
+    if command::is_json() {
+        command::answer(&serde_json::json!({"ok": true, "folder": made.folder, "files": made.files}));
+        return;
+    }
+    say(&format!("made {}: {}", made.folder, made.files.join(", ")));
+    match &made.database {
+        Some(database) => say(&format!("{}: config_postgres_url is the local database '{database}', named after the folder (another: '{} <url>'); config_token_secret_key and config_root_user_password generated, read them there", constant::ENV_FILE, constant::COMMAND_NEW_POSTGRES_URL)),
+        None => say(&format!("{}: config_postgres_url as given; config_token_secret_key and config_root_user_password generated, read them there", constant::ENV_FILE)),
+    }
+    say(&format!("next: {}", crate::new::next(&made).join(", then ")));
 }
 
 // Every connection is served by itself. One that sends no request within CONNECTION_IDLE_SEC is

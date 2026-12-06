@@ -2796,6 +2796,49 @@ fn electron_test_runs_tests_json_on_a_database_of_its_own() {
     assert_eq!((left(), touched()), (vec!["0".to_string()], vec!["0".to_string()]));
 }
 
+// `electron new` makes a project of files only in a new folder: it starts at once, its tests pass,
+// its files are in layout, and nothing secret is printed; a folder holding anything is refused.
+#[test]
+fn electron_new_makes_a_project_that_starts_at_once() {
+    const PORT: u16 = 8097;
+    let place = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("new");
+    let _ = std::fs::remove_dir_all(&place);
+    std::fs::create_dir_all(&place).unwrap();
+    let run = |folder: &std::path::Path, words: &[&str]| {
+        let output = Command::new(env!("CARGO_BIN_EXE_electron")).current_dir(folder).env_clear().args(words).output().expect("the server binary starts");
+        (output.status.code(), String::from_utf8_lossy(&output.stdout).to_string(), String::from_utf8_lossy(&output.stderr).to_string())
+    };
+    let files = ".env, schema.json, meta.json, api.json, access.json, tests.json, AGENTS.md, .gitignore, Dockerfile";
+    // on a database apart: the new project's root password is its own
+    let (code, out, error) = run(&place, &["new", "shop", "--postgres-url", &postgres_url_apart("new")]);
+    assert_eq!((code, error.as_str()), (Some(0), ""), "{out}");
+    assert_eq!(out, format!("electron: made shop: {files}\nelectron: .env: config_postgres_url as given; config_token_secret_key and config_root_user_password generated, read them there\nelectron: next: cd shop, then electron schema-plan, then electron\n"));
+    let folder = place.join("shop");
+    let env = std::fs::read_to_string(folder.join(".env")).unwrap();
+    for key in ["config_token_secret_key", "config_root_user_password"] {
+        let value = env.lines().find_map(|line| line.strip_prefix(&format!("{key}="))).unwrap();
+        assert!(value.len() >= 16 && !out.contains(value), "{key} is generated and never printed");
+    }
+    let mut server = spawn(Command::new(env!("CARGO_BIN_EXE_electron")).current_dir(&folder).env_clear(), PORT);
+    wait_until_listening(PORT, &mut server);
+    assert_eq!(request(PORT, "GET", "/health"), (200, r#"{"status":1,"message":"ok"}"#.to_string()));
+    assert_eq!(request(PORT, "GET", "/").0, 200);
+    drop(server);
+    assert_eq!(run(&folder, &["test"]), (Some(0), "tests: 1 passed, 0 failed\n".to_string(), String::new()));
+    assert_eq!(run(&folder, &["format", "--check"]).0, Some(0));
+    // nothing is written into a folder that holds anything
+    let (code, _, error) = run(&place, &["new", "shop"]);
+    assert_eq!((code, error.as_str()), (Some(1), "electron: 'shop' is not empty: a project is made in a new folder (or an empty one), so nothing there is overwritten\n"));
+    // without a URL, the local database named after the folder, made first
+    let (code, out, _) = run(&place, &["new", "My-Shop"]);
+    assert!(code == Some(0) && out.contains("config_postgres_url is the local database 'my_shop'") && out.ends_with("electron: next: cd My-Shop, then createdb my_shop, then electron schema-plan, then electron\n"), "{out}");
+    assert!(std::fs::read_to_string(place.join("My-Shop").join(".env")).unwrap().starts_with("config_postgres_url=postgresql://localhost/my_shop\n"));
+    let (code, out, _) = run(&place, &["--json", "new", "other"]);
+    assert_eq!((code, serde_json::from_str::<Value>(&out).unwrap()), (Some(0), json!({"ok": true, "folder": "other", "files": files.split(", ").collect::<Vec<_>>()})));
+    let (code, _, error) = run(&place, &["new", "x", "--postgres-url"]);
+    assert!(code == Some(1) && error.contains("'new' takes a new folder, then '--postgres-url <url>'"), "{error}");
+}
+
 // A row that belongs to a row of another table (`parent` in schema.json): its column holds that
 // row's key, a key no row has is refused, and it is removed with the row it belongs to.
 #[test]

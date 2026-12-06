@@ -5,7 +5,7 @@
 
 use serde_json::{json, Value};
 
-use crate::constant::{COMMAND_CORE, COMMAND_FORMAT, COMMAND_FORMAT_CHECK, COMMAND_GUIDE, COMMAND_JSON, COMMAND_SCHEMA_PLAN, COMMAND_TEST, ENV_APP_KEY_PREFIX, ENV_CONSTANT_KEY_PREFIX, ENV_FILE, ENV_KEY_PREFIX, API_FILE, API_METHOD};
+use crate::constant::{COMMAND_CORE, COMMAND_FORMAT, COMMAND_FORMAT_CHECK, COMMAND_GUIDE, COMMAND_JSON, COMMAND_NEW, COMMAND_NEW_POSTGRES_URL, COMMAND_SCHEMA_PLAN, COMMAND_TEST, ENV_APP_KEY_PREFIX, ENV_CONSTANT_KEY_PREFIX, ENV_FILE, ENV_KEY_PREFIX, API_FILE, API_METHOD};
 
 // What a start was asked to do.
 pub enum Word {
@@ -15,6 +15,7 @@ pub enum Word {
     Guide(Option<String>),
     Format { is_check: bool },
     Test,
+    New { folder: String, postgres_url: Option<String> },
 }
 
 // The words after the program's name, `--json` left out (it may stand anywhere).
@@ -43,7 +44,19 @@ pub fn read() -> Result<Word, String> {
             Some(other) => return Err(format!("'{other}' is not a word of '{COMMAND_FORMAT}': none to lay out the four files, or '{COMMAND_FORMAT_CHECK}' to change nothing and fail when one is not in layout")),
         },
         Some(COMMAND_TEST) => (Word::Test, more(COMMAND_TEST, 1, "it takes none")),
-        Some(other) => return Err(format!("'{other}' is not a command: start with no word to serve, with '{COMMAND_SCHEMA_PLAN}' to see what a start would change in the database, with '{COMMAND_CORE}' to see what every project inherits, with '{COMMAND_GUIDE}' to read how a project is built, with '{COMMAND_FORMAT}' to lay out the four JSON files, or with '{COMMAND_TEST}' to run the project's tests.json")),
+        Some(COMMAND_NEW) => {
+            let usage = format!("'{COMMAND_NEW}' takes a new folder, then '{COMMAND_NEW_POSTGRES_URL} <url>' when the database is not the local one named after the folder");
+            let Some(folder) = words.get(1).filter(|folder| !folder.starts_with('-')) else { return Err(usage) };
+            match words.get(2).map(String::as_str) {
+                None => (Word::New { folder: folder.clone(), postgres_url: None }, None),
+                Some(COMMAND_NEW_POSTGRES_URL) => match words.get(3) {
+                    Some(url) => (Word::New { folder: folder.clone(), postgres_url: Some(url.clone()) }, more(COMMAND_NEW, 4, &usage)),
+                    None => return Err(usage),
+                },
+                Some(_) => (Word::New { folder: folder.clone(), postgres_url: None }, more(COMMAND_NEW, 2, &usage)),
+            }
+        }
+        Some(other) => return Err(format!("'{other}' is not a command: start with no word to serve, with '{COMMAND_SCHEMA_PLAN}' to see what a start would change in the database, with '{COMMAND_CORE}' to see what every project inherits, with '{COMMAND_GUIDE}' to read how a project is built, with '{COMMAND_FORMAT}' to lay out the four JSON files, with '{COMMAND_TEST}' to run the project's tests.json, or with '{COMMAND_NEW} <folder>' to make a project")),
     };
     if let Some(extra) = extra {
         return Err(extra);

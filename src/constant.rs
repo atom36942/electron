@@ -113,12 +113,16 @@ pub const COMMAND_CORE: &str = "core";
 pub const COMMAND_GUIDE: &str = "guide";
 pub const COMMAND_FORMAT: &str = "format";
 pub const COMMAND_TEST: &str = "test";
+// `electron new <folder>` makes a project instead (`new.rs`); with this word and a URL after the
+// folder, the URL is its `config_postgres_url`
+pub const COMMAND_NEW: &str = "new";
+pub const COMMAND_NEW_POSTGRES_URL: &str = "--postgres-url";
 // `electron format` with this word changes nothing: it fails when a file is not in layout
 pub const COMMAND_FORMAT_CHECK: &str = "--check";
 // the guide's topic that says the layout (a file not in it is a problem of that topic, not the file's)
 pub const FORMAT_TOPIC: &str = "start";
 // with this word, anywhere, a command that an agent reads answers one JSON object on stdout
-// (`command.rs`): a start, `schema-plan`, `format`, `test`
+// (`command.rs`): a start, `schema-plan`, `format`, `test`, `new`
 pub const COMMAND_JSON: &str = "--json";
 // `electron guide` by topic: each topic of `GUIDE.md` starts at a heading `## <name> — <line>`;
 // this word prints them all
@@ -141,6 +145,12 @@ pub const TEST_PASSWORD_BYTES: usize = 16;
 pub const TEST_EXIT_PASSED: i32 = 0;
 pub const TEST_EXIT_FAILED: i32 = 1;
 pub const TEST_EXIT_NOT_RUN: i32 = 2;
+// `electron new` (`new.rs`): without `--postgres-url`, the database is a local one named after the
+// folder, on this server; the generated secrets are this many random bytes, written as hex (two
+// characters a byte, so each is at least the least length its setting takes: a test holds it)
+pub const NEW_POSTGRES_SERVER: &str = "postgresql://localhost";
+pub const NEW_TOKEN_SECRET_KEY_BYTES: usize = 32;
+pub const NEW_ROOT_USER_PASSWORD_BYTES: usize = 16;
 pub const PORT: u16 = 3000;
 // The host sets the port through this environment variable (Azure and others do).
 pub const PORT_ENV: &str = "PORT";
