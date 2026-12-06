@@ -145,6 +145,9 @@ pub const TEST_PASSWORD_BYTES: usize = 16;
 pub const TEST_EXIT_PASSED: i32 = 0;
 pub const TEST_EXIT_FAILED: i32 = 1;
 pub const TEST_EXIT_NOT_RUN: i32 = 2;
+// the hosts `electron test` runs on (`test::local`), with a unix socket's path and no host: it makes
+// and drops databases on the server, which must never be a hosted one
+pub const TEST_LOCAL_HOST: [&str; 3] = ["localhost", "127.0.0.1", "::1"];
 // `electron new` (`new.rs`): without `--postgres-url`, the database is a local one named after the
 // folder, on this server; the generated secrets are this many random bytes, written as hex (two
 // characters a byte, so each is at least the least length its setting takes: a test holds it)

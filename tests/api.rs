@@ -2789,6 +2789,10 @@ fn electron_test_runs_tests_json_on_a_database_of_its_own() {
     let (code, out, _) = run(&["--json"]);
     let problem = |message: &str| json!({"file": "tests.json", "key": "t", "message": format!("step 1: {message}"), "topic": "test"});
     assert_eq!((code, serde_json::from_str::<Value>(&out).unwrap()), (Some(2), json!({"ok": false, "problems": [problem("'as' must be null, \"admin\" or a user of 'user', got \"nobody\""), problem("'call' GET /nothing is no route of api.json (Electron's or the project's)"), problem("{x} is used and no earlier step keeps 'x'")]})));
+    // never on a hosted server, which it would make and drop databases on: nothing is tried there
+    tests(&text);
+    let hosted = deployment.command("postgres://someone:secret@db.example.com:5432/shop?sslmode=require").arg("test").output().expect("the server binary starts");
+    assert_eq!((hosted.status.code(), String::from_utf8_lossy(&hosted.stdout).as_ref(), String::from_utf8_lossy(&hosted.stderr).as_ref()), (Some(2), "", "electron: 'config_postgres_url' names the host 'db.example.com': electron test makes and drops databases on its server, so it runs only on a local Postgres (localhost, 127.0.0.1, ::1, or a unix socket), never a hosted one: point .env at a local server (see 'electron guide test')\n"));
     // without the file, nothing runs
     std::fs::remove_file(deployment.folder.join("tests.json")).unwrap();
     let (code, _, error) = run(&[]);

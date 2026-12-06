@@ -11,7 +11,7 @@ use serde_json::{json, Map, Value};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
 use crate::command::{self, stop_with};
-use crate::constant::{API_METHOD, ROOT_USER_ID, ROOT_USER_ROLE, ROOT_USER_USERNAME, ROUTE_FILE, TESTS_FILE, TEST_ANSWER_SHOWN_CHARS_MAX, TEST_BIND_ADDRESS, TEST_CALL_TIMEOUT_SEC, TEST_DATABASE_NAME_BYTES_MAX, TEST_DATABASE_PREFIX, TEST_EXIT_FAILED, TEST_EXIT_NOT_RUN, TEST_EXIT_PASSED, TEST_MAINTENANCE_DATABASE, TEST_PASSWORD_BYTES};
+use crate::constant::{API_METHOD, ROOT_USER_ID, ROOT_USER_ROLE, ROOT_USER_USERNAME, ROUTE_FILE, TESTS_FILE, TEST_ANSWER_SHOWN_CHARS_MAX, TEST_BIND_ADDRESS, TEST_CALL_TIMEOUT_SEC, TEST_DATABASE_NAME_BYTES_MAX, TEST_DATABASE_PREFIX, TEST_EXIT_FAILED, TEST_LOCAL_HOST, TEST_EXIT_NOT_RUN, TEST_EXIT_PASSED, TEST_MAINTENANCE_DATABASE, TEST_PASSWORD_BYTES};
 use crate::project::Project;
 use crate::router::middleware::Api;
 
@@ -68,6 +68,7 @@ pub async fn run(project: Project) -> i32 {
     let text = std::fs::read_to_string(TESTS_FILE).unwrap_or_else(|error| not_run(vec![format!("'{TESTS_FILE}' cannot be read: {error} (see 'electron guide test')")]));
     let mut read = crate::start::read(project).unwrap_or_else(|problems| not_run(problems));
     let tests = parse(&text, &read.loaded.api).unwrap_or_else(|problems| not_run(problems.into_iter().map(|problem| format!("'{TESTS_FILE}': {problem}")).collect()));
+    local(&read.loaded.config.config_postgres_url).unwrap_or_else(|problem| not_run(vec![problem]));
     let (url, name, maintenance) = throwaway(&read.loaded.config.config_postgres_url).unwrap_or_else(|problem| not_run(vec![problem]));
     if let Err(problem) = database(&maintenance, &format!("CREATE DATABASE \"{name}\"")).await {
         not_run(vec![format!("the tests need a database of their own on the server of 'config_postgres_url', and it cannot be made ({problem}): point .env at a local Postgres server where its user may create databases (see 'electron guide test')")]);
@@ -124,6 +125,47 @@ fn panic_text(error: tokio::task::JoinError) -> String {
         Ok(panic) => panic.downcast_ref::<String>().cloned().or_else(|| panic.downcast_ref::<&str>().map(|text| text.to_string())).unwrap_or_else(|| "a panic".to_string()),
         Err(error) => error.to_string(),
     }
+}
+
+// Only a local server: the run makes and drops databases on it, which must never happen on a hosted
+// (production) one, whatever its user may do. Every host the URL names, in its address or as
+// `host`/`hostaddr` after `?`, is `TEST_LOCAL_HOST`, a unix socket's folder (`/tmp`, `%2Ftmp`) or none.
+fn local(postgres_url: &str) -> Result<(), String> {
+    let refused = |what: &str| format!("'config_postgres_url' {what}: electron test makes and drops databases on its server, so it runs only on a local Postgres ({}, or a unix socket), never a hosted one: point .env at a local server (see 'electron guide test')", TEST_LOCAL_HOST.join(", "));
+    // never shown: a URL that cannot be read may hold its password anywhere
+    let Some((_, rest)) = postgres_url.split_once("://") else { return Err(refused("is no URL whose host can be read")) };
+    let (address, options) = rest.split_once('?').map_or((rest, ""), |(address, options)| (address, options));
+    let authority = address.split('/').next().unwrap_or_default();
+    let hosts = authority.rsplit_once('@').map_or(authority, |(_, hosts)| hosts);
+    let mut named: Vec<String> = hosts.split(',').map(|host| match host.strip_prefix('[') {
+        Some(bracketed) => bracketed.split(']').next().unwrap_or_default().to_string(),
+        None => host.split(':').next().unwrap_or_default().to_string(),
+    }).collect();
+    named.extend(options.split('&').filter_map(|pair| pair.split_once('=')).filter(|(key, _)| ["host", "hostaddr"].contains(key)).flat_map(|(_, value)| value.split(',').map(str::to_string)));
+    match named.iter().map(|host| decoded(host)).find(|host| !(host.is_empty() || host.starts_with('/') || TEST_LOCAL_HOST.contains(&host.as_str()))) {
+        Some(host) => Err(refused(&format!("names the host '{host}'"))),
+        None => Ok(()),
+    }
+}
+
+// a part of a URL with its `%XX` written back as the bytes they stand for
+fn decoded(text: &str) -> String {
+    let bytes = text.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut at = 0;
+    while at < bytes.len() {
+        match (bytes[at], text.get(at + 1..at + 3).and_then(|hex| u8::from_str_radix(hex, 16).ok())) {
+            (b'%', Some(byte)) => {
+                out.push(byte);
+                at += 3;
+            }
+            (byte, _) => {
+                out.push(byte);
+                at += 1;
+            }
+        }
+    }
+    String::from_utf8_lossy(&out).into_owned()
 }
 
 // The URL of the tests' own database, its name, and the URL of the server's maintenance database
@@ -622,6 +664,18 @@ mod tests {
         assert_eq!(maintenance, "postgresql://user:secret@localhost:5432/postgres?sslmode=disable");
         assert!(throwaway(&format!("postgres://localhost/{}", "a".repeat(80))).unwrap().1.len() <= TEST_DATABASE_NAME_BYTES_MAX);
         assert!(throwaway("postgres://localhost").is_err() && throwaway("postgres://localhost/").is_err());
+    }
+
+    // only on a local server: it makes and drops databases there
+    #[test]
+    fn only_a_local_server_is_tested_on() {
+        for url in ["postgres://localhost/shop", "postgresql://u:p@127.0.0.1:5432/shop?sslmode=disable", "postgres://u@[::1]:5432/shop", "postgres://%2Ftmp/shop", "postgres:///shop", "postgres://u@/shop?host=/var/run/postgresql", "postgres://localhost,127.0.0.1:5433/shop"] {
+            assert_eq!(local(url), Ok(()), "{url}");
+        }
+        for (url, host) in [("postgres://u:p@db.example.com:5432/shop?sslmode=require", "db.example.com"), ("postgres://10.0.0.5/shop", "10.0.0.5"), ("postgres://localhost,db.example.com/shop", "db.example.com"), ("postgres://localhost/shop?host=db.example.com", "db.example.com"), ("postgres://[2001:db8::1]/shop", "2001:db8::1"), ("postgres://localhost/shop?hostaddr=10.1.2.3", "10.1.2.3"), ("postgres://local%68ost.example.com/shop", "localhost.example.com")] {
+            assert_eq!(local(url), Err(format!("'config_postgres_url' names the host '{host}': electron test makes and drops databases on its server, so it runs only on a local Postgres (localhost, 127.0.0.1, ::1, or a unix socket), never a hosted one: point .env at a local server (see 'electron guide test')")), "{url}");
+        }
+        assert!(local("host=localhost password=secret dbname=shop").unwrap_err().starts_with("'config_postgres_url' is no URL whose host can be read: "));
     }
 
     #[test]
