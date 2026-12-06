@@ -475,7 +475,8 @@ mod tests {
         assert_eq!(api["POST /signup"].rate_limit.map(|rate_limit| rate_limit.limit), Some(5));
         let Ok((api, route)) = crate::load::api_read(in_sql, &keys, &[]) else { panic!("the guide's routes in SQL are refused") };
         assert_eq!((api["GET /task/summary"].id, api["PUT /task/{id}/close"].sql.as_deref(), route.iter().filter(|written| !written.route.is_core).count()), (1000, Some("task_close"), 2));
-        let Ok((api, _)) = crate::load::api_read(in_code, &keys, &["report_import".to_string()]) else { panic!("the guide's route in code is refused") };
-        assert!(api["POST /report/import"].code.as_deref() == Some("report_import") && api["POST /report/import"].takes_file());
+        let Ok((api, route)) = crate::load::api_read(in_code, &keys, &["report_import".to_string()]) else { panic!("the guide's route in code is refused") };
+        let file = route.iter().find(|written| written.route.key == "POST /report/import").is_some_and(|written| written.route.input.body == crate::router::input::Body::File);
+        assert!(api["POST /report/import"].code.as_deref() == Some("report_import") && file);
     }
 }

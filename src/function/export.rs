@@ -25,10 +25,7 @@ pub async fn csv(pool: &Pool, copy_sql: String, name: &str, is_callers_sql: bool
     let Ok(turn) = EXPORTING.clone().try_acquire_owned() else {
         return Err(Failure::new(StatusCode::SERVICE_UNAVAILABLE, format!("{EXPORT_CONCURRENT_MAX} exports are running, the most at once: try again shortly")));
     };
-    let client = pool.get().await.map_err(|error| {
-        eprintln!("electron: export: {error}");
-        Failure::new(StatusCode::SERVICE_UNAVAILABLE, "postgres cannot be reached")
-    })?;
+    let client = pool.get().await.map_err(|error| Failure::unreachable("export", error))?;
     // The rows are passed on by a task that owns the connection; a small queue keeps a slow
     // download from collecting the result in memory.
     let (sender, mut receiver) = mpsc::channel::<Result<Bytes, Failure>>(EXPORT_QUEUE_CHUNKS);

@@ -143,8 +143,8 @@ pub async fn run(project: Project) {
     // 6. serve
     users::prepare();
     let port = port_read();
-    let read: std::collections::HashMap<&'static str, read::Tables> = access::READ_ROUTE.iter().map(|(route, users_only)| (*route, access::read_tables(&access, &postgres_schema, route, *users_only))).collect();
-    let write = object::writables(&access, &postgres_schema, &access::WRITE_ROUTE);
+    let read: std::collections::HashMap<&'static str, read::Tables> = access::ROUTE.iter().filter(|route| route.is_engine_read()).map(|route| (route.key, access::read_tables(&access, &postgres_schema, route.key))).collect();
+    let write = object::writables(&access, &postgres_schema);
     // what Electron says itself, then `meta.json` whole: the labels and the project's own keys
     let mut said = serde_json::Map::new();
     said.insert("version".to_string(), env!("CARGO_PKG_VERSION").into());
@@ -158,7 +158,7 @@ pub async fn run(project: Project) {
     let openapi = response::Kept::new(openapi::document(&route.iter().map(|ready| &*ready.route).collect::<Vec<_>>(), &api, &openapi::tables(&read, &write), &page_name, &open), "application/json");
     let app: App = Arc::new(AppState { config, setting, job: job.iter().map(|(name, _, _)| name.clone()).collect(), buffer: buffer::Buffer::new(), shared: postgres::Shared::new(pool.clone()), pool, pgweb: pgweb::Pgweb::new(port), api, signup_role, openapi, info, page, file, rate_limit_counters: middleware::RateLimitCounters::new(), log: log::Buffer::new(), read, users, write, cache: cache::Store::new(constant::CACHE_BYTES_MAX, constant::CACHE_ANSWER_BYTES_MAX), cors, started: std::time::Instant::now(), memory: monitor::MemoryHistory::default() });
     monitor::memory_sample_start(app.clone());
-    middleware::rate_limit_cleanup_start(app.clone());
+    middleware::ended_cleanup_start(app.clone());
     // the log is written and cleaned only where the database can be written
     if !app.config.config_is_read_only && app.api.values().any(|entry| entry.is_log) {
         log::flush_start(app.clone());

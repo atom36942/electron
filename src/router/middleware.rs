@@ -4,20 +4,21 @@
 
 use std::collections::{BTreeMap, HashMap};
 use std::net::{IpAddr, SocketAddr};
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant, SystemTime};
 
-use axum::extract::{ConnectInfo, MatchedPath, Request, State};
+use axum::extract::{ConnectInfo, Request, State};
 use axum::http::{header, HeaderMap, Method, StatusCode};
 use axum::middleware::Next;
 use axum::response::{IntoResponse, Response};
 use futures_util::FutureExt;
 use serde::{Deserialize, Serialize};
 
-use crate::constant::{tuned, IMPORT_BODY_BYTES_MAX, MB_BYTES, ROUTE_FILE, API_METHOD, CACHE_HEADER, CACHE_HEADER_HIT, CORS_ALLOW_HEADER, CORS_EXPOSE_HEADER, CORS_MAX_AGE_SEC, CORS_ORIGIN_ANY, CORS_ORIGIN_NONE, PROXY_ADDRESS_HEADER, RATE_LIMIT_CLEANUP_SEC, REQUEST_BODY_BYTES_MAX, PAGE_CONTENT_POLICY, REQUEST_ID_HEADER, SECURITY_HEADER, REFUSAL_BYTES_MAX, REQUEST_TIMEOUT_SEC};
+use crate::constant::{API_METHOD, CACHE_HEADER, CACHE_HEADER_HIT, CORS_ALLOW_HEADER, CORS_EXPOSE_HEADER, CORS_MAX_AGE_SEC, CORS_ORIGIN_ANY, CORS_ORIGIN_NONE, PROXY_ADDRESS_HEADER, RATE_LIMIT_CLEANUP_SEC, PAGE_CONTENT_POLICY, REQUEST_ID_HEADER, SECURITY_HEADER, REFUSAL_BYTES_MAX, REQUEST_TIMEOUT_SEC};
 use crate::load::written;
 use crate::function::log;
-use crate::router::response::{method_not_allowed, route_not_found, route_off, Failure, FailureMessage};
+use crate::router::response::{route_off, Failure, FailureMessage};
+use crate::function::route::Route;
 use crate::function::token;
 use crate::App;
 
@@ -51,13 +52,6 @@ pub struct Entry {
     pub input: Option<serde_json::Map<String, serde_json::Value>>,
     #[serde(deserialize_with = "written")]
     pub is_one_row: Option<bool>,
-}
-
-impl Entry {
-    // The route's body is a file: one of its inputs is of the datatype ROUTE_FILE.
-    pub fn takes_file(&self) -> bool {
-        self.input.iter().flat_map(|input| input.values()).any(|taken| taken.get("datatype").and_then(serde_json::Value::as_str) == Some(ROUTE_FILE))
-    }
 }
 
 // A GET route's 200 answer, kept in memory and served again until its time ends.
@@ -207,7 +201,7 @@ pub async fn outer(request: Request, next: Next) -> Response {
     }
     let (parts, body) = response.into_parts();
     let Ok(bytes) = axum::body::to_bytes(body, usize::MAX).await else {
-        return Failure::new(StatusCode::INTERNAL_SERVER_ERROR, "something went wrong").into_response();
+        return Failure::internal().into_response();
     };
     match crate::router::response::compressed(&bytes) {
         Some(compressed) => encoded(parts, compressed),
@@ -235,15 +229,13 @@ fn request_id() -> log::RequestId {
     log::RequestId { start, number: NUMBER.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1 }
 }
 
-pub async fn check(State(app): State<App>, ConnectInfo(address): ConnectInfo<SocketAddr>, request: Request, next: Next) -> Response {
+// Around each route, which it is handed (a HEAD request is answered by its GET route).
+pub async fn check(State((app, route)): State<(App, Arc<Route>)>, ConnectInfo(address): ConnectInfo<SocketAddr>, request: Request, next: Next) -> Response {
     let (created_at, started) = (SystemTime::now(), Instant::now());
     let request_id = request_id();
-    // 1. the entry: a HEAD request is answered by its GET route
-    let Some(path) = request.extensions().get::<MatchedPath>() else { return route_not_found().into_response() };
-    let method = if request.method() == Method::HEAD { Method::GET } else { request.method().clone() };
-    let Some(entry) = app.api.get(&format!("{method} {}", path.as_str())) else { return method_not_allowed().into_response() };
+    // 1. the entry
+    let entry = &app.api[&route.key];
     let address = caller(app.config.config_is_behind_proxy, address.ip(), request.headers());
-    let is_import = path.as_str().contains("/object-import-");
 
     // 2 to 5. the checks, the cache and the route
     let mut user_id = None;
@@ -252,17 +244,9 @@ pub async fn check(State(app): State<App>, ConnectInfo(address): ConnectInfo<Soc
         Err(_) => Failure::new(StatusCode::REQUEST_TIMEOUT, format!("the request took longer than {REQUEST_TIMEOUT_SEC} seconds")).into_response(),
     };
     // a body over the limit is refused before the route reads it: answered in Electron's shape,
-    // with the largest body the route takes (a file's for an import and for a project's route
-    // that takes one, the usual one for any other)
+    // with the largest body the route takes
     let mut response = if response.status() == StatusCode::PAYLOAD_TOO_LARGE {
-        let body_bytes_max = if is_import {
-            IMPORT_BODY_BYTES_MAX
-        } else if entry.takes_file() {
-            tuned().route_file_mb_max * MB_BYTES
-        } else {
-            REQUEST_BODY_BYTES_MAX
-        };
-        Failure::new(StatusCode::PAYLOAD_TOO_LARGE, format!("the body is larger than {body_bytes_max} bytes")).into_response()
+        Failure::new(StatusCode::PAYLOAD_TOO_LARGE, format!("the body is larger than {} bytes", route.body_bytes_max())).into_response()
     } else {
         response
     };
@@ -282,7 +266,7 @@ pub async fn check(State(app): State<App>, ConnectInfo(address): ConnectInfo<Soc
             created_at,
             created_by_id: user_id,
             api_id: i16::try_from(entry.id).unwrap_or(i16::MAX),
-            method: log::method_code(method.as_str()),
+            method: log::method_code(route.method.as_str()),
             status_code: i16::try_from(response.status().as_u16()).unwrap_or(i16::MAX),
             response_time_ms: i32::try_from(started.elapsed().as_millis()).unwrap_or(i32::MAX),
             ip_address: address,
@@ -323,7 +307,7 @@ async fn answer(app: &App, entry: &Entry, address: IpAddr, mut request: Request,
     let who = user_id.filter(|_| cache.is_per_user).map(|id| id.to_string()).unwrap_or_default();
     let key = format!("{}|{who}|{}", entry.id, request.uri().path_and_query().map_or("", |uri| uri.as_str()));
     let is_gzip_read = crate::router::response::accepts_gzip(request.headers());
-    let kept_answer = |kept: crate::function::cache::Answer| {
+    let kept_answer = |kept: crate::function::cache::Stored| {
         let (mut parts, ()) = Response::new(()).into_parts();
         if let Some(content_type) = kept.content_type {
             parts.headers.insert(header::CONTENT_TYPE, content_type);
@@ -359,13 +343,13 @@ async fn answer(app: &App, entry: &Entry, address: IpAddr, mut request: Request,
         Ok(bytes) => {
             let content_type = parts.headers.get(header::CONTENT_TYPE).cloned();
             let compressed = content_type.as_ref().filter(|value| value.as_bytes().starts_with(JSON.as_bytes())).and_then(|_| crate::router::response::compressed(&bytes));
-            app.cache.put(key, crate::function::cache::Answer { content_type, body: bytes.clone(), compressed: compressed.clone() }, cache.ttl_sec, Instant::now());
+            app.cache.put(key, crate::function::cache::Stored { content_type, body: bytes.clone(), compressed: compressed.clone() }, cache.ttl_sec, Instant::now());
             match compressed.filter(|_| is_gzip_read) {
                 Some(compressed) => encoded(parts, compressed),
                 None => Response::from_parts(parts, axum::body::Body::from(bytes)),
             }
         }
-        Err(_) => Failure::new(StatusCode::INTERNAL_SERVER_ERROR, "something went wrong").into_response(),
+        Err(_) => Failure::internal().into_response(),
     }
 }
 
@@ -400,7 +384,7 @@ fn network(address: IpAddr) -> IpAddr {
 async fn caught(route: impl std::future::Future<Output = Response>) -> Response {
     match std::panic::AssertUnwindSafe(route).catch_unwind().await {
         Ok(response) => response,
-        Err(_) => Failure::new(StatusCode::INTERNAL_SERVER_ERROR, "something went wrong").into_response(),
+        Err(_) => Failure::internal().into_response(),
     }
 }
 
@@ -410,10 +394,7 @@ async fn user_check(app: &App, entry: &Entry, headers: &HeaderMap) -> Result<Use
     let made_at = claims.iat;
     let mut user = User { id: claims.id, role: claims.role, permissions: claims.permissions };
     if entry.user_check_mode == Some(UserCheckMode::Postgres) {
-        let failed = |error: String| {
-            eprintln!("electron: user check: {error}");
-            Failure::new(StatusCode::SERVICE_UNAVAILABLE, "postgres cannot be reached")
-        };
+        let failed = |error: String| Failure::unreachable("user check", error);
         let client = app.shared.get(crate::postgres::Lane::Keyed).await.map_err(failed)?;
         // (the statement is the same for every request: its text is made once)
         static USER_SQL: std::sync::LazyLock<String> = std::sync::LazyLock::new(|| format!("SELECT role, permissions, deactivated_at IS NOT NULL, {} FROM users WHERE id = $1", token::ENDED_SQL));
@@ -483,8 +464,9 @@ impl RateLimitCounters {
     }
 }
 
-// Ended windows are removed on a timer, so callers that never return take no memory.
-pub fn rate_limit_cleanup_start(app: App) {
+// What has ended is removed on a timer: rate-limit windows, so callers that never return take no
+// memory, and kept answers whose time is over (`cache::Store::cleanup`).
+pub fn ended_cleanup_start(app: App) {
     tokio::spawn(async move {
         let mut timer = tokio::time::interval(Duration::from_secs(RATE_LIMIT_CLEANUP_SEC));
         loop {

@@ -19,27 +19,20 @@ use crate::constant::{tuned, QUERY_FILE_NAME, QUERY_TIMEOUT_SEC};
 use crate::router::response::Failure;
 use crate::AppState;
 
-fn refuse(message: impl Into<String>) -> Failure {
-    Failure::new(StatusCode::BAD_REQUEST, message.into())
-}
-
 // What Postgres says of the caller's statement is the answer: it is theirs to correct.
 fn failed(error: tokio_postgres::Error) -> Failure {
     match error.as_db_error() {
         Some(database) if database.code() == &tokio_postgres::error::SqlState::QUERY_CANCELED => Failure::new(StatusCode::GATEWAY_TIMEOUT, format!("the query was stopped after {QUERY_TIMEOUT_SEC} seconds")),
-        Some(database) => refuse(database.message()),
+        Some(database) => Failure::bad_request(database.message()),
         None => {
             eprintln!("electron: query: {error}");
-            Failure::new(StatusCode::INTERNAL_SERVER_ERROR, "something went wrong")
+            Failure::internal()
         }
     }
 }
 
 async fn client(app: &AppState) -> Result<Object, Failure> {
-    app.pool.get().await.map_err(|error| {
-        eprintln!("electron: query: {error}");
-        Failure::new(StatusCode::SERVICE_UNAVAILABLE, "postgres cannot be reached")
-    })
+    app.pool.get().await.map_err(|error| Failure::unreachable("query", error))
 }
 
 // The statement as it is put inside another: without the `;` that may end it. Postgres prepares
@@ -48,18 +41,18 @@ async fn client(app: &AppState) -> Result<Object, Failure> {
 async fn checked<'a>(client: &Object, sql: &'a str) -> Result<&'a str, Failure> {
     let sql = sql.trim().trim_end_matches(|letter: char| letter == ';' || letter.is_whitespace());
     if sql.is_empty() {
-        return Err(refuse("'query' is empty"));
+        return Err(Failure::bad_request("'query' is empty"));
     }
     let statement = client.prepare(sql).await.map_err(failed)?;
     if statement.columns().is_empty() {
-        return Err(refuse("'query' must be a statement that answers rows (SELECT)"));
+        return Err(Failure::bad_request("'query' must be a statement that answers rows (SELECT)"));
     }
     if !statement.params().is_empty() {
-        return Err(refuse("'query' takes no $1: write the value in the statement"));
+        return Err(Failure::bad_request("'query' takes no $1: write the value in the statement"));
     }
     // it is read as a table (`rows_of`): what Postgres takes alone but not there is no SELECT
     client.prepare(&rows_of(sql, 1)).await.map_err(|error| match error.code() {
-        Some(code) if code == &tokio_postgres::error::SqlState::SYNTAX_ERROR => refuse("'query' must be a SELECT"),
+        Some(code) if code == &tokio_postgres::error::SqlState::SYNTAX_ERROR => Failure::bad_request("'query' must be a SELECT"),
         _ => failed(error),
     })?;
     Ok(sql)

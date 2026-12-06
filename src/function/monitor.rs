@@ -21,15 +21,11 @@ use crate::AppState;
 pub const PAGE_NAME: &str = "monitor";
 pub const PAGE: &str = include_str!("../../static/monitor.html");
 
-fn refuse(message: impl Into<String>) -> Failure {
-    Failure::new(StatusCode::BAD_REQUEST, message.into())
-}
-
 // A number of the query string from 1 to `max`; not sent, `default`.
 fn number(given: Option<i64>, key: &str, default: i32, max: i32) -> Result<i32, Failure> {
     match given {
         None => Ok(default),
-        Some(value) => i32::try_from(value).ok().filter(|value| (1..=max).contains(value)).ok_or_else(|| refuse(format!("{key} is a number from 1 to {max}"))),
+        Some(value) => i32::try_from(value).ok().filter(|value| (1..=max).contains(value)).ok_or_else(|| Failure::bad_request(format!("{key} is a number from 1 to {max}"))),
     }
 }
 
@@ -42,13 +38,10 @@ async fn texts(app: &AppState, statements: &[(&str, &[&(dyn ToSql + Sync)])]) ->
         Some(database) if database.code() == &tokio_postgres::error::SqlState::QUERY_CANCELED => Failure::new(StatusCode::GATEWAY_TIMEOUT, format!("the read was stopped after {MONITOR_TIMEOUT_SEC} seconds: ask for a shorter time")),
         _ => {
             eprintln!("electron: monitor: {}", crate::postgres::described(&error));
-            Failure::new(StatusCode::INTERNAL_SERVER_ERROR, "something went wrong")
+            Failure::internal()
         }
     };
-    let client = app.pool.get().await.map_err(|error| {
-        eprintln!("electron: monitor: {error}");
-        Failure::new(StatusCode::SERVICE_UNAVAILABLE, "postgres cannot be reached")
-    })?;
+    let client = app.pool.get().await.map_err(|error| Failure::unreachable("monitor", error))?;
     let kept = futures_util::future::try_join_all(statements.iter().map(|(sql, _)| crate::postgres::kept(&client, sql, &[]))).await.map_err(failed)?;
     let start = format!("BEGIN READ ONLY; SET LOCAL statement_timeout = {}", MONITOR_TIMEOUT_SEC * 1000);
     // sent in this order as they are first asked for, all before the first answer is read; the
@@ -92,7 +85,7 @@ pub async fn usage(app: &AppState, caller: i64, day: Option<i64>) -> Result<Vec<
 // `GET /admin/monitor`: the view named, as JSON.
 pub async fn report(app: &AppState, view: &str, group: Option<&str>) -> Result<Vec<u8>, Failure> {
     if group.is_some() && view != "users" {
-        return Err(refuse("'group' is only for view users"));
+        return Err(Failure::bad_request("'group' is only for view users"));
     }
     match view {
         "users" => users(app, group.unwrap_or(MONITOR_GROUP[0].0)).await,
@@ -100,14 +93,14 @@ pub async fn report(app: &AppState, view: &str, group: Option<&str>) -> Result<V
         "database" => database(app).await,
         "memory" => Ok(memory(app)),
         "app" => Ok(server(app)),
-        _ => Err(refuse(format!("view is one of {}", MONITOR_VIEW.join(", ")))),
+        _ => Err(Failure::bad_request(format!("view is one of {}", MONITOR_VIEW.join(", ")))),
     }
 }
 
 // The users: how many, by role, by permission, and how many were created and last active over
 // time, by day, week or month (`group`), each step of the time there with or without users.
 async fn users(app: &AppState, group: &str) -> Result<Vec<u8>, Failure> {
-    let (unit, back, step) = MONITOR_GROUP.iter().find(|(unit, _, _)| *unit == group).ok_or_else(|| refuse(format!("group is one of {}", MONITOR_GROUP.map(|(unit, _, _)| unit).join(", "))))?;
+    let (unit, back, step) = MONITOR_GROUP.iter().find(|(unit, _, _)| *unit == group).ok_or_else(|| Failure::bad_request(format!("group is one of {}", MONITOR_GROUP.map(|(unit, _, _)| unit).join(", "))))?;
     let (ids, keys): (Vec<i32>, Vec<&str>) = app.api.iter().filter(|(_, entry)| entry.is_permission).filter_map(|(key, entry)| Some((i32::try_from(entry.id).ok()?, key.as_str()))).unzip();
     // a column of `users` by the time's steps, in UTC so a step is the same day for every reader
     let over_time = |column: &str| format!(

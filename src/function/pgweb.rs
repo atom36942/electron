@@ -1,12 +1,13 @@
-// PgWeb: a database tool beside Electron. Its page (`pgweb/pgweb.html`)
-// sends one `action` at a time to POST /pgweb (the route is in `router/mod.rs`). It connects to any
-// Postgres URL typed in the page, so it answers only this machine, whatever the settings say; to
-// switch it off, set its route's `is_active` to false in `api.json`. This file holds the connection, the actions that list what the database holds, and
-// what the others share; the table grid is in `pgweb/grid.rs`, the SQL console in
-// `pgweb/console.rs`, the health and server screens in `pgweb/health.rs`, and `pgweb/encode.rs`
-// writes the rows.
+// PgWeb: a database tool beside Electron. Its page (`static/pgweb.html`) sends one `action` at a
+// time to POST /pgweb (the route is in `router/mod.rs`). It connects to any Postgres URL typed in
+// the page, so it answers only this machine, whatever the settings say; to switch it off, set its
+// route's `is_active` to false in `api.json`. This file holds the connection, the actions that
+// list what the database holds, and what the others share; the table grid is in `pgweb/grid.rs`,
+// the SQL console in `pgweb/console.rs`, its downloads in `pgweb/download.rs`, the health and
+// server screens in `pgweb/health.rs`, and `function/encode.rs` writes the rows.
 
 mod console;
+mod download;
 mod grid;
 mod health;
 
@@ -24,7 +25,7 @@ use tokio_postgres::{CancelToken, Row, Statement};
 
 use crate::constant::{PGWEB_HOST, PGWEB_LOCAL_ONLY, PGWEB_LOCAL_ONLY_OPEN, PGWEB_POOL_SIZE_MAX, PGWEB_PROXY_HEADER, PGWEB_SCHEMA};
 use crate::postgres;
-use crate::router::response::{ok_raw, Answer, Failure};
+use crate::router::response::{ok_raw, Failure};
 use crate::function::encode::{self, Style, Writer};
 
 pub const PAGE_NAME: &str = "pgweb";
@@ -77,7 +78,7 @@ impl Pgweb {
 
 // One action: `name`, with the other keys of the body as they were sent. A failure answers 400
 // with the raw message, which a SQL console needs.
-pub async fn action(pgweb: &Pgweb, address: SocketAddr, headers: &HeaderMap, name: &str, body: &Value) -> Answer {
+pub async fn action(pgweb: &Pgweb, address: SocketAddr, headers: &HeaderMap, name: &str, body: &Value) -> Result<axum::response::Response, Failure> {
     request_check(pgweb, address, headers)?;
     let bad_request = |message: String| Failure::new(StatusCode::BAD_REQUEST, message);
     if name == "connect" {
@@ -105,7 +106,7 @@ pub async fn action(pgweb: &Pgweb, address: SocketAddr, headers: &HeaderMap, nam
         "query" => console::query(connection, body).await,
         "cancel" => console::cancel(connection, body).await,
         // a download is not a JSON answer: it is sent as it is
-        "stream" => return console::stream(connection, body).await.map_err(bad_request),
+        "stream" => return download::stream(connection, body).await.map_err(bad_request),
         name => Err(format!("invalid action: {name}")),
     };
     Ok(ok_raw(message.map_err(bad_request)?))

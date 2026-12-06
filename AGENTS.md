@@ -19,7 +19,7 @@ For an agent changing Electron itself: a minimal Postgres-first server in Rust (
 - Never print `.env` values (key names only). Commit and push only when asked.
 
 ## Layout
-The repo is laid out as a project on Electron is: Electron's own files at the root, Rust only in `src/`.
+The repo is laid out as a project on Electron is: Electron's own files at the root, Rust only in `src/` (but PgWeb's queries, `src/function/pgweb/sql.json`, which no project inherits).
 
 | Place | Holds |
 |---|---|
@@ -177,8 +177,8 @@ What a project writes: `GUIDE.md`, Routes (`cache`).
 
 ## Access (`src/function/access.rs`)
 What a project writes and what each key means: `GUIDE.md`, Who reaches what.
-- Routes that take an entry: `access::ROUTE` (each must be in the file; fixed-field routes such as `/login` have none). `access::parse` checks everything the guide says, asked by what each route is (reads or writes, about `users` alone, needs `users`, finds own rows, writes, updates, deletes, switches, exports), every problem named (`'access.json': 'PUT /my/profile-update': table 'users' cannot allow 'role' (it has its own route)`).
-- `users` names `allowed_column` wherever it is shown to anyone but its owner and an admin, or changed (`access::USERS_ALLOW_ROUTE`). Written the other way, startup says what to write (`... so it names allowed_column, the only columns answered, and no blocked_column: write {"users": {"allowed_column": ["id", "name"]}}`). Why allow lists there: as block lists, a user wrote their own tenant column and joined another tenant, and a relation under `/my` answered another user's whole row.
+- Routes that take an entry: `access::ROUTE` (each must be in the file; fixed-field routes such as `/login` have none), one table of every fact about each: its tier, its work (`access::Work`: user read, profile, object read, group, export, create, update, switch, delete, import, ...), whether its rows are the caller's own, whether `users` names `allowed_column` there, whether `users` is required. The route functions (`access::route(call.key())`), the API list and the checks read it there; nothing is guessed from a path. `access::parse` checks everything the guide says, asked by what each route is (reads or writes, about `users` alone, needs `users`, finds own rows, writes, updates, deletes, switches, exports), every problem named (`'access.json': 'PUT /my/profile-update': table 'users' cannot allow 'role' (it has its own route)`).
+- `users` names `allowed_column` wherever it is shown to anyone but its owner and an admin, or changed (`Route::is_users_allowed`). Written the other way, startup says what to write (`... so it names allowed_column, the only columns answered, and no blocked_column: write {"users": {"allowed_column": ["id", "name"]}}`). Why allow lists there: as block lists, a user wrote their own tenant column and joined another tenant, and a relation under `/my` answered another user's whole row.
 - Constants: `USERS_OWN_ROUTE_COLUMN` and `SYSTEM_COLUMN`/`USERS_SYSTEM_COLUMN` are never allowed under the updates; `USERS_READ_BLOCKED_COLUMN` (`password`) is blocked on every read; `DEACTIVATED_COLUMN` is taken by no object create, update or import, blocked or not. Ownership is nowhere in `constant.rs`: a project names its column.
 - The object read routes ship with only `test` under each (so routes can be tried); `users` is never the table they read (400 `table 'users' has its own routes (user-read)`), only what a `relation` brings. A schema without `users` has every entry `{}`.
 - A route's answer after a write is the row as that tier reads it (owner: `GET /my/profile`'s list; admin: `GET /admin/user-read`'s).
@@ -233,7 +233,7 @@ One pool of `POSTGRES_POOL_SIZE_MAX` connections, used two ways:
 ## Electron's routes (`src/router/mod.rs`)
 Each function is registered once under its entry's `code` (`router::electron`: `named("page", page)`), in sections: index, page, pgweb, public and private, my, admin. A route that is only a statement has no function (its entry names `sql`, as three message routes do). Each is a `project::Handler`: takes values from the call (`call.text("username")`), calls one function of its subject's file, returns its answer.
 - `pub(crate)` on `Call` and `Answer` for Electron's functions only: shared state (`app`), the route's key (its `access.json` name, so one function serves every tier), headers (a kept answer's 304, the refresh token), who connected (PgWeb), `take`, `take_rest`, `take_file` (moved, not copied), `Answer::ready`.
-- The router (`router::create`, one `serve` for every route) reads path, query and body only where the input takes them; the body limit is the route's (`IMPORT_BODY_BYTES_MAX` for Electron's file routes, `ROUTE_FILE_MB_MAX` for a project's, else `REQUEST_BODY_BYTES_MAX`).
+- The router (`router::create`, one `serve` for every route) reads path, query and body only where the input takes them; the body limit is the route's (`Route::body_bytes_max`, read by the router and the middleware's 413: `IMPORT_BODY_BYTES_MAX` for Electron's file routes, `ROUTE_FILE_MB_MAX` for a project's, else `REQUEST_BODY_BYTES_MAX`). The middleware is layered on each route and handed it.
 
 | Route | Answer |
 |---|---|
@@ -281,7 +281,7 @@ One engine for every row read; it knows no table. A route says which table and c
 - `owner` of a `/my` read is the engine's own (`read::Request.owner`), so no filter reaches another's row; a relation under `/my` brings only the caller's rows of the other table; `users` comes by its `allowed_column`, never deactivated (`USERS_ACTIVE_ONLY`).
 - 400 with what is wrong: unreadable column (also in filter or order), unknown query key, operator unfit for the column, a value Postgres cannot cast (its words), an `after` of another list.
 
-## Group (`read::groups`)
+## Group (`function/group.rs`)
 `GUIDE.md`, Group (`GROUP_COLUMN_MAX`). A column named `count`, or a taken value named like a grouped column or the count, is refused (400, the clash named). A list column counts a row once per value; an empty list is in no group. Each tier has its own `access.json` entry, in its `object-read` shape. Stopped past `GROUP_TIMEOUT_SEC` (504), on the server too. Measured: about 200,000 rows in 0.015 s.
 
 ## Export (`src/function/export.rs`, `read::export_sql`)
@@ -341,7 +341,7 @@ What a caller sees: `GUIDE.md`, Calling the routes, Who reaches what, Security c
 ## API page (`src/router/openapi.rs`, `static/api.html`)
 - `GET /openapi.json`, made once at startup: every route with inputs from `input` and its entry as `x-` keys (`x-id`, `x-active`, `x-auth-required`, `x-roles-allowed`, `x-permission`, `x-user-check-mode`, `x-rate-limit`, `x-log`, `x-cache`). Electron's routes in `router/mod.rs` order, then the project's.
 - Fixed choices (`Field.options`: `mode`, monitor `view` and `group`, a page's `name`) publish as `enum`, the default chosen.
-- `openapi::shown` (Electron's routes only, display only): defaults written as sent (a read's `column` `*`, `order` `id desc`, `limit` `READ_LIMIT_DEFAULT`; an export's `EXPORT_ROW_MAX`; a test holds these to the engine), the `id` of a deactivate/activate as a list; `is_bearer` for `/token-refresh`; `file_media` `text/csv` for imports (`ROUTE_FILE_MEDIA` for a project's file route). A box with no default is not sent; null is sent by choosing type `null`.
+- `openapi::shown` (Electron's routes only, display only): defaults written as sent (a read's `column` `*`, `limit` `READ_LIMIT_DEFAULT`, a user read's `order` `id desc` (an object read's default order is its table's key, unknown before a table is chosen, so none is shown); an export's `EXPORT_ROW_MAX`; a test holds these to the engine), the `id` of a deactivate/activate as a list; `is_bearer` for `/token-refresh`; `file_media` `text/csv` for imports (`ROUTE_FILE_MEDIA` for a project's file route). A box with no default is not sent; null is sent by choosing type `null`.
 - Object routes carry `x-tables` (`openapi::tables`): the tables `access.json` writes under them, with body fields (writes) and owner columns (`/my`); the page makes `table` a list, shows the chosen table's fields and the default `owner`.
 - The page: Atom's `api.html` adapted, now Electron's own. One searchable list of all routes (no tabs or grouping), runner, response viewer, cURL. Log in opens the `POST /login` runner (shown only when the list has it); a token pair from `/login` or `/signup` logs in; renewed before expiry. Logout calls `POST /my/logout` first and never stays logged in after 5 seconds or a refusal (the monitor shares the code). My profile uses `/my/profile`, `/my/profile-update`, `/my/username-update`, `/my/password-update`; its fields follow `PUT /my/profile-update` in the list.
 - Pages and the list are `response::Kept`: gzipped once at maximum (the API page 48 KB instead of 170), with `ETag` and `304`.
@@ -354,10 +354,11 @@ A developer database tool on the machine running the server, connecting to any P
 |---|---|
 | `src/function/pgweb.rs` | Connection, request check, action list, `schema`, `info`, `catalog`, `detail`, shared parts |
 | `src/function/pgweb/grid.rs` | `rows`, `row`, `update_cell`, `insert_row`, `delete_row` |
-| `src/function/pgweb/console.rs` | `query`, `cancel`, `stream` (download), guards on typed SQL |
+| `src/function/pgweb/console.rs` | `query`, `cancel`, guards on typed SQL |
+| `src/function/pgweb/download.rs` | `stream`: every row of a query as a file (CSV, SQL dump, JSON Lines) |
 | `src/function/pgweb/health.rs` | `health`, `server` |
 | `static/pgweb.html` | The page, Electron's own (version from `/openapi.json`, no `/info`); a test holds the served page to the file |
-| `src/function/pgweb/sql.json` | Catalog and detail queries |
+| `src/function/pgweb/sql.json` | Catalog and detail queries: PgWeb's alone, packed beside the code that reads them (the one file in `src/` that is not Rust) |
 
 - `POST /pgweb` with `{"action": ..., ...}`; failures 400 with the raw message (`not_connected`). Yes/no arrives as `1`/`0`: read with `flag`, never `as_bool`.
 - One shared connection (reconnect replaces it; password hidden), two pools: read-write and read-only. `public` schema only; names always quoted (`ident`), values always text parameters cast in SQL (`($1::text)::<type>`).

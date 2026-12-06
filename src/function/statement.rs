@@ -199,10 +199,7 @@ pub async fn rows(app: &App, route: &Route, statement: &Statement, user: Option<
         })
         .collect();
     let values: Vec<(&(dyn ToSql + Sync), Type)> = held.iter().zip(kind).map(|(value, kind)| (if *kind == Type::BYTEA { &file as &(dyn ToSql + Sync) } else { value as &(dyn ToSql + Sync) }, kind.clone())).collect();
-    let unreachable = |error: String| {
-        eprintln!("electron: route '{}': {error}", route.key);
-        Failure::new(StatusCode::SERVICE_UNAVAILABLE, "postgres cannot be reached")
-    };
+    let unreachable = |error: String| Failure::unreachable(&format!("route '{}'", route.key), error);
     let found = if route.method == Method::GET {
         crate::postgres::rows(&*app.shared.read(statement).await.map_err(unreachable)?, statement, &values).await
     } else {

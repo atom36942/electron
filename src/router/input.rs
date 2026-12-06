@@ -5,7 +5,6 @@
 // from the same declaration (`openapi.rs`), so the two cannot differ.
 
 use axum::body::Bytes;
-use axum::http::StatusCode;
 use serde_json::{Map, Value};
 
 use crate::router::response::Failure;
@@ -210,10 +209,6 @@ fn has_nul(value: &Value) -> bool {
     }
 }
 
-fn refuse(message: String) -> Failure {
-    Failure::new(StatusCode::BAD_REQUEST, message)
-}
-
 impl Input {
     // Whether the route names a value of its path, and whether it reads its query string at all.
     pub fn has_path(&self) -> bool {
@@ -259,7 +254,7 @@ impl Input {
             Body::File => file = Some(body).filter(|bytes| !bytes.is_empty()),
             Body::Json => {
                 // a body not sent is one that holds nothing
-                let not_object = || refuse("the body must be a JSON object".to_string());
+                let not_object = || Failure::bad_request("the body must be a JSON object".to_string());
                 let given = if body.iter().all(u8::is_ascii_whitespace) { Vec::new() } else { serde_json::from_slice::<Written>(&body).map_err(|_| not_object())?.0 };
                 for (name, written) in given {
                     let sent = serde_json::from_str::<Value>(written.get()).map_err(|_| not_object())?;
@@ -296,7 +291,7 @@ impl Input {
         if is_nul_held {
             problems.push("the body has a character that cannot be stored (\\u0000)".to_string());
         }
-        if problems.is_empty() { Ok(Sent { value, rest, file }) } else { Err(refuse(problems.join("; "))) }
+        if problems.is_empty() { Ok(Sent { value, rest, file }) } else { Err(Failure::bad_request(problems.join("; "))) }
     }
 }
 
@@ -314,7 +309,7 @@ pub fn check(field: &[Taken], given: &Map<String, Value>) -> Result<(), Failure>
             Some(value) => problems.extend(problem(taken, value, false)),
         }
     }
-    if problems.is_empty() { Ok(()) } else { Err(refuse(problems.join("; "))) }
+    if problems.is_empty() { Ok(()) } else { Err(Failure::bad_request(problems.join("; "))) }
 }
 
 #[cfg(test)]

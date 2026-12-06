@@ -25,12 +25,12 @@ use axum::http::{HeaderMap, Method};
 use deadpool_postgres::Pool;
 use serde_json::Value;
 
-use crate::constant::{POSTGRES_DATATYPE, ROUTE_CALLER, ROUTE_FILE, ROUTE_FOLDER, ROUTE_ID_MIN, ROUTE_INPUT_OPEN, ROUTE_PATH_TAKEN, ROUTE_ROLE};
+use crate::constant::{tuned, IMPORT_BODY_BYTES_MAX, MB_BYTES, REQUEST_BODY_BYTES_MAX, POSTGRES_DATATYPE, ROUTE_CALLER, ROUTE_FILE, ROUTE_FOLDER, ROUTE_ID_MIN, ROUTE_INPUT_OPEN, ROUTE_PATH_TAKEN, ROUTE_ROLE};
 use crate::function::statement::{self, Statement};
 use crate::project::{Call, Handler};
 use crate::router::input::{Body, Input, Place, Taken};
 use crate::router::middleware::{Entry, User};
-use crate::router::response::ok_raw;
+use crate::router::response::{ok_raw, Failure};
 use crate::App;
 
 const METHOD: [&str; 4] = ["GET", "POST", "PUT", "DELETE"];
@@ -51,6 +51,19 @@ pub struct Route {
     pub path: String,
     pub input: Input,
     pub is_core: bool,
+}
+
+impl Route {
+    // The largest body the route takes: a file's where its body is one (an import of Electron's,
+    // a project's file route by its tunable size), the usual one otherwise. The router reads no
+    // more, and the middleware says so when a body is larger.
+    pub fn body_bytes_max(&self) -> usize {
+        match (self.input.body, self.is_core) {
+            (Body::File, true) => IMPORT_BODY_BYTES_MAX,
+            (Body::File, false) => tuned().route_file_mb_max * MB_BYTES,
+            (Body::Json | Body::None, _) => REQUEST_BODY_BYTES_MAX,
+        }
+    }
 }
 
 // A route as `api.json` writes it.
@@ -322,7 +335,7 @@ pub async fn prepare(pool: &Pool, written: Vec<Written>, mut electron: HashMap<S
 // Answers a request to a route, Electron's or a project's: what the caller sent is read as the
 // route's `input` says, each value of its datatype, then the route's work runs: its statement is
 // sent the values as text, its function is handed them.
-pub async fn answer(app: &App, ready: &Ready, asked: Asked) -> crate::router::response::Answer {
+pub async fn answer(app: &App, ready: &Ready, asked: Asked) -> Result<axum::response::Response, Failure> {
     let Asked { user, path, pairs, body, head, address } = asked;
     let route = &ready.route;
     let sent = route.input.read(path, pairs, body)?;

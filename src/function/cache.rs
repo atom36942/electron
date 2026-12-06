@@ -13,14 +13,14 @@ use axum::http::HeaderValue;
 // An answer as it is kept: its body, and the same body compressed where the middleware made one,
 // so an answer read many times is compressed once.
 #[derive(Clone)]
-pub struct Answer {
+pub struct Stored {
     pub content_type: Option<HeaderValue>,
     pub body: Bytes,
     pub compressed: Option<Bytes>,
 }
 
 struct Item {
-    answer: Answer,
+    answer: Stored,
     expires: Instant,
     // when it was last used, as a place in the order below
     used: u64,
@@ -45,7 +45,7 @@ impl Inner {
 }
 
 // What an answer takes of the limit: its body, plain and compressed, its key and a little for what holds them.
-fn size(key: &str, answer: &Answer) -> usize {
+fn size(key: &str, answer: &Stored) -> usize {
     answer.body.len() + answer.compressed.as_ref().map_or(0, Bytes::len) + key.len() + 128
 }
 
@@ -84,7 +84,7 @@ impl Store {
     }
 
     // The answer kept under the key, while its time has not ended.
-    pub fn get(&self, key: &str, now: Instant) -> Option<Answer> {
+    pub fn get(&self, key: &str, now: Instant) -> Option<Stored> {
         let mut inner = self.inner.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
         if inner.items.get(key).is_some_and(|item| item.expires <= now) {
             inner.remove(key);
@@ -99,7 +99,7 @@ impl Store {
     }
 
     // An answer too large to keep is not kept; the call is answered all the same.
-    pub fn put(&self, key: String, answer: Answer, ttl_sec: u64, now: Instant) {
+    pub fn put(&self, key: String, answer: Stored, ttl_sec: u64, now: Instant) {
         if answer.body.len() > self.answer_bytes_max {
             return;
         }
@@ -140,14 +140,14 @@ mod tests {
         store.get(key, now).map(|answer| String::from_utf8_lossy(&answer.body).to_string())
     }
 
-    fn plain(body: &'static [u8]) -> Answer {
-        Answer { content_type: None, body: Bytes::from_static(body), compressed: None }
+    fn plain(body: &'static [u8]) -> Stored {
+        Stored { content_type: None, body: Bytes::from_static(body), compressed: None }
     }
 
     #[test]
     fn an_answer_is_kept_until_its_time_ends() {
         let (store, start) = (Store::new(10_000, 1_000), Instant::now());
-        store.put("a".to_string(), Answer { content_type: Some(HeaderValue::from_static("application/json")), body: Bytes::from_static(b"one"), compressed: Some(Bytes::from_static(b"1")) }, 60, start);
+        store.put("a".to_string(), Stored { content_type: Some(HeaderValue::from_static("application/json")), body: Bytes::from_static(b"one"), compressed: Some(Bytes::from_static(b"1")) }, 60, start);
         assert_eq!(store.get("a", start + Duration::from_secs(59)).map(|answer| (answer.content_type.unwrap(), answer.body, answer.compressed)), Some((HeaderValue::from_static("application/json"), Bytes::from_static(b"one"), Some(Bytes::from_static(b"1")))));
         // the compressed body counts too
         assert_eq!(store.held().1, size("a", &plain(b"one")) + 1);

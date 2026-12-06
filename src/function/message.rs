@@ -11,16 +11,11 @@
 // (`is_creator_deleted`, `is_receiver_deleted`), and a message is removed for good only when both
 // have. Every statement is fixed, so each is prepared once on a connection and is one trip.
 
-use axum::http::StatusCode;
 use tokio_postgres::types::ToSql;
 
 use crate::constant::tuned;
 use crate::router::response::Failure;
 use crate::AppState;
-
-fn refuse(message: impl Into<String>) -> Failure {
-    Failure::new(StatusCode::BAD_REQUEST, message.into())
-}
 
 // What Postgres refused, as every route answers it (`response::refused`).
 fn failed(error: tokio_postgres::Error) -> Failure {
@@ -30,12 +25,7 @@ fn failed(error: tokio_postgres::Error) -> Failure {
 // Each reads a whole page of a conversation or of the conversations, as long as that is: it
 // shares a connection only while its statement shows itself quick (`Shared::read`).
 async fn reader<'a>(app: &'a AppState, sql: &str) -> Result<crate::postgres::Read<'a>, Failure> {
-    app.shared.read(sql).await.map_err(unreachable)
-}
-
-fn unreachable(error: String) -> Failure {
-    eprintln!("electron: message: {error}");
-    Failure::new(StatusCode::SERVICE_UNAVAILABLE, "postgres cannot be reached")
+    app.shared.read(sql).await.map_err(|error| Failure::unreachable("message", error))
 }
 
 // How many rows a page holds: what was sent, within the limits of a read; not sent, a read's default.
@@ -44,13 +34,13 @@ fn limit(given: Option<i64>) -> Result<i64, Failure> {
     match given {
         None => Ok(i64::try_from(tuned().read_limit_default).unwrap_or(max)),
         Some(limit) if (1..=max).contains(&limit) => Ok(limit),
-        Some(_) => Err(refuse(format!("limit is a number from 1 to {}", tuned().read_limit_max))),
+        Some(_) => Err(Failure::bad_request(format!("limit is a number from 1 to {}", tuned().read_limit_max))),
     }
 }
 
 // The other user of the conversation: never the caller.
 fn other(user: i64, caller: i64) -> Result<i64, Failure> {
-    if user == caller { Err(refuse("'user_id' is another user, not the caller")) } else { Ok(user) }
+    if user == caller { Err(Failure::bad_request("'user_id' is another user, not the caller")) } else { Ok(user) }
 }
 
 // A page of rows as the JSON a read answers: {"rows": [...], "after": <id> or null}. Each row

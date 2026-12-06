@@ -4,6 +4,7 @@
 use serde_json::{json, Map, Value};
 
 use crate::constant::{tuned, API_TITLE, MONITOR_GROUP_NAME, MONITOR_VIEW, OBJECT_ID_KEY, OBJECT_MODE, OBJECT_MODE_KEY, OBJECT_MODE_NOW, OPENAPI_VERSION, ROUTE_FILE_MEDIA};
+use crate::function::access::{self, Work};
 use crate::function::route::Route;
 use crate::router::input::{Body, Kind, Place, Taken};
 use crate::router::middleware::Api;
@@ -24,25 +25,31 @@ pub struct Shown {
     pub is_list: bool,
 }
 
+// The order a user read uses when none is sent: the key of `users`, newest first. An object read's
+// is its table's key, which the list cannot know before a table is chosen, so it shows none.
+const USERS_ORDER_DEFAULT: &str = "id desc";
+
 // The one table of what is only shown, by the route's key and the value's name: the defaults of
 // a read (what `read.rs` does when a key is not sent; a test holds the two together), of a page
 // of messages, of a count of groups and of the caller's usage; the choices of `mode`, and of the
-// monitor's `view` and `group`; the keys of the rows to switch off or on.
+// monitor's `view` and `group`; the keys of the rows to switch off or on. What a route of
+// `access.json` does is its route there (`access::route`).
 pub fn shown(key: &str, name: &str) -> Shown {
     let (_, path) = key.split_once(' ').unwrap_or_default();
-    let is_export = path.contains("/object-export/");
-    let is_read = path.ends_with("/user-read") || path.contains("/object-read/");
+    let work = access::route(key).map(|route| route.work);
+    let is_export = work == Some(Work::Export);
+    let is_read = matches!(work, Some(Work::UserRead | Work::ObjectRead));
     let default = |text: String| Shown { default: Some(text), ..Shown::default() };
     match name {
         "column" if is_read || is_export => default(crate::function::read::COLUMN_ALL.to_string()),
-        "order" if is_read || is_export => default(crate::function::read::ORDER_DEFAULT.to_string()),
+        "order" if work == Some(Work::UserRead) => default(USERS_ORDER_DEFAULT.to_string()),
         "limit" if is_export => default(tuned().export_row_max.to_string()),
-        "limit" if is_read || path.contains("/object-group/") || path == "/my/message-inbox" || path == "/my/message-thread" => default(tuned().read_limit_default.to_string()),
+        "limit" if is_read || work == Some(Work::Group) || path == "/my/message-inbox" || path == "/my/message-thread" => default(tuned().read_limit_default.to_string()),
         "day" if path == "/my/api-usage" => default(crate::function::monitor::usage_day_default().to_string()),
-        OBJECT_MODE_KEY if path.contains("/object-create/") => Shown { default: Some(OBJECT_MODE_NOW.to_string()), options: &OBJECT_MODE, is_list: false },
+        OBJECT_MODE_KEY if work == Some(Work::Create) => Shown { default: Some(OBJECT_MODE_NOW.to_string()), options: &OBJECT_MODE, is_list: false },
         "view" if path == "/admin/monitor" => Shown { options: &MONITOR_VIEW, ..Shown::default() },
         "group" if path == "/admin/monitor" => Shown { default: Some(MONITOR_GROUP_NAME[0].to_string()), options: &MONITOR_GROUP_NAME, is_list: false },
-        OBJECT_ID_KEY if path.contains("/object-deactivate/") || path.contains("/object-activate/") => Shown { is_list: true, ..Shown::default() },
+        OBJECT_ID_KEY if matches!(work, Some(Work::Switch(_))) => Shown { is_list: true, ..Shown::default() },
         _ => Shown::default(),
     }
 }
@@ -95,7 +102,7 @@ pub fn tables(read: &std::collections::HashMap<&'static str, crate::function::re
     let is_object = |key: &str| key.contains("{table}");
     for (route, found) in read.iter().filter(|(route, _)| is_object(route)) {
         // `users` under an object route is only what a relation may bring, never the table read
-        let named: std::collections::BTreeMap<&str, Value> = found.iter().filter(|(name, _)| **name != crate::postgres::schema::TABLE_USERS).map(|(name, table)| (*name, json!({"owner_column": table.owner}))).collect();
+        let named: std::collections::BTreeMap<&str, Value> = found.iter().filter(|(name, _)| name.as_str() != crate::postgres::schema::TABLE_USERS).map(|(name, table)| (name.as_str(), json!({"owner_column": table.owner}))).collect();
         all.insert(route.to_string(), json!(named));
     }
     for (route, found) in write.iter().filter(|(route, _)| is_object(route)) {
@@ -234,18 +241,22 @@ mod tests {
     }
 
     // The defaults the API list shows for a read are the ones the read engine uses, and every
-    // read and export of Electron's shows the same three: the columns, the order, the limit.
+    // read and export of Electron's shows its columns and its limit, and a user read its order
+    // (an object read's is its table's key, known only once a table is chosen).
     #[test]
     fn the_read_defaults_shown_are_the_ones_used() {
         let default = |key: &str, name: &str| shown(key, name).default;
         assert_eq!(default("GET /admin/user-read", "limit"), Some(tuned().read_limit_default.to_string()));
         assert_eq!((default("GET /admin/user-read", "column").as_deref(), default("GET /admin/user-read", "order").as_deref()), (Some("*"), Some("id desc")));
+        let schema = crate::postgres::schema::read(&crate::core::repo_schema()).expect("the repo's schema.json is accepted");
+        assert_eq!(schema.table[crate::postgres::schema::TABLE_USERS].primary_key, ["id"]);
         let routes = crate::load::repo_routes();
-        let reads: Vec<&Route> = routes.iter().map(|written| &written.route).filter(|route| route.key.ends_with("/user-read") || route.key.contains("/object-read/") || route.key.contains("/object-export/")).collect();
+        let reads: Vec<(&Route, Work)> = routes.iter().filter_map(|written| Some((&written.route, access::route(&written.route.key)?.work))).filter(|(_, work)| matches!(work, Work::UserRead | Work::ObjectRead | Work::Export)).collect();
         assert_eq!(reads.len(), 11);
-        for route in reads {
+        for (route, work) in reads {
             for name in ["column", "order", "limit"] {
-                assert!(route.input.taken.iter().any(|taken| taken.name == name && taken.place == Place::Query) && default(&route.key, name).is_some(), "'{}': '{name}' shows no default", route.key);
+                assert!(route.input.taken.iter().any(|taken| taken.name == name && taken.place == Place::Query), "'{}' takes no '{name}'", route.key);
+                assert_eq!(default(&route.key, name).is_some(), name != "order" || work == Work::UserRead, "'{}': '{name}'", route.key);
             }
         }
         assert_eq!(default("GET /admin/object-export/{table}", "limit"), Some(tuned().export_row_max.to_string()));

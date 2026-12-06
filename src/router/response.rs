@@ -14,9 +14,6 @@ struct Body<Message> {
     message: Message,
 }
 
-// What a route returns: `Ok(ok(...))`, or a `Failure` (also through `?`).
-pub type Answer = Result<Response, Failure>;
-
 pub fn ok<Message: serde::Serialize>(message: Message) -> Response {
     (StatusCode::OK, Json(Body { status: RESPONSE_STATUS_OK, message })).into_response()
 }
@@ -132,6 +129,22 @@ impl Failure {
     pub fn new(code: StatusCode, message: impl Into<String>) -> Failure {
         Failure(code, message.into())
     }
+
+    // 400: what the caller sent cannot be used, said in the words given.
+    pub(crate) fn bad_request(message: impl Into<String>) -> Failure {
+        Failure(StatusCode::BAD_REQUEST, message.into())
+    }
+
+    // 503: Postgres did not answer. Why is printed with whose work it was (`context`), never sent.
+    pub(crate) fn unreachable(context: &str, error: impl std::fmt::Display) -> Failure {
+        eprintln!("electron: {context}: {error}");
+        Failure(StatusCode::SERVICE_UNAVAILABLE, "postgres cannot be reached".to_string())
+    }
+
+    // 500: the server's own fault. What explains it is printed where it happened, never sent.
+    pub(crate) fn internal() -> Failure {
+        Failure(StatusCode::INTERNAL_SERVER_ERROR, "something went wrong".to_string())
+    }
 }
 
 impl IntoResponse for Failure {
@@ -181,8 +194,11 @@ pub fn stopped(error: &tokio_postgres::Error) -> Option<Failure> {
 pub fn refused(context: &str, error: &tokio_postgres::Error) -> Failure {
     use tokio_postgres::error::SqlState;
     let Some(database) = error.as_db_error() else {
+        if error.is_closed() {
+            return Failure::unreachable(context, error);
+        }
         eprintln!("electron: {context}: {error}");
-        return if error.is_closed() { Failure::new(StatusCode::SERVICE_UNAVAILABLE, "postgres cannot be reached") } else { Failure::new(StatusCode::INTERNAL_SERVER_ERROR, "something went wrong") };
+        return Failure::internal();
     };
     let (code, rule) = (database.code(), database.constraint());
     let named = |words: &str, unnamed: &str| format!("{words}: {}", rule.unwrap_or(unnamed));
@@ -209,7 +225,7 @@ pub fn refused(context: &str, error: &tokio_postgres::Error) -> Failure {
     } else {
         stopped(error).unwrap_or_else(|| {
             eprintln!("electron: {context}: {}", crate::postgres::described(error));
-            Failure::new(StatusCode::INTERNAL_SERVER_ERROR, "something went wrong")
+            Failure::internal()
         })
     }
 }

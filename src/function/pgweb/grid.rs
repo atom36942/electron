@@ -126,12 +126,30 @@ async fn page(connection: &Connection, body: &Value, table: &str, pk: Option<&st
     let limit = body.get("limit").and_then(Value::as_i64).filter(|limit| *limit != 0).unwrap_or(PGWEB_PAGE_ROWS).clamp(1, PGWEB_PAGE_ROWS_MAX) as usize;
     let client = connection.pool.get().await.map_err(pool_error)?;
     let types = lock(&connection.tables).get(table).and_then(|known| known.types.clone());
+    let query = page_query(&client, body, table, pk, is_desc, types.as_ref(), limit).await?;
+    let started = Instant::now();
+    let (readable, rows, cuttable) = page_read(connection, &client, table, query).await?;
+    let ms = (started.elapsed().as_secs_f64() * 10_000.0).round() / 10.0;
+    page_pack(readable, &rows, &cuttable, pk, limit, ms)
+}
+
+// A page's statement before it runs: the columns read, from where (cursor, filters, order,
+// limit), its values, and which columns come as a preview measured in SQL (`cuttable`: the
+// column's place, its name, how it is measured).
+struct PageQuery {
+    select_sql: String,
+    from_sql: String,
+    arguments: Vec<String>,
+    cuttable: Vec<(usize, String, &'static str)>,
+}
+
+async fn page_query(client: &deadpool_postgres::Object, body: &Value, table: &str, pk: Option<&str>, is_desc: bool, types: Option<&Vec<(String, String)>>, limit: usize) -> Result<PageQuery, String> {
     let mut arguments: Vec<String> = Vec::new();
     let mut clauses: Vec<String> = Vec::new();
 
     // the key and the cursor
     let pk_type = match pk {
-        Some(pk) => Some(column_type(&client, types.as_ref(), table, pk).await?.ok_or_else(|| format!("unknown primary key column: {pk}"))?),
+        Some(pk) => Some(column_type(client, types, table, pk).await?.ok_or_else(|| format!("unknown primary key column: {pk}"))?),
         None => None,
     };
     if let Some(cursor) = after_read(body.get("after"))? {
@@ -154,7 +172,7 @@ async fn page(connection: &Connection, body: &Value, table: &str, pk: Option<&st
             if !PGWEB_FILTER_OPERATOR.contains(&operator.as_str()) {
                 return Err("invalid filter operator".to_string());
             }
-            let filter_type = if column.is_empty() { None } else { column_type(&client, types.as_ref(), table, column).await? };
+            let filter_type = if column.is_empty() { None } else { column_type(client, types, table, column).await? };
             let filter_type = filter_type.ok_or_else(|| format!("unknown filter column: {column}"))?;
             let column_sql = ident(column)?;
             if operator.starts_with("IS ") {
@@ -183,11 +201,11 @@ async fn page(connection: &Connection, body: &Value, table: &str, pk: Option<&st
 
     // With a key and known column types, a value over PGWEB_CUT_BYTES comes as a preview measured
     // in SQL, so a page of large json or text stays small; the page reads the whole row when needed.
-    let cuttable: Vec<(usize, String, &str)> = match (&types, pk) {
+    let cuttable: Vec<(usize, String, &str)> = match (types, pk) {
         (Some(types), Some(pk)) => types.iter().enumerate().filter(|(_, (name, _))| name != pk).filter_map(|(index, (name, kind))| cut_measure(kind).map(|measure| (index, name.clone(), measure))).collect(),
         _ => Vec::new(),
     };
-    let select_sql = match &types {
+    let select_sql = match types {
         Some(types) if !cuttable.is_empty() => {
             let mut selected = Vec::new();
             for (name, _) in types {
@@ -205,11 +223,16 @@ async fn page(connection: &Connection, body: &Value, table: &str, pk: Option<&st
         }
         _ => "*".to_string(),
     };
+    Ok(PageQuery { select_sql, from_sql, arguments, cuttable })
+}
 
-    let started = Instant::now();
+// The page's rows, stopped past PGWEB_QUERY_TIMEOUT_SEC; a table whose columns changed since its
+// types were read is read whole once, and its long values cut after reading.
+async fn page_read(connection: &Connection, client: &deadpool_postgres::Object, table: &str, query: PageQuery) -> Result<(Readable, Vec<Row>, Vec<(usize, String, &'static str)>), String> {
+    let PageQuery { select_sql, from_sql, arguments, cuttable } = query;
     let parameters: Vec<&(dyn ToSql + Sync)> = arguments.iter().map(|argument| argument as &(dyn ToSql + Sync)).collect();
     let read = |select_sql: String| {
-        let (client, parameters, from_sql) = (&client, &parameters, &from_sql);
+        let (parameters, from_sql) = (&parameters, &from_sql);
         async move {
             let readable = readable(client, &format!("SELECT {select_sql}{from_sql}")).await?;
             let rows = client.query(&readable.statement, parameters).await?;
@@ -217,7 +240,7 @@ async fn page(connection: &Connection, body: &Value, table: &str, pk: Option<&st
         }
     };
     let cancel = client.cancel_token();
-    let (readable, rows, cuttable) = timed(cancel, PGWEB_QUERY_TIMEOUT_SEC, async {
+    timed(cancel, PGWEB_QUERY_TIMEOUT_SEC, async {
         match read(select_sql.clone()).await {
             Ok((readable, rows)) => Ok((readable, rows, cuttable)),
             // a column changed since the types were read: read every column and cut after reading
@@ -230,9 +253,12 @@ async fn page(connection: &Connection, body: &Value, table: &str, pk: Option<&st
             Err(error) => Err(query_error(error)),
         }
     })
-    .await?;
-    let ms = (started.elapsed().as_secs_f64() * 10_000.0).round() / 10.0;
+    .await
+}
 
+// The page as JSON for the grid: its columns, its rows (a long value as a preview, named in
+// `cut`), the cursor of the next page and how long the read took.
+fn page_pack(readable: Readable, rows: &[Row], cuttable: &[(usize, String, &'static str)], pk: Option<&str>, limit: usize, ms: f64) -> Result<Vec<u8>, String> {
     let Readable { statement, writer, names } = readable;
     let shown = &rows[..rows.len().min(limit)];
     let column_count = names.len() - cuttable.len();

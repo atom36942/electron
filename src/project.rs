@@ -259,10 +259,7 @@ impl Call {
 
     /// A connection of Electron's pool; 503 when Postgres cannot be reached.
     pub async fn postgres(&self) -> Result<Postgres, Failure> {
-        postgres(&self.app).await.map_err(|error| {
-            eprintln!("electron: route '{}': {error}", self.route.key);
-            Failure::new(StatusCode::SERVICE_UNAVAILABLE, "postgres cannot be reached")
-        })
+        postgres(&self.app).await.map_err(|error| Failure::unreachable(&format!("route '{}'", self.route.key), error))
     }
 
     // What only Electron's own routes use of a request: what every request shares, the route's
@@ -346,10 +343,10 @@ impl Answer {
     }
 
     // An answer that could not be made is a mistake in the program: printed, and answered 500.
-    pub(crate) fn response(self, route: &str) -> crate::router::response::Answer {
+    pub(crate) fn response(self, route: &str) -> Result<axum::response::Response, Failure> {
         self.0.map_err(|error| {
             eprintln!("electron: route '{route}': {error}");
-            Failure::new(StatusCode::INTERNAL_SERVER_ERROR, "something went wrong")
+            Failure::internal()
         })
     }
 }

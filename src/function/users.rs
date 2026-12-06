@@ -102,7 +102,7 @@ async fn matches(password: &str, stored: String) -> bool {
 
 fn internal(error: impl std::fmt::Display) -> Failure {
     eprintln!("electron: users: {error}");
-    Failure::new(StatusCode::INTERNAL_SERVER_ERROR, "something went wrong")
+    Failure::internal()
 }
 
 // What Postgres refused, as every route answers it (`response::refused`). The one rule said in
@@ -125,10 +125,7 @@ fn writes(app: &AppState) -> Result<(), Failure> {
 
 // `lane`: a user found by a key and read (`Lane::Keyed`), or a user's row written (`Lane::Write`).
 async fn client(app: &AppState, lane: crate::postgres::Lane) -> Result<crate::postgres::Lent<'_>, Failure> {
-    app.shared.get(lane).await.map_err(|error| {
-        eprintln!("electron: users: {error}");
-        Failure::new(StatusCode::SERVICE_UNAVAILABLE, "postgres cannot be reached")
-    })
+    app.shared.get(lane).await.map_err(|error| Failure::unreachable("users", error))
 }
 
 // A statement of a route is prepared once on each connection and kept there, so a call is one

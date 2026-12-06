@@ -387,6 +387,19 @@ fn name_fit(name: &str) -> String {
     format!("{}_{:08x}", &name[..POSTGRES_NAME_LENGTH_MAX - MARK_LENGTH - 1], mark as u32)
 }
 
+// JSON text of a schema's parts, for the tests here and in `access.rs`.
+#[cfg(test)]
+pub(crate) mod text {
+    pub(crate) fn column(name: &str, datatype: &str, is_not_null: bool) -> String {
+        format!(r#"{{"name": "{name}", "datatype": "{datatype}", "is_not_null": {is_not_null}, "default": null, "identity": null, "old_name": null}}"#)
+    }
+
+    // A table with no rules but its primary key (`key`, its column names quoted) and the two switches.
+    pub(crate) fn table(columns: &[String], key: &str, is_update_disabled: bool, is_delete_disabled: bool) -> String {
+        format!(r#"{{"column": [{}], "primary_key": [{key}], "unique": [], "index": [], "check": [], "parent": [], "is_update_disabled": {is_update_disabled}, "is_delete_disabled": {is_delete_disabled}}}"#, columns.join(", "))
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -399,7 +412,7 @@ mod tests {
     const RULES_NONE: &str = r#""primary_key": [], "unique": [], "index": [], "check": [], "parent": [], "is_update_disabled": false, "is_delete_disabled": false"#;
 
     fn column_text(name: &str, datatype: &str) -> String {
-        format!(r#"{{"name": "{name}", "datatype": "{datatype}", "is_not_null": false, "default": null, "identity": null, "old_name": null}}"#)
+        text::column(name, datatype, false)
     }
 
     fn schema(text: &str) -> Vec<String> {
@@ -504,7 +517,7 @@ mod tests {
     #[test]
     fn a_parent_must_fit_its_column() {
         let schema = |parent: &str, index: &str, is_delete_disabled: bool| {
-            let column = |name: &str, datatype: &str| format!(r#"{{"name": "{name}", "datatype": "{datatype}", "is_not_null": true, "default": null, "identity": null, "old_name": null}}"#);
+            let column = |name: &str, datatype: &str| text::column(name, datatype, true);
             let table = |columns: String, key: &str, index: &str, parent: &str, is_delete_disabled: bool| format!(r#"{{"column": [{columns}], "primary_key": [{key}], "unique": [], "index": [{index}], "check": [], "parent": [{parent}], "is_update_disabled": false, "is_delete_disabled": {is_delete_disabled}}}"#);
             let post = table(column("id", "bigint"), r#""id""#, "", "", false);
             let pair = table(format!("{}, {}", column("a", "bigint"), column("b", "bigint")), r#""a", "b""#, "", "", false);

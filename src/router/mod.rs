@@ -24,11 +24,12 @@ use axum::routing::{on, MethodFilter};
 use axum::Router;
 use serde_json::{Map, Value};
 
-use crate::constant::{tuned, IMPORT_BODY_BYTES_MAX, MB_BYTES, OBJECT_ID_KEY, OBJECT_MODE_BUFFER, OBJECT_MODE_KEY, OBJECT_MODE_NOW, REQUEST_BODY_BYTES_MAX};
+use crate::constant::{OBJECT_ID_KEY, OBJECT_MODE_BUFFER, OBJECT_MODE_KEY, OBJECT_MODE_NOW, REQUEST_BODY_BYTES_MAX};
 use crate::function::object::{Import, Switch};
 use crate::function::route::{Asked, Ready};
 use crate::function::users::Changer;
-use crate::function::{message, monitor, object, pgweb, read, users};
+use crate::function::access::{self, Route, Work};
+use crate::function::{group, message, monitor, object, pgweb, read, users};
 use crate::project::{Answer, Call, Handler};
 use crate::router::input::Body;
 use crate::router::middleware::{bearer, User};
@@ -58,13 +59,14 @@ pub fn electron() -> Vec<(&'static str, Handler)> {
         named("public_user_read", user_read),
         named("private_user_read", user_read),
         // the rows of a table written under the route in access.json; never `users`, which has its
-        // own routes. On /my the caller's own rows alone (`is_owned`)
-        named("public_object_read", |call| object_read(call, false, false)),
-        named("private_object_read", |call| object_read(call, false, false)),
-        named("public_object_group", |call| object_group(call, false)),
-        named("private_object_group", |call| object_group(call, false)),
-        named("public_object_export", |call| object_read(call, false, true)),
-        named("private_object_export", |call| object_read(call, false, true)),
+        // own routes. What each does, and whether its rows are the caller's own, is its route in
+        // `access::ROUTE`
+        named("public_object_read", object_read),
+        named("private_object_read", object_read),
+        named("public_object_group", object_group),
+        named("private_object_group", object_group),
+        named("public_object_export", object_read),
+        named("private_object_export", object_read),
         named("public_object_create", object_create),
         // my: the logged-in user; every route here needs the access token
         named("my_profile", my_profile),
@@ -74,13 +76,13 @@ pub fn electron() -> Vec<(&'static str, Handler)> {
         named("my_account_deactivate", my_account_deactivate),
         named("my_logout", my_logout),
         named("my_api_usage", my_api_usage),
-        named("my_object_read", |call| object_read(call, true, false)),
-        named("my_object_group", |call| object_group(call, true)),
-        named("my_object_export", |call| object_read(call, true, true)),
+        named("my_object_read", object_read),
+        named("my_object_group", object_group),
+        named("my_object_export", object_read),
         named("my_object_create", object_create),
-        named("my_object_update", |call| object_update(call, true)),
-        named("my_object_deactivate", |call| object_switch(call, Switch::Off, true)),
-        named("my_object_delete", |call| object_delete(call, true)),
+        named("my_object_update", object_update),
+        named("my_object_deactivate", object_switch),
+        named("my_object_delete", object_delete),
         // messages between the caller and another user, named `user_id`: the two reads (to send
         // one, mark a conversation read and delete it are statements, the repo's `sql`)
         named("my_message_inbox", my_message_inbox),
@@ -100,18 +102,18 @@ pub fn electron() -> Vec<(&'static str, Handler)> {
         named("admin_user_deactivate", admin_user_deactivate),
         named("admin_user_activate", admin_user_activate),
         named("admin_user_logout", admin_user_logout),
-        named("admin_object_read", |call| object_read(call, false, false)),
-        named("admin_object_group", |call| object_group(call, false)),
-        named("admin_object_export", |call| object_read(call, false, true)),
+        named("admin_object_read", object_read),
+        named("admin_object_group", object_group),
+        named("admin_object_export", object_read),
         named("admin_object_create", object_create),
-        named("admin_object_update", |call| object_update(call, false)),
-        named("admin_object_deactivate", |call| object_switch(call, Switch::Off, false)),
-        named("admin_object_activate", |call| object_switch(call, Switch::On, false)),
-        named("admin_object_delete", |call| object_delete(call, false)),
+        named("admin_object_update", object_update),
+        named("admin_object_deactivate", object_switch),
+        named("admin_object_activate", object_switch),
+        named("admin_object_delete", object_delete),
         // a CSV file's rows, created, changed or removed in one call: the body may be large
-        named("admin_object_import_create", |call| object_import(call, Import::Create, "created")),
-        named("admin_object_import_update", |call| object_import(call, Import::Update, "updated")),
-        named("admin_object_import_delete", |call| object_import(call, Import::Delete, "deleted")),
+        named("admin_object_import_create", object_import),
+        named("admin_object_import_update", object_import),
+        named("admin_object_import_delete", object_import),
     ]
 }
 
@@ -135,8 +137,7 @@ pub fn electron_names() -> Vec<String> {
 pub fn create(app: App, routes: Vec<Ready>) -> Router {
     routes
         .into_iter()
-        .fold(Router::new(), add)
-        .route_layer(axum::middleware::from_fn_with_state(app.clone(), middleware::check))
+        .fold(Router::new(), |router, ready| add(router, &app, ready))
         .layer(axum::extract::DefaultBodyLimit::max(REQUEST_BODY_BYTES_MAX))
         .fallback(async || route_not_found())
         .method_not_allowed_fallback(async || method_not_allowed())
@@ -146,25 +147,23 @@ pub fn create(app: App, routes: Vec<Ready>) -> Router {
         .with_state(app)
 }
 
-// One route. A body that is a file may be as large as a file may be (an import of Electron's, a
-// project's file route by its tunable size), not as any other body.
-fn add(router: Router<App>, ready: Ready) -> Router<App> {
+// One route, behind the middleware, which is handed the route it checks. A body that is a file
+// may be as large as a file may be (`Route::body_bytes_max`), not as any other body.
+fn add(router: Router<App>, app: &App, ready: Ready) -> Router<App> {
     let filter = MethodFilter::try_from(ready.route.method.clone()).expect("a standard HTTP method");
     let path = ready.route.path.clone();
-    let file_bytes_max = match (ready.route.input.body, ready.route.is_core) {
-        (Body::File, true) => Some(IMPORT_BODY_BYTES_MAX),
-        (Body::File, false) => Some(tuned().route_file_mb_max * MB_BYTES),
-        _ => None,
-    };
+    let checked = axum::middleware::from_fn_with_state((app.clone(), ready.route.clone()), middleware::check);
+    let file_bytes_max = (ready.route.input.body == Body::File).then(|| ready.route.body_bytes_max());
     let ready = Arc::new(ready);
     let served = on(filter, move |State(app): State<App>, request: Request| {
         let ready = ready.clone();
         async move { serve(&app, &ready, request).await }
     });
-    router.route(&path, match file_bytes_max {
+    let served = match file_bytes_max {
         Some(bytes_max) => served.layer(axum::extract::DefaultBodyLimit::max(bytes_max)),
         None => served,
-    })
+    };
+    router.route(&path, served.route_layer(checked))
 }
 
 // A request taken apart for its route: the values of its path, its query string, who calls and
@@ -210,10 +209,6 @@ async fn serve(app: &App, ready: &Ready, request: Request) -> Response {
 
 fn done(response: Response) -> Done {
     Ok(Answer::ready(response))
-}
-
-fn refuse(message: impl Into<String>) -> Failure {
-    Failure::new(StatusCode::BAD_REQUEST, message.into())
 }
 
 // A required text or whole number: there, because the route's input was checked.
@@ -322,46 +317,61 @@ async fn pgweb_action(mut call: Call) -> Done {
 // object: the rows of a table written under the route in access.json, which names its rules by
 // the route's key
 
-// What a read takes in its query string. An export is a read without pages or relations.
+// The route in `access::ROUTE` of an object function: its work and whether its rows are the caller's.
+fn object_route(call: &Call) -> &'static Route {
+    access::route(call.key()).expect("every object route of Electron's is in access::ROUTE")
+}
+
+// What a read takes in its query string. An export is a read without pages or relations: its
+// entry takes neither.
 fn read_request(call: &mut Call, is_export: bool) -> read::Request {
     let (after, relation) = if is_export { (None, None) } else { (call.take_text("after"), call.take_text("relation")) };
     read::Request { column: call.take_text("column"), filter: call.take_text("filter"), order: call.take_text("order"), limit: call.int("limit").map(|limit| limit.to_string()), after, relation, owner: None, is_export }
 }
 
+// On a /my route, the owner column the caller names (`owner`); only those routes take one.
+fn owner_named<'a>(call: &'a Call, route: &Route) -> Option<&'a str> {
+    if route.is_owned { call.text("owner") } else { None }
+}
+
 // On a /my route, the column that says a row is the caller's (the one `owner` names, or the
 // table's first) with the caller: only those rows are read.
-fn owned(call: &Call, listed: &[String], is_owned: bool) -> Result<Option<(String, i64)>, Failure> {
-    if !is_owned {
+fn owned(call: &Call, route: &Route, listed: &[String]) -> Result<Option<(String, i64)>, Failure> {
+    if !route.is_owned {
         return Ok(None);
     }
-    Ok(Some((object::owner_of(listed, call.text("owner"))?.to_string(), caller(call)?)))
+    Ok(Some((object::owner_of(listed, owner_named(call, route))?.to_string(), caller(call)?)))
 }
 
 // The rows of a table, a page at a time, or the same read sent as a CSV file: every row found,
 // passed on as Postgres writes it.
-async fn object_read(mut call: Call, is_owned: bool, is_export: bool) -> Done {
+async fn object_read(mut call: Call) -> Done {
+    let route = object_route(&call);
+    let is_export = route.work == Work::Export;
     let mut request = read_request(&mut call, is_export);
     let (app, name) = (call.app(), text(&call, "table"));
     if name == crate::postgres::schema::TABLE_USERS {
-        return Err(refuse(format!("table '{name}' has its own routes (user-read)")));
+        return Err(Failure::bad_request(format!("table '{name}' has its own routes (user-read)")));
     }
     let tables = app.read.get(call.key()).ok_or_else(|| Failure::new(StatusCode::NOT_FOUND, "the route reads no table"))?;
-    let table = tables.get(name).ok_or_else(|| refuse(format!("table '{name}' cannot be read")))?;
-    request.owner = owned(&call, &table.owner, is_owned)?;
+    let table = tables.get(name).ok_or_else(|| Failure::bad_request(format!("table '{name}' cannot be read")))?;
+    request.owner = owned(&call, route, &table.owner)?;
     if is_export {
-        let copy_sql = read::export_sql(table, tables, &request).map_err(refuse)?;
+        let copy_sql = read::export_sql(table, tables, &request).map_err(Failure::bad_request)?;
         return done(crate::function::export::csv(&app.pool, copy_sql, name, false).await?);
     }
     done(ok_raw(read::rows(&app.shared, tables, table, &request).await?))
 }
 
-// The rows of a table counted by the values of columns; the caller's own on /my.
-async fn object_group(mut call: Call, is_owned: bool) -> Done {
-    let mut request = read::GroupRequest { group: call.take_text("group"), sum: call.take_text("sum"), avg: call.take_text("avg"), min: call.take_text("min"), max: call.take_text("max"), filter: call.take_text("filter"), limit: call.int("limit").map(|limit| limit.to_string()), owner: None };
+// The rows of a table counted by the values of columns; the caller's own on /my. (`users` is
+// never under a group route: startup refuses it there.)
+async fn object_group(mut call: Call) -> Done {
+    let route = object_route(&call);
+    let mut request = group::Request { group: call.take_text("group"), sum: call.take_text("sum"), avg: call.take_text("avg"), min: call.take_text("min"), max: call.take_text("max"), filter: call.take_text("filter"), limit: call.int("limit").map(|limit| limit.to_string()), owner: None };
     let (app, name) = (call.app(), text(&call, "table"));
-    let table = app.read.get(call.key()).and_then(|tables| tables.get(name)).filter(|_| name != crate::postgres::schema::TABLE_USERS).ok_or_else(|| refuse(format!("table '{name}' cannot be read")))?;
-    request.owner = owned(&call, &table.owner, is_owned)?;
-    done(ok_raw(read::groups(&app.pool, table, &request).await?))
+    let table = app.read.get(call.key()).and_then(|tables| tables.get(name)).ok_or_else(|| Failure::bad_request(format!("table '{name}' cannot be read")))?;
+    request.owner = owned(&call, route, &table.owner)?;
+    done(ok_raw(group::groups(&app.pool, table, &request).await?))
 }
 
 // New rows of a table: its columns in the body, which is checked against the table's own fields
@@ -371,39 +381,50 @@ async fn object_create(mut call: Call) -> Done {
     let is_buffered = match call.text(OBJECT_MODE_KEY) {
         None | Some(OBJECT_MODE_NOW) => false,
         Some(OBJECT_MODE_BUFFER) => true,
-        Some(_) => return Err(refuse(format!("'{OBJECT_MODE_KEY}' is {OBJECT_MODE_NOW} or {OBJECT_MODE_BUFFER}"))),
+        Some(_) => return Err(Failure::bad_request(format!("'{OBJECT_MODE_KEY}' is {OBJECT_MODE_NOW} or {OBJECT_MODE_BUFFER}"))),
     };
     let given = call.take_rest();
-    done(ok_raw(object::create(call.app(), call.key(), text(&call, "table"), given, call.user().map(|user| user.id), is_buffered).await?))
+    done(ok_raw(object::create(call.app(), object_route(&call), text(&call, "table"), given, call.user().map(|user| user.id), is_buffered).await?))
 }
 
 // A row that is there, changed: the table's key (`id`) in the body with the columns to change. On
 // /my, `owner` in the query string as for a read. Answers the row as it is now.
-async fn object_update(mut call: Call, is_owned: bool) -> Done {
+async fn object_update(mut call: Call) -> Done {
+    let route = object_route(&call);
     let given = call.take_rest();
-    done(ok_raw(object::update(call.app(), call.key(), text(&call, "table"), given, caller(&call)?, is_owned.then(|| call.text("owner"))).await?))
+    done(ok_raw(object::update(call.app(), route, text(&call, "table"), given, caller(&call)?, owner_named(&call, route)).await?))
 }
 
 // Rows switched off or on again: their keys in the body, a list (`{"id": [5, 6, 7]}`), and
 // nothing else. Only an admin switches a row on again, as for a user. Answers how many.
-async fn object_switch(call: Call, to: Switch, is_owned: bool) -> Done {
-    let ids = call.value(OBJECT_ID_KEY).and_then(Value::as_array).ok_or_else(|| refuse(format!("'{OBJECT_ID_KEY}' must be a list")))?;
-    let changed = object::switch(call.app(), call.key(), text(&call, "table"), ids, to, caller(&call)?, is_owned.then(|| call.text("owner"))).await?;
+async fn object_switch(call: Call) -> Done {
+    let route = object_route(&call);
+    let Work::Switch(to) = route.work else { unreachable!("'{}' switches no rows", route.key) };
+    let ids = call.value(OBJECT_ID_KEY).and_then(Value::as_array).ok_or_else(|| Failure::bad_request(format!("'{OBJECT_ID_KEY}' must be a list")))?;
+    let changed = object::switch(call.app(), route, text(&call, "table"), ids, to, caller(&call)?, owner_named(&call, route)).await?;
     done(counted(if to == Switch::Off { "deactivated" } else { "activated" }, changed))
 }
 
 // Rows removed: their keys in the query string, comma separated (a DELETE has no body a proxy
 // must keep). Answers how many.
-async fn object_delete(call: Call, is_owned: bool) -> Done {
-    let removed = object::delete(call.app(), call.key(), text(&call, "table"), text(&call, OBJECT_ID_KEY), caller(&call)?, is_owned.then(|| call.text("owner"))).await?;
+async fn object_delete(call: Call) -> Done {
+    let route = object_route(&call);
+    let removed = object::delete(call.app(), route, text(&call, "table"), text(&call, OBJECT_ID_KEY), caller(&call)?, owner_named(&call, route)).await?;
     done(counted("deleted", removed))
 }
 
 // A CSV file's rows written to a table in one call, all or none; answers how many, under the
 // word for what was done to them.
-async fn object_import(mut call: Call, mode: Import, word: &'static str) -> Done {
+async fn object_import(mut call: Call) -> Done {
+    let route = object_route(&call);
+    let Work::Import(mode) = route.work else { unreachable!("'{}' imports no file", route.key) };
     let file = call.take_file();
-    let rows = object::import(call.app(), call.key(), text(&call, "table"), mode, file, caller(&call)?).await?;
+    let rows = object::import(call.app(), route, text(&call, "table"), mode, file, caller(&call)?).await?;
+    let word = match mode {
+        Import::Create => "created",
+        Import::Update => "updated",
+        Import::Delete => "deleted",
+    };
     done(counted(word, rows))
 }
 
@@ -532,10 +553,10 @@ fn permissions_check(permissions: &Value, known: &[i32]) -> Result<(), Failure> 
     let mut seen = Vec::new();
     for id in permissions.as_array().into_iter().flatten().filter_map(Value::as_i64) {
         if !i32::try_from(id).is_ok_and(|id| known.contains(&id)) {
-            return Err(refuse(format!("'permissions' has an unknown id: {id} (no route with is_permission true has it)")));
+            return Err(Failure::bad_request(format!("'permissions' has an unknown id: {id} (no route with is_permission true has it)")));
         }
         if seen.contains(&id) {
-            return Err(refuse(format!("'permissions' has {id} more than once")));
+            return Err(Failure::bad_request(format!("'permissions' has {id} more than once")));
         }
         seen.push(id);
     }
