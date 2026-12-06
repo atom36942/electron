@@ -208,6 +208,9 @@ pub const POSTGRES_SCHEMA_LOCK_RETRY_MS: u64 = 100;
 pub const POSTGRES_DATATYPE: [&str; 14] = ["text", "smallint", "integer", "bigint", "numeric", "double precision", "boolean", "date", "timestamptz", "jsonb", "uuid", "text[]", "integer[]", "bigint[]"];
 pub const POSTGRES_DATATYPE_IDENTITY: [&str; 3] = ["smallint", "integer", "bigint"];
 pub const POSTGRES_INDEX_METHOD: [&str; 5] = ["btree", "gin", "gist", "hash", "brin"];
+// the index that finds rows by a value of its first column: what a parent's column and a
+// relation's `to` must lead (`schema::is_found_by`), as they are looked up once per row
+pub const POSTGRES_LOOKUP_INDEX_METHOD: &str = "btree";
 // A delete always removes the row; a row is kept and switched off with deactivated_at.
 pub const POSTGRES_COLUMN_FORBIDDEN: [&str; 2] = ["deleted_at", "deleted_by_id"];
 

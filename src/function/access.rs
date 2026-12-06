@@ -16,7 +16,7 @@ use serde::Deserialize;
 use crate::constant::{DEACTIVATED_AT_COLUMN, DEACTIVATED_AT_DATATYPE, DEACTIVATED_BY_COLUMN, DEACTIVATED_BY_DATATYPE, OBJECT_BUFFER_ROWS_LIMIT, LOG_TABLE, SCHEMA_FILE, SYSTEM_COLUMN, USERS_ACTIVE_ONLY, USERS_OWN_ROUTE_COLUMN, USERS_READ_BLOCKED_COLUMN, USERS_SYSTEM_COLUMN};
 use crate::function::object::{Import, Switch};
 use crate::function::read::{Table, Tables};
-use crate::postgres::schema::{Schema, TABLE_USERS};
+use crate::postgres::schema::{is_found_by, Schema, TABLE_USERS};
 use crate::router::input::{Place, Taken};
 
 pub const MY_PROFILE: &str = "GET /my/profile";
@@ -450,7 +450,8 @@ pub fn read_tables(access: &Access, schema: &Schema, key: &str) -> Tables {
         let owner = rule.owner_column.clone().unwrap_or_default();
         let not_null = table.column.iter().filter(|column| column.is_not_null || table.primary_key.contains(&column.name)).map(|column| column.name.clone()).collect();
         let only = route.users_only().filter(|_| name == TABLE_USERS && !is_deactivated_shown);
-        tables.insert(name.clone(), Table { name: name.clone(), column, key, not_null, only, owner });
+        let found_by = table.column.iter().filter(|column| is_found_by(table, &column.name)).map(|column| column.name.clone()).collect();
+        tables.insert(name.clone(), Table { name: name.clone(), column, key, not_null, only, owner, found_by });
     }
     tables
 }

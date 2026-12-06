@@ -1308,6 +1308,9 @@ fn an_admin_reads_users_with_filters_order_and_pages() {
     assert_eq!(refused_read(&[("page", "2")]), (400, "'page' is not accepted".to_string()));
     assert_eq!(refused_read(&[("relation", r#"[{"table": "log_api", "from": "id", "to": "created_by_id", "take": "count"}]"#)]), (400, "relation: table 'log_api' cannot be read".to_string()));
     assert_eq!(refused_read(&[("relation", r#"[{"table": "users", "from": "id", "to": "password", "take": "count"}]"#)]), (400, "relation: column 'password' of 'users' cannot be read".to_string()));
+    // a relation looks its `to` up once per row: one no index of the schema starts with is refused, an indexed one (`email`) is not
+    assert_eq!(refused_read(&[("relation", r#"[{"table": "users", "from": "username", "to": "name", "take": "count"}]"#)]), (400, r#"relation: 'users.name' has no index that starts with it, and a relation looks it up once per row: add one to 'users' in schema.json ("index": [{"method": "btree", "on": "name", "where": null}])"#.to_string()));
+    assert_eq!(read(&[("filter", &format!("[{mine}]")), ("relation", r#"[{"table": "users", "from": "username", "to": "email", "take": "count"}]"#)]).0, 200);
     assert_eq!(refused_read(&[("limit", "100000")]), (400, "limit is a number from 1 to 1000".to_string()));
     assert_eq!(refused_read(&[("filter", r#"[["role", "=", "admin"]]"#)]).0, 400);
     assert_eq!(refused(PORT, "GET", "/admin/user-read", None, Value::Null), (401, "token missing".to_string()));

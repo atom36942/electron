@@ -4,7 +4,7 @@ use std::collections::BTreeMap;
 
 use serde::Deserialize;
 
-use crate::constant::{POSTGRES_COLUMN_FORBIDDEN, POSTGRES_DATATYPE, POSTGRES_DATATYPE_IDENTITY, POSTGRES_INDEX_METHOD, POSTGRES_NAME_LENGTH_MAX};
+use crate::constant::{POSTGRES_COLUMN_FORBIDDEN, POSTGRES_DATATYPE, POSTGRES_DATATYPE_IDENTITY, POSTGRES_INDEX_METHOD, POSTGRES_LOOKUP_INDEX_METHOD, POSTGRES_NAME_LENGTH_MAX};
 use crate::load::written;
 
 // The whole schema, a project's `schema.json` laid on Electron's own (`core::schema`): every key
@@ -280,9 +280,7 @@ fn check(schema: &Schema) -> Vec<String> {
             }
             // removing a parent row looks its children up by this column: without an index that
             // starts with it, every delete would read the whole table
-            let starts = |on: &str| on.split(',').next().is_some_and(|first| first.trim().trim_matches('"') == name);
-            // (one that holds every row: a partial one does not find the rows it leaves out)
-            if !(table.index.iter().any(|index| index.method == "btree" && index.only.is_none() && starts(&index.on)) || table.unique.iter().any(|unique| unique.only.is_none() && unique.column.first() == Some(name)) || table.primary_key.first() == Some(name)) {
+            if !is_found_by(table, name) {
                 errors.push(format!("table '{table_name}' parent column '{name}' needs a btree index that starts with it (\"on\": \"{name}\", \"where\": null)"));
             }
         }
@@ -359,6 +357,17 @@ fn slug(sql: &str) -> String {
         }
     }
     slug.trim_end_matches('_').to_string()
+}
+
+// Whether rows of the table are found by a value of `column` without reading the whole table: a
+// btree index, a unique rule or the primary key starts with it, and holds every row (a partial
+// one does not find the rows it leaves out). Asked of a parent's column, and of the column a
+// relation looks rows up by (`read::Table.found_by`).
+pub fn is_found_by(table: &Table, column: &str) -> bool {
+    let starts = |on: &str| on.split(',').next().is_some_and(|first| first.trim().trim_matches('"') == column);
+    table.index.iter().any(|index| index.method == POSTGRES_LOOKUP_INDEX_METHOD && index.only.is_none() && starts(&index.on))
+        || table.unique.iter().any(|unique| unique.only.is_none() && unique.column.first().is_some_and(|first| first == column))
+        || table.primary_key.first().is_some_and(|key| key == column)
 }
 
 // The name of the index behind a `unique` entry, and of an `index` entry: made from what it

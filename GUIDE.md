@@ -646,7 +646,7 @@ A relation is `{"table", "from", "to", "take"}`: the other table, this table's c
 - The other table must be under the same route in `access.json`; only its readable columns are reached, else 400 `relation: table 'x' cannot be read`.
 - Under `/my`, only the caller's own rows of the other table (its first `owner_column`): others' comments on the caller's task need the `/private` read or a project route.
 - `users` here gives only its allowed columns, never a deactivated user except to an admin.
-- Index the `to` column (`"on": "task_id, id"`): it is looked up per row.
+- `to` is looked up once per row, so it must start a btree index (`"on": "task_id, id"`, `where` null), a unique rule or the primary key of the other table; else 400 `relation: 'task_comment.task_id' has no index that starts with it, ...`, naming the index to add in `schema.json`.
 
 ### Group
 `GET /<tier>/object-group/<table>` counts rows by column values (dashboards, filter choices).

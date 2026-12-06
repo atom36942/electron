@@ -33,6 +33,9 @@ pub struct Table {
     // the columns that say whose row it is, the one used by default first (the table's
     // `owner_column` in access.json); none: the table has no owner, and is read whole where rows are owned
     pub owner: Vec<String>,
+    // the columns its rows are found by without reading the whole table (`schema::is_found_by`):
+    // a relation looks rows up by its `to` once per row read, so it must be one of these
+    pub found_by: Vec<String>,
 }
 
 // What the caller sent, each as its text in the query string.
@@ -198,7 +201,7 @@ impl<'a> Build<'a> {
 
 // One relation: what each row gets from another table, joined on a column of each. It becomes a
 // part of the row's own JSON, read by Postgres in the same statement, so a page with relations is
-// still one trip. `to` should be indexed in the other table: it is looked up once per row. The key
+// still one trip. `to` must lead an index of the other table: it is looked up once per row. The key
 // added is the table's name (with `_<take>` for a number) unless `as` names it: two relations to
 // one table (who made a row and who it is assigned to) need it, since one key cannot hold both.
 //   {"table": "users", "from": "created_by_id", "to": "id", "take": "row"}            -> "users": {...} or null
@@ -218,6 +221,11 @@ fn relation(table: &Table, tables: &Tables, entry: &Value, owner_place: Option<&
     let datatype_of = |table: &Table, column: &str| table.column.iter().find(|(name, _)| name == column).map(|(_, datatype)| datatype.clone()).ok_or_else(|| format!("relation: column '{column}' of '{}' cannot be read", table.name));
     if datatype_of(table, from)? != datatype_of(other, to)? {
         return Err(format!("relation: '{from}' and '{other_name}.{to}' are not of the same datatype"));
+    }
+    // looked up once per row read: without an index, a page of rows read the other table that
+    // many times, and a few such reads at once held every connection of the pool
+    if !other.found_by.iter().any(|column| column == to) {
+        return Err(format!("relation: '{other_name}.{to}' has no index that starts with it, and a relation looks it up once per row: add one to '{other_name}' in schema.json (\"index\": [{{\"method\": \"btree\", \"on\": \"{to}\", \"where\": null}}])"));
     }
     let mut only = other.only.map(|only| format!(" AND {}", only.replace("{t}", "o"))).unwrap_or_default();
     // where rows are owned, a relation brings only the caller's own rows of the other table
@@ -530,7 +538,7 @@ pub(super) mod tests {
     // a table that may be read, with a column of each kind (also `group.rs`'s)
     pub(in crate::function) fn table() -> Table {
         let column = [("id", "bigint"), ("name", "text"), ("role", "smallint"), ("created_at", "timestamptz"), ("tags", "text[]"), ("data", "jsonb")];
-        Table { name: "item".to_string(), column: column.iter().map(|(name, datatype)| (name.to_string(), datatype.to_string())).collect(), key: Some("id".to_string()), not_null: vec!["id".to_string()], only: None, owner: vec!["created_by_id".to_string()] }
+        Table { name: "item".to_string(), column: column.iter().map(|(name, datatype)| (name.to_string(), datatype.to_string())).collect(), key: Some("id".to_string()), not_null: vec!["id".to_string()], only: None, owner: vec!["created_by_id".to_string()], found_by: vec!["id".to_string(), "role".to_string()] }
     }
 
     // the tables a relation may reach: `item` itself, and `note`, whose rows belong to an item
@@ -538,7 +546,7 @@ pub(super) mod tests {
         let note = [("id", "bigint"), ("item_id", "bigint"), ("text", "text"), ("score", "integer"), ("data", "jsonb")];
         let mut tables = Tables::new();
         tables.insert("item".to_string(), table());
-        tables.insert("note".to_string(), Table { name: "note".to_string(), column: note.iter().map(|(name, datatype)| (name.to_string(), datatype.to_string())).collect(), key: Some("id".to_string()), not_null: vec!["id".to_string()], only: None, owner: vec!["created_by_id".to_string()] });
+        tables.insert("note".to_string(), Table { name: "note".to_string(), column: note.iter().map(|(name, datatype)| (name.to_string(), datatype.to_string())).collect(), key: Some("id".to_string()), not_null: vec!["id".to_string()], only: None, owner: vec!["created_by_id".to_string()], found_by: vec!["id".to_string(), "item_id".to_string()] });
         tables
     }
 
@@ -685,6 +693,10 @@ pub(super) mod tests {
         assert_eq!(refused(r#"[{"table": "secret", "from": "id", "to": "id", "take": "row"}]"#), "relation: table 'secret' cannot be read");
         assert_eq!(refused(r#"[{"table": "note", "from": "id", "to": "password", "take": "count"}]"#), "relation: column 'password' of 'note' cannot be read");
         assert_eq!(refused(r#"[{"table": "note", "from": "name", "to": "item_id", "take": "count"}]"#), "relation: 'name' and 'note.item_id' are not of the same datatype");
+        // a `to` no index starts with is refused, whatever is taken: it would be read whole for every row
+        for take in [r#""take": "row""#, r#""take": "rows""#, r#""take": "count""#, r#""take": "max", "of": "id""#] {
+            assert_eq!(refused(&format!(r#"[{{"table": "note", "from": "name", "to": "text", {take}}}]"#)), r#"relation: 'note.text' has no index that starts with it, and a relation looks it up once per row: add one to 'note' in schema.json ("index": [{"method": "btree", "on": "text", "where": null}])"#);
+        }
         assert_eq!(refused(r#"[{"table": "note", "from": "id", "to": "item_id", "take": "sum"}]"#), r#"relation: 'sum' needs "of", the column it is taken of"#);
         assert_eq!(refused(r#"[{"table": "note", "from": "id", "to": "item_id", "take": "avg", "of": "text"}]"#), "relation: 'avg' cannot be taken of 'text', a text column");
         assert_eq!(refused(r#"[{"table": "note", "from": "id", "to": "item_id", "take": "rows", "limit": 0}]"#), format!("relation: limit is a number from 1 to {READ_RELATION_ROWS_MAX}"));
