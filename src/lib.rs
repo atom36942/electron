@@ -14,6 +14,8 @@ mod load;
 mod new;
 mod postgres;
 mod project;
+#[cfg(test)]
+mod release;
 mod router;
 mod start;
 mod test;

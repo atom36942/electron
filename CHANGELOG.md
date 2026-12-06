@@ -2,7 +2,7 @@
 
 Every version of Electron, the newest first: what is new, what a project must change, and what a caller sees differently. `GUIDE.md` and `docs/` (`electron guide`) and `README.md` describe only the present version.
 
-## Unreleased (a major version: 6.0.0)
+## Unreleased
 `access.json` is gone: what a route reaches is the key `access` of its `api.json` entry.
 
 **What a project must change**
