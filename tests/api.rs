@@ -756,7 +756,7 @@ fn api_file_problems_stop_startup() {
     // entry that names some stops it, and says who starts such a project
     let own = |work: Value| {
         let mut api: Value = serde_json::from_str(&api_unlogged()).unwrap();
-        api["GET /nothing"] = json!({"id": 1000, "is_active": true, "is_token": false, "role": null, "is_permission": false, "user_check_mode": null, "rate_limit": null, "is_log": false, "cache": null});
+        api["GET /nothing"] = json!({"id": 1000, "is_active": true, "is_token": false, "role": null, "is_permission": false, "user_check_mode": null, "rate_limit": null, "is_log": false, "cache": null, "access": null});
         api["GET /nothing"].as_object_mut().unwrap().extend(work.as_object().unwrap().clone());
         deployment.api(&api.to_string());
         deployment.stops(&postgres_url())
@@ -3260,7 +3260,7 @@ fn a_project_adds_its_own_routes() {
     deployment.more = vec![("constant_route_file_mb_max", "1")];
     let mark = format!("route_{}", std::process::id());
     let entry = |id: u32, is_token: bool, more: Value| {
-        let mut entry = json!({"id": id, "is_active": true, "is_token": is_token, "role": null, "is_permission": false, "user_check_mode": if is_token { json!("token") } else { Value::Null }, "rate_limit": null, "is_log": false, "cache": null, "code": null});
+        let mut entry = json!({"id": id, "is_active": true, "is_token": is_token, "role": null, "is_permission": false, "user_check_mode": if is_token { json!("token") } else { Value::Null }, "rate_limit": null, "is_log": false, "cache": null, "code": null, "access": null});
         entry.as_object_mut().unwrap().extend(more.as_object().unwrap().clone());
         entry
     };
@@ -4068,7 +4068,7 @@ fn what_postgres_refuses_is_answered_alike_by_every_route() {
     deployment.access(&json!({"POST /admin/object-create/{table}": {"electron_test_slot": {"blocked_column": []}}, "PUT /admin/object-update/{table}": {"electron_test_slot": {"blocked_column": []}}, "GET /admin/object-read/{table}": {"electron_test_slot": {"blocked_column": []}}}).to_string());
     let mut api: Value = serde_json::from_str(&api_unlogged()).unwrap();
     api["POST /slot"] = json!({"id": 1000, "is_active": true, "is_token": true, "role": null, "is_permission": false, "user_check_mode": "token", "rate_limit": null, "is_log": false, "cache": null, "sql": "slot_add", "code": null, "is_one_row": true,
-        "input": {"resource_id": {"datatype": "bigint", "is_required": false, "in": "body"}, "status": {"datatype": "smallint", "is_required": false, "in": "body"}, "code": {"datatype": "text", "is_required": false, "in": "body"}}});
+        "input": {"resource_id": {"datatype": "bigint", "is_required": false, "in": "body"}, "status": {"datatype": "smallint", "is_required": false, "in": "body"}, "code": {"datatype": "text", "is_required": false, "in": "body"}}, "access": null});
     deployment.api(&api.to_string());
     std::fs::create_dir_all(deployment.folder.join("sql")).unwrap();
     std::fs::write(deployment.folder.join("sql").join("slot_add.sql"), "INSERT INTO electron_test_slot (resource_id, status, code) VALUES (:resource_id, coalesce(:status, 1), :code) RETURNING id").unwrap();
@@ -4117,7 +4117,7 @@ fn a_read_only_server_refuses_every_write_of_a_user_the_same_way() {
             entry["is_active"] = json!(true);
         }
     }
-    api["GET /refuse"] = json!({"id": 1000, "is_active": true, "is_token": false, "role": null, "is_permission": false, "user_check_mode": null, "rate_limit": null, "is_log": false, "cache": null, "sql": "refuse", "code": null, "input": {}, "is_one_row": true});
+    api["GET /refuse"] = json!({"id": 1000, "is_active": true, "is_token": false, "role": null, "is_permission": false, "user_check_mode": null, "rate_limit": null, "is_log": false, "cache": null, "sql": "refuse", "code": null, "input": {}, "is_one_row": true, "access": null});
     deployment.api(&api.to_string());
     std::fs::create_dir_all(deployment.folder.join("sql")).unwrap();
     std::fs::write(deployment.folder.join("sql").join("refuse.sql"), "SELECT 1 AS found WHERE (SELECT electron_refuse(404, 'nothing is here'))").unwrap();

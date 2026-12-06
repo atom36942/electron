@@ -321,7 +321,7 @@ pub fn repo_schema() -> String {
 // The `access` of every entry of Electron's that has one, by route: what `access::parse` reads.
 #[cfg(test)]
 pub fn repo_access() -> String {
-    let reach: Map<String, Value> = own(API).into_iter().filter_map(|(key, mut entry)| entry.get_mut(crate::constant::ACCESS_KEY).map(Value::take).map(|rule| (key, rule))).collect();
+    let reach: Map<String, Value> = own(API).into_iter().filter_map(|(key, mut entry)| entry.get_mut(crate::constant::ACCESS_KEY).map(Value::take).filter(|rule| !rule.is_null()).map(|rule| (key, rule))).collect();
     Value::Object(reach).to_string()
 }
 

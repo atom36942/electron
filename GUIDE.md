@@ -198,7 +198,7 @@ Anything that is not a table, a route or access is a key here; a project never n
 - `GET /info` answers anyone `version`, `signup_role`, `permission` (id and route of each permission route) and `meta` (labels laid on Electron's): a page reads `message.meta.label.task.status`. Nothing secret here; nothing here touches the database.
 
 ## access — `access` in `api.json`: what each route reaches; the four tiers
-`access` is a key of the `api.json` entry of the routes that reach tables through it: object routes, user reads, `GET /my/profile`, the two `users` updates. A table is reached only by the routes whose `access` writes it. Electron's entry of each has one (`electron core "GET /my/profile"`); written, it replaces Electron's whole (keep what is still wanted). On any other route, a project's own included, it stops the start: a route in SQL or code decides in its statement or code.
+`access` is a key of every `api.json` entry: an object on Electron's routes that take table and columns from the caller (object routes, user reads, `GET /my/profile`, the two `users` updates), `null` on every other route. A table is reached only by the routes whose `access` writes it. Electron's entry of each has one (`electron core "GET /my/profile"`); written, it replaces Electron's whole (keep what is still wanted). A project's own route writes `"access": null` (anything else stops the start): its statement or code is the rule (`electron guide sql`).
 
 ```json
 {
@@ -274,7 +274,11 @@ Every route has exactly one entry with every key; Electron checks each request a
 - SQL: the tasks of a project for its members (a join on `:caller`); close a task unless already closed (`electron_refuse`); totals per status for a dashboard.
 - Code: send an email or call a payment service; import a file then write rows by what each line says; answer a generated PDF or a file from disk.
 
-Electron's routes are already there (`electron core`), each naming its work and `input`. `electron core` prints all it holds; narrower: `electron core routes`, one line per route (`GET /my/profile 9 token code`: key, id, who calls (`public`, `token`, `role:2,3`, `permission`, `role:1+permission`), work (`sql`, `code`), `off` when switched off); `electron core "GET /my/profile"`, its entry (`access` in it) and statement; `electron core users`, a table and each route's `access` naming it. Write one only to change it, with only the changed keys:
+Electron's routes are already there (`electron core`), each naming its work and `input`. `electron core` prints all it holds; narrower: `electron core routes`, one line per route (`GET /my/profile 9 token code`: key, id, who calls (`public`, `token`, `role:2,3`, `permission`, `role:1+permission`), work (`sql`, `code`), `off` when switched off); `electron core users`, a table and each route's `access` naming it.
+
+Writing `api.json` (one level: route, then its keys; both checked at start):
+- A route of the project's own (SQL or code): all 14 keys, a value or `null`.
+- One of Electron's: only the keys changed; a key written replaces Electron's (copying the whole entry freezes Electron's values and misses its fixes on upgrade). The whole entry of any route: `electron core "<route>"`.
 
 ```json
 {
@@ -284,23 +288,22 @@ Electron's routes are already there (`electron core`), each naming its work and 
 }
 ```
 
-A project route writes all thirteen keys, `null` where one does not apply.
-
-| Key | Value |
-|---|---|
-| `id` | Unique. Electron's are fixed; the project's 1000 to 32767 |
-| `is_active` | `false`: 404 `route is switched off` |
-| `is_token` | `true`: needs `Authorization: Bearer <access token>`. `false`: `role` and `user_check_mode` `null`, `is_permission` `false` |
-| `role` | `null` or the roles allowed (`[2, 3]`), never `[]` |
-| `is_permission` | `true`: the route's id must be in the user's `permissions` |
-| `user_check_mode` | `null` without token; `"token"` or `"postgres"` (table below) |
-| `rate_limit` | `null` or `{"limit": 60, "window_sec": 60}`, each 1 or more (`electron guide rate-limit`) |
-| `is_log` | `true`: each call is a `log_api` row (never a body or query string), seen on `/page/monitor` and `GET /my/api-usage` |
-| `cache` | `null` or, on a GET, `{"ttl_sec": 60, "is_per_user": false}` (`electron guide cache`) |
-| `sql` | A file of `sql/` without `.sql`. `null` in code |
-| `code` | The function's registered name. `null` in SQL |
-| `input` | What a caller may send, and where (`electron guide inputs`); `{}` for none |
-| `is_one_row` | In SQL: `true` answers the first row (404 `not found` if none), `false` the list. `null` in code |
+| Group | Key | Value |
+|---|---|---|
+| Which route | `id` | Unique. Electron's are fixed; the project's 1000 to 32767 |
+| | `is_active` | `false`: 404 `route is switched off` |
+| Who may call | `is_token` | `true`: needs `Authorization: Bearer <access token>`. `false`: `role` and `user_check_mode` `null`, `is_permission` `false` |
+| | `role` | `null` or the roles allowed (`[2, 3]`), never `[]` |
+| | `is_permission` | `true`: the route's id must be in the user's `permissions` |
+| | `user_check_mode` | `null` without token; `"token"` or `"postgres"` (table below) |
+| How it is served | `rate_limit` | `null` or `{"limit": 60, "window_sec": 60}`, each 1 or more (`electron guide rate-limit`) |
+| | `is_log` | `true`: each call is a `log_api` row (never a body or query string), seen on `/page/monitor` and `GET /my/api-usage` |
+| | `cache` | `null` or, on a GET, `{"ttl_sec": 60, "is_per_user": false}` (`electron guide cache`) |
+| Its work | `sql` | A file of `sql/` without `.sql`. `null` in code |
+| | `code` | The function's registered name. `null` in SQL |
+| | `input` | What a caller may send, and where (`electron guide inputs`); `{}` for none |
+| | `is_one_row` | In SQL: `true` answers the first row (404 `not found` if none), `false` the list. `null` in code |
+| What data it reaches | `access` | An object on Electron's routes that reach tables through it (`electron guide access`); `null` on every other route, a project's own always |
 
 | `user_check_mode` | Reads | A deactivation, logout or changed password, role or permissions | Use |
 |---|---|---|---|
@@ -308,7 +311,6 @@ A project route writes all thirteen keys, `null` where one does not apply.
 | `"postgres"` | The user row, every call | Refused at once everywhere: deactivated 403, a token older than the last password change or logout 401 | Required with `is_permission`; wherever it must hold at once |
 
 - `sql`, `code`, `input`, `is_one_row` are the route's work: never written on a route of Electron's. A project route has exactly one of `sql` and `code`.
-- `access`, what the route reaches, is a key of the routes that reach tables through it, and of no other (`electron guide access`).
 - Key: `METHOD /path` (GET, POST, PUT, DELETE). Path parts: lowercase letters, digits, `-`, `_`, or a value name in braces (`/task/{id}/close`).
 - Refused paths: under `/page/` or `/static/`; one an Electron route could answer (`/my/object-read/task`; `/my/{thing}` could be `/my/profile`); two differing only in value names (`/task/{id}` and `/task/{task}`: write it one way).
 
@@ -317,8 +319,8 @@ An entry and one statement in `sql/`.
 
 ```json
 {
-  "GET /task/summary":    {"id": 1000, "is_active": true, "is_token": true, "role": [2], "is_permission": false, "user_check_mode": "token", "rate_limit": {"limit": 60, "window_sec": 60}, "is_log": true, "cache": null, "sql": "task_summary", "code": null, "is_one_row": false, "input": {"status": {"datatype": "smallint", "is_required": false, "in": "query"}}},
-  "PUT /task/{id}/close": {"id": 1001, "is_active": true, "is_token": true, "role": [2], "is_permission": false, "user_check_mode": "token", "rate_limit": null, "is_log": true, "cache": null, "sql": "task_close", "code": null, "is_one_row": true, "input": {"id": {"datatype": "bigint", "is_required": true, "in": "path"}, "note": {"datatype": "text", "is_required": true, "in": "body"}}}
+  "GET /task/summary":    {"id": 1000, "is_active": true, "is_token": true, "role": [2], "is_permission": false, "user_check_mode": "token", "rate_limit": {"limit": 60, "window_sec": 60}, "is_log": true, "cache": null, "sql": "task_summary", "code": null, "is_one_row": false, "input": {"status": {"datatype": "smallint", "is_required": false, "in": "query"}}, "access": null},
+  "PUT /task/{id}/close": {"id": 1001, "is_active": true, "is_token": true, "role": [2], "is_permission": false, "user_check_mode": "token", "rate_limit": null, "is_log": true, "cache": null, "sql": "task_close", "code": null, "is_one_row": true, "input": {"id": {"datatype": "bigint", "is_required": true, "in": "path"}, "note": {"datatype": "text", "is_required": true, "in": "body"}}, "access": null}
 }
 ```
 
@@ -424,7 +426,7 @@ An entry naming the function, and the function.
 
 ```json
 {
-  "POST /report/import": {"id": 1002, "is_active": true, "is_token": true, "role": [3], "is_permission": false, "user_check_mode": "token", "rate_limit": {"limit": 10, "window_sec": 60}, "is_log": true, "cache": null, "sql": null, "code": "report_import", "is_one_row": null, "input": {"month": {"datatype": "date", "is_required": true, "in": "query"}, "file": {"datatype": "file", "is_required": true, "in": "body"}}}
+  "POST /report/import": {"id": 1002, "is_active": true, "is_token": true, "role": [3], "is_permission": false, "user_check_mode": "token", "rate_limit": {"limit": 10, "window_sec": 60}, "is_log": true, "cache": null, "sql": null, "code": "report_import", "is_one_row": null, "input": {"month": {"datatype": "date", "is_required": true, "in": "query"}, "file": {"datatype": "file", "is_required": true, "in": "body"}}, "access": null}
 }
 ```
 

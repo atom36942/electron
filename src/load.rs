@@ -297,9 +297,9 @@ fn answers(route: &str, key: &str) -> bool {
 // work a statement or a function registered by name, Electron's own (`electron`) or the
 // project's (`code`: the names its program registered), and its input what a caller may send. A
 // key of Electron's file is its route; any other is a route of the project's own. The routes are
-// answered in the order of the file, Electron's first. Each entry's `access` is taken out of it,
-// written on exactly the routes that reach tables through it (`access::ROUTE`), and answered
-// apart by route, for `access::parse`.
+// answered in the order of the file, Electron's first. Every entry writes `access`: an object on
+// exactly the routes that reach tables through it (`access::ROUTE`), taken out of the entry and
+// answered apart by route, for `access::parse`; `null` on every other route.
 pub fn api_read(project: &str, electron: &[String], code: &[String]) -> Result<(Api, Vec<crate::function::route::Written>, crate::function::access::Reach), Vec<String>> {
     let whole = crate::core::api(project)?;
     let entries: serde_json::Map<String, serde_json::Value> = serde_json::from_str(&whole).map_err(|error| vec![format!("not a valid api file: {error}")])?;
@@ -318,11 +318,13 @@ pub fn api_read(project: &str, electron: &[String], code: &[String]) -> Result<(
             continue;
         }
         match (value.as_object_mut().and_then(|entry| entry.remove(ACCESS_KEY)), crate::function::access::route(&key).is_some()) {
+            (Some(serde_json::Value::Null), true) => errors.push(format!("'{key}': '{ACCESS_KEY}' is an object on this route, the tables it reaches: {{}} for none (see 'electron guide access')")),
             (Some(rule), true) => drop(reach.insert(key.clone(), rule)),
             (None, true) => errors.push(format!("'{key}': missing field `{ACCESS_KEY}`, the tables the route reaches (see 'electron guide access')")),
-            (Some(_), false) if is_own => errors.push(format!("'{key}': '{ACCESS_KEY}' is not written on a route of the project's own: its statement or code decides what it reaches (see 'electron guide access')")),
-            (Some(_), false) => errors.push(format!("'{key}': '{ACCESS_KEY}' is written only on a route that reaches tables through it (see 'electron guide access')")),
-            (None, false) => {}
+            (None, false) => errors.push(format!("'{key}': missing field `{ACCESS_KEY}`: write \"{ACCESS_KEY}\": null (a route of the project's own reaches tables through its statement or code; see 'electron guide access')")),
+            (Some(serde_json::Value::Null), false) => {}
+            (Some(_), false) if is_own => errors.push(format!("'{key}': '{ACCESS_KEY}' is null on a route of the project's own: its statement or code decides what it reaches (see 'electron guide access')")),
+            (Some(_), false) => errors.push(format!("'{key}': '{ACCESS_KEY}' is null here: it is an object only on a route that reaches tables through it (see 'electron guide access')")),
         }
         match serde_json::from_value::<Entry>(value).map(|entry| crate::function::route::written(&key, entry, !is_own)) {
             Ok(Ok(written)) => {
@@ -626,7 +628,7 @@ mod tests {
     #[test]
     fn a_projects_routes_are_read_beside_electrons() {
         let electron = crate::router::electron_names();
-        let own = |work: &str| format!(r#"{{"id": 1000, "is_active": true, "is_token": false, "role": null, "is_permission": false, "user_check_mode": null, "rate_limit": null, "is_log": false, "cache": null, {work}}}"#);
+        let own = |work: &str| format!(r#"{{"id": 1000, "is_active": true, "is_token": false, "role": null, "is_permission": false, "user_check_mode": null, "rate_limit": null, "is_log": false, "cache": null, {work}, "access": null}}"#);
         let sql = own(r#""sql": "a", "code": null, "input": {}, "is_one_row": false"#);
         let Ok((api, route, _)) = api_read(&format!(r#"{{"GET /health": {{"is_active": false}}, "GET /task/{{id}}": {}}}"#, own(r#""sql": "task", "code": null, "input": {"id": {"datatype": "bigint", "is_required": true, "in": "path"}}, "is_one_row": true"#)), &electron, &[]) else { panic!("the file is accepted") };
         assert!(api.len() == crate::core::api_keys().len() + 1 && route.len() == api.len() && !api["GET /health"].is_active && api["GET /task/{id}"].id == 1000);
@@ -668,10 +670,13 @@ mod tests {
         assert!(crate::function::access::ROUTE.iter().all(|route| reach.contains_key(route.key)));
         let (_, _, reach) = api_read(r#"{"GET /my/profile": {"access": {"users": {"blocked_column": ["password", "mobile"]}}}}"#, &electron, &[]).unwrap();
         assert_eq!(reach["GET /my/profile"], serde_json::json!({"users": {"blocked_column": ["password", "mobile"]}}));
-        let own = r#"{"id": 1000, "is_active": true, "is_token": false, "role": null, "is_permission": false, "user_check_mode": null, "rate_limit": null, "is_log": false, "cache": null, "sql": "a", "code": null, "input": {}, "is_one_row": false, "access": {}}"#;
-        assert_eq!(api_read(&format!(r#"{{"GET /health": {{"access": {{}}}}, "GET /mine": {own}}}"#), &electron, &[]).err().unwrap(), [
-            "'GET /health': 'access' is written only on a route that reaches tables through it (see 'electron guide access')",
-            "'GET /mine': 'access' is not written on a route of the project's own: its statement or code decides what it reaches (see 'electron guide access')",
+        // every other route writes it null: Electron's ship so, a project's own must
+        let own = |access: &str| format!(r#"{{"id": 1000, "is_active": true, "is_token": false, "role": null, "is_permission": false, "user_check_mode": null, "rate_limit": null, "is_log": false, "cache": null, "sql": "a", "code": null, "input": {{}}, "is_one_row": false{access}}}"#);
+        assert_eq!(api_read(&format!(r#"{{"GET /health": {{"access": {{}}}}, "GET /my/profile": {{"access": null}}, "GET /mine": {}, "GET /yours": {}}}"#, own(r#", "access": {}"#), own("")), &electron, &[]).err().unwrap()[..4], [
+            "'GET /health': 'access' is null here: it is an object only on a route that reaches tables through it (see 'electron guide access')",
+            "'GET /my/profile': 'access' is an object on this route, the tables it reaches: {} for none (see 'electron guide access')",
+            "'GET /mine': 'access' is null on a route of the project's own: its statement or code decides what it reaches (see 'electron guide access')",
+            "'GET /yours': missing field `access`: write \"access\": null (a route of the project's own reaches tables through its statement or code; see 'electron guide access')",
         ]);
     }
 
