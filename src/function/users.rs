@@ -46,17 +46,26 @@ pub fn password_is(password: &str, stored: &str) -> bool {
 pub async fn root_set(pool: &Pool, password: &str, permissions: &[i32]) -> Result<String, String> {
     let failed = |error: tokio_postgres::Error| format!("root user cannot be set: {}", crate::postgres::described(&error));
     let mut client = pool.get().await.map_err(|error| format!("postgres cannot be reached: {error}"))?;
-    let existing = client.query_opt("SELECT password, permissions FROM users WHERE id = $1", &[&ROOT_USER_ID]).await.map_err(failed)?;
-    let Some(row) = existing else {
-        // its id is written, not taken from the counter, so the counter is moved past it
-        let transaction = client.transaction().await.map_err(failed)?;
-        transaction
-            .execute("INSERT INTO users (id, username, password, role, permissions) OVERRIDING SYSTEM VALUE VALUES ($1, $2, $3, $4, $5)", &[&ROOT_USER_ID, &ROOT_USER_USERNAME, &password_hash(password)?, &ROOT_USER_ROLE, &permissions])
-            .await
-            .map_err(failed)?;
-        transaction.query("SELECT setval(pg_get_serial_sequence('users', 'id'), (SELECT max(id) FROM users))", &[]).await.map_err(failed)?;
-        transaction.commit().await.map_err(failed)?;
-        return Ok("created".to_string());
+    const READ: &str = "SELECT password, permissions FROM users WHERE id = $1";
+    let row = match client.query_opt(READ, &[&ROOT_USER_ID]).await.map_err(failed)? {
+        Some(row) => row,
+        None => {
+            // its id is written, not taken from the counter, so the counter is moved past it. Two
+            // servers that start on a new database at once both find no root user: the one that
+            // writes second finds the row there and goes on with it, as a later start would
+            let transaction = client.transaction().await.map_err(failed)?;
+            let created = transaction
+                .execute("INSERT INTO users (id, username, password, role, permissions) OVERRIDING SYSTEM VALUE VALUES ($1, $2, $3, $4, $5) ON CONFLICT (id) DO NOTHING", &[&ROOT_USER_ID, &ROOT_USER_USERNAME, &password_hash(password)?, &ROOT_USER_ROLE, &permissions])
+                .await
+                .map_err(failed)?;
+            if created == 1 {
+                transaction.query("SELECT setval(pg_get_serial_sequence('users', 'id'), (SELECT max(id) FROM users))", &[]).await.map_err(failed)?;
+                transaction.commit().await.map_err(failed)?;
+                return Ok("created".to_string());
+            }
+            drop(transaction);
+            client.query_one(READ, &[&ROOT_USER_ID]).await.map_err(failed)?
+        }
     };
     let mut done = Vec::new();
     if !password_is(password, row.get(0)) {

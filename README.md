@@ -31,7 +31,7 @@ You need Rust (to install the program once) and a Postgres database.
 1. Install Electron at a version:
 
 ```bash
-cargo install --git https://github.com/atom36942/electron --tag v5.0.1 electron
+cargo install --git https://github.com/atom36942/electron --tag v5.0.2 electron
 ```
 
 2. Make a folder with these files, each starting as the one line of its row (the same empty project is this repo's [tests/project/](tests/project)):

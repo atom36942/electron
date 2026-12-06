@@ -3581,3 +3581,23 @@ fn a_read_only_server_refuses_every_write_of_a_user_the_same_way() {
     assert_eq!(refused(PORT, "GET", "/refuse", None, Value::Null), (404, "nothing is here".to_string()));
     assert_eq!(sql("SELECT count(*) FROM users WHERE username = 'electron_test_read_only'"), ["0"]);
 }
+
+// Two servers that start on a new database at the same moment both start: the one that writes
+// the root user second finds it there and goes on, as a later start would.
+#[test]
+fn two_servers_that_start_on_a_new_database_at_once_both_start() {
+    const PORTS: [u16; 2] = [8091, 8092];
+    sql("DROP SCHEMA IF EXISTS electron_test_twice CASCADE");
+    sql("CREATE SCHEMA electron_test_twice");
+    let url = postgres_url();
+    let fresh = format!("{url}{}options=-c%20search_path%3Delectron_test_twice", if url.contains('?') { '&' } else { '?' });
+    let deployment = Deployment::new("twice");
+    deployment.schema(include_str!("project/schema.json"));
+    let mut servers: Vec<Server> = PORTS.iter().map(|port| spawn(&mut deployment.command(&fresh), *port)).collect();
+    for (port, server) in PORTS.iter().zip(servers.iter_mut()) {
+        wait_until_listening(*port, server);
+    }
+    assert_eq!(sql("SELECT count(*) FROM electron_test_twice.users WHERE id = 1"), ["1"]);
+    drop(servers);
+    sql("DROP SCHEMA electron_test_twice CASCADE");
+}

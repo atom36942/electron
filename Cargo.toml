@@ -1,6 +1,6 @@
 [package]
 name = "electron"
-version = "5.0.1"
+version = "5.0.2"
 license = "MIT"
 edition = "2021"
 

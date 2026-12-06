@@ -2,6 +2,10 @@
 
 Every version of Electron, the newest first: what is new, what a project must change, and what a caller sees differently. `GUIDE.md` (`electron guide`) and `README.md` describe only the present version.
 
+## 5.0.2 (2026-12-06)
+- Two servers that start on a new database at the same moment both start: the one that writes the root user second finds it there and goes on. Before, it stopped with `root user cannot be set: ... users_pkey`.
+- No change for a project.
+
 ## 5.0.1 (2026-12-06)
 - Electron's repo is laid out as a project is: its own four files, `sql/` and `static/` are at the root (they were under `src/core/`), and the empty project to run it in is `tests/project/`. A start in a folder whose `schema.json` is Electron's own stops and says so.
 - No change for a project.
