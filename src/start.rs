@@ -12,7 +12,8 @@ use crate::{constant, core, load, postgres, App, AppState};
 pub async fn run(project: Project) {
     // `electron` serves; `electron schema-plan` shows what a start would change in the database and
     // ends; `electron core` prints the four files every project inherits and ends; `electron guide` prints
-    // how a project is built on this version, by topic (`guide.rs`), and ends
+    // how a project is built on this version, by topic (`guide.rs`), and ends; `electron format` lays
+    // out the folder's four files (`format.rs`), or with `--check` only fails when one is not, and ends
     let is_schema_plan = match std::env::args().nth(1).as_deref() {
         None => false,
         Some(constant::COMMAND_SCHEMA_PLAN) => true,
@@ -33,7 +34,21 @@ pub async fn run(project: Project) {
             }
             Err(problem) => stop(&[problem]),
         },
-        Some(other) => stop(&[format!("'{other}' is not a command: start with no word to serve, with '{}' to see what a start would change in the database, with '{}' to see what every project inherits, or with '{}' to read how a project is built", constant::COMMAND_SCHEMA_PLAN, constant::COMMAND_CORE, constant::COMMAND_GUIDE)]),
+        Some(constant::COMMAND_FORMAT) => {
+            let is_check = match std::env::args().nth(2).as_deref() {
+                None => false,
+                Some(constant::COMMAND_FORMAT_CHECK) => true,
+                Some(other) => stop(&[format!("'{other}' is not a word of '{}': none to lay out the four files, or '{}' to change nothing and fail when one is not in layout", constant::COMMAND_FORMAT, constant::COMMAND_FORMAT_CHECK)]),
+            };
+            match crate::format::run(is_check) {
+                Err(problems) => stop(&problems),
+                Ok(differ) if differ.is_empty() => println!("electron: the four files are in layout"),
+                Ok(differ) if is_check => stop(&[format!("not in layout (run 'electron {}'): {}", constant::COMMAND_FORMAT, differ.join(", "))]),
+                Ok(differ) => println!("electron: laid out: {}", differ.join(", ")),
+            }
+            return;
+        }
+        Some(other) => stop(&[format!("'{other}' is not a command: start with no word to serve, with '{}' to see what a start would change in the database, with '{}' to see what every project inherits, with '{}' to read how a project is built, or with '{}' to lay out the four JSON files", constant::COMMAND_SCHEMA_PLAN, constant::COMMAND_CORE, constant::COMMAND_GUIDE, constant::COMMAND_FORMAT)]),
     };
     // what the program declared: its settings, its routes in code and its jobs
     let problems = project.problems();

@@ -29,7 +29,9 @@
         {"name": "parent_id", "datatype": "bigint", "is_not_null": false, "default": null, "identity": null, "old_name": null}
       ],
       "primary_key": ["id"],
-      "unique": [{"column": ["username", "role"], "where": null}],
+      "unique": [
+        {"column": ["username", "role"], "where": null}
+      ],
       "index": [
         {"method": "btree", "on": "created_at", "where": null},
         {"method": "btree", "on": "email", "where": null},
@@ -126,7 +128,10 @@
         {"name": "metadata", "datatype": "jsonb", "is_not_null": false, "default": null, "identity": null, "old_name": null}
       ],
       "primary_key": ["id"],
-      "unique": [{"column": ["code", "type"], "where": null}, {"column": ["code", "slug"], "where": null}],
+      "unique": [
+        {"column": ["code", "type"], "where": null},
+        {"column": ["code", "slug"], "where": null}
+      ],
       "index": [
         {"method": "btree", "on": "created_at", "where": null},
         {"method": "btree", "on": "created_by_id, id", "where": null},

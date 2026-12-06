@@ -106,10 +106,13 @@ pub fn tuned() -> &'static Tuned {
 // together with it (the shared lanes of the pool, the sizes that are a list's length).
 
 // the words Electron may be started with; each prints and ends: what a start would change in the
-// database, what every project inherits, and how a project is built
+// database, what every project inherits, how a project is built, and the four files laid out
 pub const COMMAND_SCHEMA_PLAN: &str = "schema-plan";
 pub const COMMAND_CORE: &str = "core";
 pub const COMMAND_GUIDE: &str = "guide";
+pub const COMMAND_FORMAT: &str = "format";
+// `electron format` with this word changes nothing: it fails when a file is not in layout
+pub const COMMAND_FORMAT_CHECK: &str = "--check";
 // `electron guide` by topic: each topic of `GUIDE.md` starts at a heading `## <name> — <line>`;
 // this word prints them all
 pub const COMMAND_GUIDE_ALL: &str = "all";

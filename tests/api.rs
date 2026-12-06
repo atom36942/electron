@@ -2663,6 +2663,43 @@ fn the_schema_plan_shows_what_a_start_would_change() {
     assert!(code == Some(1) && error.contains("'nothing' is not a topic of the guide: start, settings,"), "{error}");
 }
 
+// `electron format` lays out the four JSON files, values kept, and says which it changed;
+// `--check` changes nothing and fails naming them; a file that is not JSON leaves all four as written.
+#[test]
+fn format_lays_out_the_four_files_and_check_names_those_not_in_layout() {
+    let deployment = Deployment::new("format");
+    deployment.schema(r#"{"extension": [], "table": {}, "extend": {}, "sql": {"seed": "SELECT 1"}}"#);
+    deployment.api("{}\n");
+    deployment.access("{\"GET /private/user-read\":{\"users\":{\"allowed_column\":[\"id\"]}}}");
+    let run = |words: &[&str]| {
+        let output = Command::new(env!("CARGO_BIN_EXE_electron")).current_dir(&deployment.folder).env_clear().args(words).output().expect("the server binary starts");
+        (output.status.code(), String::from_utf8_lossy(&output.stdout).to_string(), String::from_utf8_lossy(&output.stderr).to_string())
+    };
+    let read = |name: &str| std::fs::read_to_string(deployment.folder.join(name)).unwrap();
+    let before: Vec<Value> = ["schema.json", "meta.json", "access.json"].iter().map(|name| serde_json::from_str(&read(name)).unwrap()).collect();
+    let (code, _, error) = run(&["format", "--check"]);
+    assert_eq!((code, error.as_str()), (Some(1), "electron: not in layout (run 'electron format'): schema.json, meta.json, access.json\n"));
+    assert_eq!(read("meta.json"), META_EMPTY);
+    let (code, out, _) = run(&["format"]);
+    assert_eq!((code, out.as_str()), (Some(0), "electron: laid out: schema.json, meta.json, access.json\n"));
+    assert_eq!(read("access.json"), "{\n  \"GET /private/user-read\": {\"users\": {\"allowed_column\": [\"id\"]}}\n}\n");
+    assert_eq!(read("meta.json"), "{\n  \"label\": {}\n}\n");
+    let after: Vec<Value> = ["schema.json", "meta.json", "access.json"].iter().map(|name| serde_json::from_str(&read(name)).unwrap()).collect();
+    assert_eq!(before, after);
+    let (code, out, _) = run(&["format", "--check"]);
+    assert_eq!((code, out.as_str()), (Some(0), "electron: the four files are in layout\n"));
+    // the files still start a server: a plan reads them all
+    let plan = deployment.command(&postgres_url()).arg("schema-plan").output().expect("the server binary starts");
+    assert_eq!(plan.status.code(), Some(0), "{}", String::from_utf8_lossy(&plan.stderr));
+    deployment.api(r#"{"GET /x": }"#);
+    deployment.meta(META_EMPTY);
+    let (code, _, error) = run(&["format"]);
+    assert!(code == Some(1) && error.starts_with("electron: api.json: not a valid JSON object: ") && !error.contains("meta.json"), "{error}");
+    assert_eq!(read("meta.json"), META_EMPTY);
+    let (code, _, error) = run(&["format", "--fix"]);
+    assert!(code == Some(1) && error.contains("'--fix' is not a word of 'format'"), "{error}");
+}
+
 // A row that belongs to a row of another table (`parent` in schema.json): its column holds that
 // row's key, a key no row has is refused, and it is removed with the row it belongs to.
 #[test]

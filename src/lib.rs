@@ -6,6 +6,7 @@
 mod config;
 mod constant;
 mod core;
+mod format;
 mod function;
 mod guide;
 mod load;

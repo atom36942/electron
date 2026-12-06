@@ -40,7 +40,8 @@ Rules:
 - Electron's routes first, then a route in SQL, then code (`electron guide routes`).
 - Every key of every file is written, even empty (`null`, `false`, `[]`, `{}`). An unknown, missing or repeated key (at any depth) stops the start. The four JSON files always exist.
 - Never change what Electron holds (its tables' columns, guards, a route's work or id); what is missing is asked of Electron and comes with a version. `electron core` output is read, never copied: a `schema.json` that is Electron's own stops the start.
-- Anything wrong stops the start, named, all problems at once. Files are read only at start. Commands: `schema-plan`, `guide`, `core`; any other word stops.
+- Anything wrong stops the start, named, all problems at once. Files are read only at start. Commands: `schema-plan`, `guide`, `core`, `format`; any other word stops.
+- The four JSON files are always in `electron format` layout (one route, column, index, label table per line, as the examples here): run it after editing; `electron format --check` changes nothing and fails naming the files not in it. Values and key order are kept; a file that is not JSON is refused. Never checked at start.
 - Names (tables, columns, checks, `sql` entries and files, inputs, `code`, settings, jobs): lowercase letters, digits, `_`, starting with a letter; tables, columns, checks 63 characters at most.
 - Users are deactivated, never deleted. `users` and `log_api` are never written through an object route.
 - Try things on a throwaway local database, never a real one.
@@ -98,9 +99,15 @@ Each start adds what the database lacks; no table or column is ever removed. Top
         {"name": "title", "datatype": "text", "is_not_null": true, "default": null, "identity": null, "old_name": null}
       ],
       "primary_key": ["id"],
-      "unique": [{"column": ["created_by_id", "title"], "where": "deactivated_at IS NULL"}],
-      "index": [{"method": "btree", "on": "created_by_id, id", "where": null}],
-      "check": [{"name": "task_status_known", "sql": "status in (1, 2)"}],
+      "unique": [
+        {"column": ["created_by_id", "title"], "where": "deactivated_at IS NULL"}
+      ],
+      "index": [
+        {"method": "btree", "on": "created_by_id, id", "where": null}
+      ],
+      "check": [
+        {"name": "task_status_known", "sql": "status in (1, 2)"}
+      ],
       "parent": [],
       "is_update_disabled": false,
       "is_delete_disabled": false
@@ -114,17 +121,25 @@ Each start adds what the database lacks; no table or column is ever removed. Top
       ],
       "primary_key": ["id"],
       "unique": [],
-      "index": [{"method": "btree", "on": "task_id, id", "where": null}],
+      "index": [
+        {"method": "btree", "on": "task_id, id", "where": null}
+      ],
       "check": [],
-      "parent": [{"column": "task_id", "table": "task"}],
+      "parent": [
+        {"column": "task_id", "table": "task"}
+      ],
       "is_update_disabled": false,
       "is_delete_disabled": false
     }
   },
   "extend": {
     "users": {
-      "column": [{"name": "city", "datatype": "text", "is_not_null": false, "default": null, "identity": null, "old_name": null}],
-      "unique": [], "index": [], "check": []
+      "column": [
+        {"name": "city", "datatype": "text", "is_not_null": false, "default": null, "identity": null, "old_name": null}
+      ],
+      "unique": [],
+      "index": [],
+      "check": []
     }
   },
   "sql": {}
@@ -194,15 +209,15 @@ A table is reached only by the routes it is written under. A route written here 
 
 ```json
 {
-  "GET /private/object-read/{table}": {"task": {"blocked_column": []}, "task_comment": {"blocked_column": []}, "users": {"allowed_column": ["id", "name"]}},
-  "GET /my/object-read/{table}":      {"task": {"blocked_column": [], "owner_column": ["created_by_id"]}},
-  "POST /my/object-create/{table}":   {"task": {"blocked_column": ["status"]}},
-  "PUT /my/object-update/{table}":    {"task": {"blocked_column": [], "owner_column": ["created_by_id"]}},
-  "PUT /my/object-deactivate/{table}": {"task": {"blocked_column": [], "owner_column": ["created_by_id"]}},
+  "GET /private/object-read/{table}":   {"task": {"blocked_column": []}, "task_comment": {"blocked_column": []}, "users": {"allowed_column": ["id", "name"]}},
+  "GET /my/object-read/{table}":        {"task": {"blocked_column": [], "owner_column": ["created_by_id"]}},
+  "POST /my/object-create/{table}":     {"task": {"blocked_column": ["status"]}},
+  "PUT /my/object-update/{table}":      {"task": {"blocked_column": [], "owner_column": ["created_by_id"]}},
+  "PUT /my/object-deactivate/{table}":  {"task": {"blocked_column": [], "owner_column": ["created_by_id"]}},
   "PUT /admin/object-activate/{table}": {"task": {"blocked_column": []}},
-  "DELETE /my/object-delete/{table}": {"task": {"blocked_column": [], "owner_column": ["created_by_id"]}},
-  "GET /private/user-read":           {"users": {"allowed_column": ["id", "username", "name", "city"]}},
-  "PUT /my/profile-update":           {"users": {"allowed_column": ["name", "email", "mobile", "city"]}}
+  "DELETE /my/object-delete/{table}":   {"task": {"blocked_column": [], "owner_column": ["created_by_id"]}},
+  "GET /private/user-read":             {"users": {"allowed_column": ["id", "username", "name", "city"]}},
+  "PUT /my/profile-update":             {"users": {"allowed_column": ["name", "email", "mobile", "city"]}}
 }
 ```
 
@@ -265,8 +280,8 @@ Electron's routes are already there (`electron core`), each naming its work and 
 ```json
 {
   "POST /public/object-create/{table}": {"is_active": false},
-  "GET /private/object-read/{table}": {"cache": {"ttl_sec": 60, "is_per_user": false}},
-  "POST /signup": {"rate_limit": {"limit": 5, "window_sec": 60}}
+  "GET /private/object-read/{table}":   {"cache": {"ttl_sec": 60, "is_per_user": false}},
+  "POST /signup":                       {"rate_limit": {"limit": 5, "window_sec": 60}}
 }
 ```
 
@@ -302,18 +317,8 @@ An entry and one statement in `sql/`.
 
 ```json
 {
-  "GET /task/summary": {
-    "id": 1000, "is_active": true, "is_token": true, "role": [2], "is_permission": false, "user_check_mode": "token",
-    "rate_limit": {"limit": 60, "window_sec": 60}, "is_log": true, "cache": null,
-    "sql": "task_summary", "code": null, "is_one_row": false,
-    "input": {"status": {"datatype": "smallint", "is_required": false, "in": "query"}}
-  },
-  "PUT /task/{id}/close": {
-    "id": 1001, "is_active": true, "is_token": true, "role": [2], "is_permission": false, "user_check_mode": "token",
-    "rate_limit": null, "is_log": true, "cache": null,
-    "sql": "task_close", "code": null, "is_one_row": true,
-    "input": {"id": {"datatype": "bigint", "is_required": true, "in": "path"}, "note": {"datatype": "text", "is_required": true, "in": "body"}}
-  }
+  "GET /task/summary":    {"id": 1000, "is_active": true, "is_token": true, "role": [2], "is_permission": false, "user_check_mode": "token", "rate_limit": {"limit": 60, "window_sec": 60}, "is_log": true, "cache": null, "sql": "task_summary", "code": null, "is_one_row": false, "input": {"status": {"datatype": "smallint", "is_required": false, "in": "query"}}},
+  "PUT /task/{id}/close": {"id": 1001, "is_active": true, "is_token": true, "role": [2], "is_permission": false, "user_check_mode": "token", "rate_limit": null, "is_log": true, "cache": null, "sql": "task_close", "code": null, "is_one_row": true, "input": {"id": {"datatype": "bigint", "is_required": true, "in": "path"}, "note": {"datatype": "text", "is_required": true, "in": "body"}}}
 }
 ```
 
@@ -419,12 +424,7 @@ An entry naming the function, and the function.
 
 ```json
 {
-  "POST /report/import": {
-    "id": 1002, "is_active": true, "is_token": true, "role": [3], "is_permission": false, "user_check_mode": "token",
-    "rate_limit": {"limit": 10, "window_sec": 60}, "is_log": true, "cache": null,
-    "sql": null, "code": "report_import", "is_one_row": null,
-    "input": {"month": {"datatype": "date", "is_required": true, "in": "query"}, "file": {"datatype": "file", "is_required": true, "in": "body"}}
-  }
+  "POST /report/import": {"id": 1002, "is_active": true, "is_token": true, "role": [3], "is_permission": false, "user_check_mode": "token", "rate_limit": {"limit": 10, "window_sec": 60}, "is_log": true, "cache": null, "sql": null, "code": "report_import", "is_one_row": null, "input": {"month": {"datatype": "date", "is_required": true, "in": "query"}, "file": {"datatype": "file", "is_required": true, "in": "body"}}}
 }
 ```
 

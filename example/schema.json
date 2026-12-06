@@ -12,8 +12,12 @@
       ],
       "primary_key": ["id"],
       "unique": [],
-      "index": [{"method": "btree", "on": "created_by_id, id", "where": null}],
-      "check": [{"name": "example_note_title_length", "sql": "char_length(title) between 1 and 200"}],
+      "index": [
+        {"method": "btree", "on": "created_by_id, id", "where": null}
+      ],
+      "check": [
+        {"name": "example_note_title_length", "sql": "char_length(title) between 1 and 200"}
+      ],
       "parent": [],
       "is_update_disabled": false,
       "is_delete_disabled": false

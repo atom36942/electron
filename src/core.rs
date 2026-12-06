@@ -123,7 +123,7 @@ impl<'de> serde::Deserialize<'de> for Once {
 }
 
 // One of a project's four files: an object, no key of it written twice.
-fn written(text: &str, kind: &str) -> Result<Map<String, Value>, Vec<String>> {
+pub fn written(text: &str, kind: &str) -> Result<Map<String, Value>, Vec<String>> {
     match serde_json::from_str::<Once>(text).map(|Once(value)| value) {
         Ok(Value::Object(map)) => Ok(map),
         Ok(_) => Err(vec![format!("not a valid {kind}: expected an object")]),
