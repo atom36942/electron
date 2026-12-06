@@ -15,7 +15,7 @@ use serde_json::Value;
 use tokio_postgres::types::{ToSql, Type};
 
 use crate::function::encode::{Style, Writer};
-use crate::constant::{tuned, READ_FILTER_MAX, READ_LIST_MAX, READ_RELATION_MAX, READ_RELATION_ROWS_DEFAULT, READ_RELATION_ROWS_MAX};
+use crate::constant::{tuned, POSTGRES_NAME_LENGTH_MAX, READ_FILTER_MAX, READ_LIST_MAX, READ_RELATION_MAX, READ_RELATION_ROWS_DEFAULT, READ_RELATION_ROWS_MAX};
 use crate::router::input::Kind;
 use crate::router::response::Failure;
 
@@ -198,15 +198,18 @@ impl<'a> Build<'a> {
 
 // One relation: what each row gets from another table, joined on a column of each. It becomes a
 // part of the row's own JSON, read by Postgres in the same statement, so a page with relations is
-// still one trip. `to` should be indexed in the other table: it is looked up once per row.
+// still one trip. `to` should be indexed in the other table: it is looked up once per row. The key
+// added is the table's name (with `_<take>` for a number) unless `as` names it: two relations to
+// one table (who made a row and who it is assigned to) need it, since one key cannot hold both.
 //   {"table": "users", "from": "created_by_id", "to": "id", "take": "row"}            -> "users": {...} or null
+//   {"table": "users", "from": "assignee_id", "to": "id", "take": "row", "as": "assignee"} -> "assignee": {...} or null
 //   {"table": "comment", "from": "id", "to": "post_id", "take": "rows", "limit": 5}  -> "comment": [...]
 //   {"table": "like", "from": "id", "to": "post_id", "take": "count"}                 -> "like_count": 12
 //   {"table": "order", "from": "id", "to": "user_id", "take": "sum", "of": "amount"} -> "order_sum": 99.5
 fn relation(table: &Table, tables: &Tables, entry: &Value, owner_place: Option<&str>) -> Result<(String, String), String> {
-    const FORM: &str = r#"a relation is {"table", "from", "to", "take"}, with "of" for sum, avg, min and max, and "limit" and "column" for rows"#;
+    const FORM: &str = r#"a relation is {"table", "from", "to", "take"}, with "of" for sum, avg, min and max, "limit" and "column" for rows, and "as" to name its key"#;
     let Value::Object(given) = entry else { return Err(FORM.to_string()) };
-    if let Some(key) = given.keys().find(|key| !["table", "from", "to", "take", "of", "limit", "column"].contains(&key.as_str())) {
+    if let Some(key) = given.keys().find(|key| !["table", "from", "to", "take", "of", "limit", "column", "as"].contains(&key.as_str())) {
         return Err(format!("relation: '{key}' is not accepted; {FORM}"));
     }
     let text = |key: &str| given.get(key).and_then(Value::as_str);
@@ -222,6 +225,23 @@ fn relation(table: &Table, tables: &Tables, entry: &Value, owner_place: Option<&
         only.push_str(&format!(" AND o.\"{column}\" = {place}"));
     }
     let joined = format!("FROM \"{other_name}\" o WHERE o.\"{to}\" = t.\"{from}\"{only}");
+    // the newest first, when the other table has a key to tell (for `row` too: the newest found).
+    // The joined column leads the order though every row found has the same value in it: Postgres
+    // then looks the rows up by that column's index and sorts the few it finds, where ordering by
+    // the key alone makes it walk the whole table backwards looking for them.
+    let order = match other.key.as_deref() {
+        Some(key) if key == to => format!(" ORDER BY o.\"{key}\" DESC"),
+        Some(key) => format!(" ORDER BY o.\"{to}\" DESC, o.\"{key}\" DESC"),
+        None => String::new(),
+    };
+    // the key added to the row: as named, or the table's name with what is taken
+    let named = |made: String| -> Result<String, String> {
+        match given.get("as") {
+            None => Ok(made),
+            Some(Value::String(name)) if is_key_name(name) => Ok(name.clone()),
+            Some(_) => Err(format!("relation: 'as' is a key name: lowercase letters, digits and _, starting with a letter, {POSTGRES_NAME_LENGTH_MAX} at most")),
+        }
+    };
     let columns = || -> Result<String, String> {
         let names: Vec<&str> = match text("column") {
             Some(named) => named.split(',').map(str::trim).collect(),
@@ -233,30 +253,30 @@ fn relation(table: &Table, tables: &Tables, entry: &Value, owner_place: Option<&
         Ok(names.iter().map(|name| format!("o.\"{name}\"")).collect::<Vec<_>>().join(", "))
     };
     match take {
-        "row" => Ok((other_name.to_string(), format!("(SELECT row_to_json(x) FROM (SELECT {} {joined} LIMIT 1) x)", columns()?))),
+        "row" => Ok((named(other_name.to_string())?, format!("(SELECT row_to_json(x) FROM (SELECT {} {joined}{order} LIMIT 1) x)", columns()?))),
         "rows" => {
             let limit = match given.get("limit") {
                 None => READ_RELATION_ROWS_DEFAULT,
                 Some(limit) => limit.as_u64().and_then(|limit| usize::try_from(limit).ok()).filter(|limit| (1..=READ_RELATION_ROWS_MAX).contains(limit)).ok_or_else(|| format!("relation: limit is a number from 1 to {READ_RELATION_ROWS_MAX}"))?,
             };
-            // the newest first, when the other table has a key to tell. The joined column leads the
-            // order though every row found has the same value in it: Postgres then looks the rows
-            // up by that column's index and sorts the few it finds, where ordering by the key
-            // alone makes it walk the whole table backwards looking for them.
-            let order = other.key.as_ref().map(|key| format!(" ORDER BY o.\"{to}\" DESC, o.\"{key}\" DESC")).unwrap_or_default();
-            Ok((other_name.to_string(), format!("(SELECT coalesce(json_agg(x), '[]'::json) FROM (SELECT {} {joined}{order} LIMIT {limit}) x)", columns()?)))
+            Ok((named(other_name.to_string())?, format!("(SELECT coalesce(json_agg(x), '[]'::json) FROM (SELECT {} {joined}{order} LIMIT {limit}) x)", columns()?)))
         }
-        "count" => Ok((format!("{other_name}_count"), format!("(SELECT count(*) {joined})"))),
+        "count" => Ok((named(format!("{other_name}_count"))?, format!("(SELECT count(*) {joined})"))),
         "sum" | "avg" | "min" | "max" => {
             let of = text("of").ok_or_else(|| format!("relation: '{take}' needs \"of\", the column it is taken of"))?;
             let datatype = datatype_of(other, of)?;
             if !is_aggregated(&datatype, take) {
                 return Err(format!("relation: '{take}' cannot be taken of '{of}', a {datatype} column"));
             }
-            Ok((format!("{other_name}_{take}"), format!("(SELECT {take}(o.\"{of}\") {joined})")))
+            Ok((named(format!("{other_name}_{take}"))?, format!("(SELECT {take}(o.\"{of}\") {joined})")))
         }
         _ => Err(format!("relation: take '{take}' is not one of row, rows, count, sum, avg, min, max")),
     }
+}
+
+// A key `as` names: written into the statement as a quoted name, so only these characters.
+fn is_key_name(name: &str) -> bool {
+    name.len() <= POSTGRES_NAME_LENGTH_MAX && name.starts_with(|first: char| first.is_ascii_lowercase()) && name.chars().all(|letter| letter.is_ascii_lowercase() || letter.is_ascii_digit() || letter == '_')
 }
 
 // Whether `take` (sum, avg, min, max) can be taken of a column of this datatype: never of a list
@@ -325,7 +345,7 @@ fn plan(table: &Table, tables: &Tables, request: &Request) -> Result<Plan, Strin
         for entry in &entries {
             let (name, sql) = relation(table, tables, entry, owner.as_ref().map(|(_, place)| place.as_str()))?;
             if names.contains(&name) {
-                return Err(format!("relation: the row already has '{name}'"));
+                return Err(format!("relation: the row already has '{name}': name this relation's key with \"as\""));
             }
             selected.push(format!("{sql} AS \"{name}\""));
             names.push(name);
@@ -654,7 +674,7 @@ pub(super) mod tests {
             sql,
             concat!(
                 r#"SELECT t."id", "#,
-                r#"(SELECT row_to_json(x) FROM (SELECT o."id", o."name" FROM "item" o WHERE o."role" = t."role" LIMIT 1) x) AS "item", "#,
+                r#"(SELECT row_to_json(x) FROM (SELECT o."id", o."name" FROM "item" o WHERE o."role" = t."role" ORDER BY o."role" DESC, o."id" DESC LIMIT 1) x) AS "item", "#,
                 r#"(SELECT coalesce(json_agg(x), '[]'::json) FROM (SELECT o."id", o."item_id", o."text", o."score", o."data" FROM "note" o WHERE o."item_id" = t."id" ORDER BY o."item_id" DESC, o."id" DESC LIMIT 3) x) AS "note", "#,
                 r#"(SELECT count(*) FROM "note" o WHERE o."item_id" = t."id") AS "note_count", "#,
                 r#"(SELECT sum(o."score") FROM "note" o WHERE o."item_id" = t."id") AS "note_sum", "#,
@@ -669,7 +689,14 @@ pub(super) mod tests {
         assert_eq!(refused(r#"[{"table": "note", "from": "id", "to": "item_id", "take": "avg", "of": "text"}]"#), "relation: 'avg' cannot be taken of 'text', a text column");
         assert_eq!(refused(r#"[{"table": "note", "from": "id", "to": "item_id", "take": "rows", "limit": 0}]"#), format!("relation: limit is a number from 1 to {READ_RELATION_ROWS_MAX}"));
         assert_eq!(refused(r#"[{"table": "note", "from": "id", "to": "item_id", "take": "all"}]"#), "relation: take 'all' is not one of row, rows, count, sum, avg, min, max");
-        assert_eq!(refused(r#"[{"table": "note", "from": "id", "to": "item_id", "take": "count"}, {"table": "note", "from": "id", "to": "item_id", "take": "count"}]"#), "relation: the row already has 'note_count'");
+        assert_eq!(refused(r#"[{"table": "note", "from": "id", "to": "item_id", "take": "count"}, {"table": "note", "from": "id", "to": "item_id", "take": "count"}]"#), r#"relation: the row already has 'note_count': name this relation's key with "as""#);
+        // two relations to one table, each its key named; a name `as` cannot be is refused
+        let named = with(r#"[{"table": "item", "from": "id", "to": "id", "take": "row", "column": "name", "as": "same"}, {"table": "note", "from": "id", "to": "item_id", "take": "count", "as": "notes"}, {"table": "note", "from": "id", "to": "item_id", "take": "count"}]"#).unwrap().sql;
+        assert!(named.contains(r#"(SELECT row_to_json(x) FROM (SELECT o."name" FROM "item" o WHERE o."id" = t."id" ORDER BY o."id" DESC LIMIT 1) x) AS "same", "#) && named.contains(r#" AS "notes", "#) && named.contains(r#" AS "note_count", "#), "{named}");
+        for name in [r#""Note""#, r#""1st""#, r#""a\"b""#, "5", &format!(r#""{}""#, "a".repeat(POSTGRES_NAME_LENGTH_MAX + 1))] {
+            assert_eq!(refused(&format!(r#"[{{"table": "note", "from": "id", "to": "item_id", "take": "count", "as": {name}}}]"#)), format!("relation: 'as' is a key name: lowercase letters, digits and _, starting with a letter, {POSTGRES_NAME_LENGTH_MAX} at most"));
+        }
+        assert_eq!(refused(r#"[{"table": "note", "from": "id", "to": "item_id", "take": "count", "as": "id"}]"#), r#"relation: the row already has 'id': name this relation's key with "as""#);
         assert!(refused(r#"[{"table": "note", "from": "id", "to": "item_id", "take": "count", "where": "x"}]"#).starts_with("relation: 'where' is not accepted"));
         assert_eq!(refused(&format!("[{}]", [r#"{"table": "note", "from": "id", "to": "item_id", "take": "count"}"#; READ_RELATION_MAX + 1].join(","))), format!("a read holds at most {READ_RELATION_MAX} relations"));
     }

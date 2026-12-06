@@ -1292,9 +1292,17 @@ fn an_admin_reads_users_with_filters_order_and_pages() {
     assert_eq!(rows[1], json!({"username": format!("{prefix}_b"), "users": {"username": format!("{prefix}_a")}, "users_count": 0}));
     let (_, children) = read(&[("column", "username"), ("filter", &format!(r#"[["username", "=", "{prefix}_a"]]"#)), ("relation", r#"[{"table": "users", "from": "id", "to": "parent_id", "take": "rows", "limit": 1, "column": "username"}]"#)]);
     assert_eq!(children["message"]["rows"][0]["users"], json!([{"username": format!("{prefix}_c")}]));
+    // a row taken is the newest found too (c, made after b)
+    let (_, newest) = read(&[("column", "username"), ("filter", &format!(r#"[["username", "=", "{prefix}_a"]]"#)), ("relation", r#"[{"table": "users", "from": "id", "to": "parent_id", "take": "row", "column": "username"}]"#)]);
+    assert_eq!(newest["message"]["rows"][0]["users"], json!({"username": format!("{prefix}_c")}));
+    // two relations to one table are told apart by the key each names (`as`); without it both
+    // would be `users`, which is refused
+    let (code, both) = read(&[("column", "username"), ("filter", &format!(r#"[["username", "=", "{prefix}_a"]]"#)), ("relation", r#"[{"table": "users", "from": "id", "to": "parent_id", "take": "row", "column": "username", "as": "child"}, {"table": "users", "from": "parent_id", "to": "id", "take": "row", "column": "username", "as": "parent"}, {"table": "users", "from": "id", "to": "parent_id", "take": "count", "as": "child_count"}]"#)]);
+    assert_eq!((code, &both["message"]["rows"][0]), (200, &json!({"username": format!("{prefix}_a"), "child": {"username": format!("{prefix}_c")}, "parent": null, "child_count": 2})), "{both}");
 
     // what cannot be read or asked is refused, and says what
     let refused_read = |pairs: &[(&str, &str)]| refused(PORT, "GET", &with_query("/admin/user-read", pairs), Some(&admin), Value::Null);
+    assert_eq!(refused_read(&[("relation", r#"[{"table": "users", "from": "id", "to": "parent_id", "take": "row"}, {"table": "users", "from": "parent_id", "to": "id", "take": "row"}]"#)]), (400, r#"relation: the row already has 'users': name this relation's key with "as""#.to_string()));
     assert_eq!(refused_read(&[("column", "username,password")]), (400, "column 'password' cannot be read".to_string()));
     assert_eq!(refused_read(&[("filter", r#"[["password", "like", "%"]]"#)]), (400, "column 'password' cannot be read".to_string()));
     assert_eq!(refused_read(&[("page", "2")]), (400, "'page' is not accepted".to_string()));

@@ -620,12 +620,12 @@ GET /private/object-read/task?relation=[{"table":"users","from":"created_by_id",
 
 answers rows like `{"id": 5, "title": "Pay", "users": {"id": 7, "name": "Asha"}, "task_comment": [{...}, {...}], "task_comment_count": 12}`.
 
-A relation is `{"table", "from", "to", "take"}`: the other table, this table's column, the other's matching column (same datatype), what is taken.
+A relation is `{"table", "from", "to", "take"}`: the other table, this table's column, the other's matching column (same datatype), what is taken. `as` names the key added instead (lowercase letters, digits, `_`; 63 at most); two relations giving one key are refused (400 `relation: the row already has 'users': name this relation's key with "as"`), so two relations to one table need it: `{"table":"users","from":"assignee_id","to":"id","take":"row","as":"assignee"}`.
 
 | `take` | Also | Key added | Value |
 |---|---|---|---|
-| `row` | `column` | `<table>` | The row found, or `null` |
-| `rows` | `column`; `limit` (10, at most 100) | `<table>` | A list, newest first |
+| `row` | `column` | `<table>` | The newest row found (by the other table's key), or `null` |
+| `rows` | `column`; `limit` (10, at most 100) | `<table>` | A list, newest first (by the other table's key) |
 | `count` | | `<table>_count` | How many |
 | `sum`, `avg`, `min`, `max` | `of`, the column (a number for `sum`, `avg`) | `<table>_sum`, ... | That value |
 
