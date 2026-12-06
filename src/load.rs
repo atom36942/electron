@@ -82,7 +82,7 @@ pub fn read(declared: &Declared) -> Result<Loaded, Vec<String>> {
     Ok(Loaded { config, setting, tuned, tuned_changed, source, folder, postgres_schema, meta, api, access, route, signup_role })
 }
 
-// What the folder a start is in holds (AGENTS.md, Layout). The root of Electron's own repo is laid
+// What the folder a start is in holds (`docs/core.md`). The root of Electron's own repo is laid
 // out as a project's folder, but its three files, `sql` and `static` are Electron's, already packed in
 // the program: a start there runs as the empty project, laying nothing of the folder on Electron's
 // (laid on themselves, every table and route would be refused as written twice).

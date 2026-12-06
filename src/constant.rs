@@ -124,10 +124,10 @@ pub const FORMAT_TOPIC: &str = "start";
 // with this word, anywhere, a command that an agent reads answers one JSON object on stdout
 // (`command.rs`): a start, `schema-plan`, `format`, `test`, `new`
 pub const COMMAND_JSON: &str = "--json";
-// `electron guide` by topic: each topic of `GUIDE.md` starts at a heading `## <name> — <line>`;
-// this word prints them all
+// `electron guide` by topic (`guide.rs`): `GUIDE.md` ends with its index, a line `Topics:` then one
+// line `<name> — <line>` per topic, each topic `docs/<name>.md`; this word prints them all
 pub const COMMAND_GUIDE_ALL: &str = "all";
-pub const GUIDE_TOPIC_HEADING: &str = "\n## ";
+pub const GUIDE_INDEX_HEADING: &str = "\n\nTopics:\n";
 pub const GUIDE_TOPIC_SEPARATOR: &str = " — ";
 // `electron test` (`test.rs`): the file it reads (never read by a start), the prefix of the
 // database it makes beside the one of `.env` and drops at the end (`<prefix><database>_<16 hex>`,
@@ -540,17 +540,17 @@ mod tests {
         assert_eq!((tuned.log_retention_day, tuned.access_token_expire_sec, tuned.postgres_pool_size_max), (90, 3600, 32));
     }
 
-    // What the documents say of the tunables is the list: the agent guide's table whole, and the
-    // project guide's key, default and range; neither lists one more.
+    // What the documents say of the tunables is the list: the internal table (`docs/config.md`) whole, and the
+    // settings topic's key, default and range; neither lists one more.
     #[test]
     fn the_documents_list_the_tunables_as_they_are() {
-        let agents = include_str!("../AGENTS.md");
-        let guide = include_str!("../GUIDE.md");
+        let agents = include_str!("../docs/config.md");
+        let guide = include_str!("../docs/settings.md");
         for tunable in TUNABLE {
             let Tunable { name, default, min, max, unit } = *tunable;
             let key = tunable.key();
-            assert!(agents.contains(&format!("| `{name}` | `{key}` | {default} | {min} to {max} | {unit} |")), "AGENTS.md: {name}");
-            assert!(guide.contains(&format!("| `{key}` | {default} | {min} to {max} | ")), "GUIDE.md: {key}");
+            assert!(agents.contains(&format!("| `{name}` | `{key}` | {default} | {min} to {max} | {unit} |")), "docs/config.md: {name}");
+            assert!(guide.contains(&format!("| `{key}` | {default} | {min} to {max} | ")), "docs/settings.md: {key}");
         }
         assert_eq!((agents.matches("| `constant_").count(), guide.matches("| `constant_").count()), (TUNABLE.len(), TUNABLE.len()));
     }

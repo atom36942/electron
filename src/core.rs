@@ -478,7 +478,8 @@ mod tests {
     // into every project built from it
     #[test]
     fn the_guide_examples_are_a_project_electron_takes() {
-        let blocks: Vec<&str> = crate::guide::GUIDE.split("```json\n").skip(1).map(|block| block.split("```").next().unwrap()).collect();
+        let guide = crate::guide::text(Some(crate::constant::COMMAND_GUIDE_ALL)).unwrap();
+        let blocks: Vec<&str> = guide.split("```json\n").skip(1).map(|block| block.split("```").next().unwrap()).collect();
         let [tables, own_sql, words, reach, changed, in_sql, in_code, tests] = blocks[..] else { panic!("the guide has {} json examples, not 8", blocks.len()) };
         let schema = crate::postgres::schema::read(&schema(tables).unwrap()).unwrap();
         // a partial unique rule, and SQL of the project's own beside an extension it needs

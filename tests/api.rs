@@ -2814,15 +2814,15 @@ fn the_schema_plan_shows_what_a_start_would_change() {
     // it: the head and one line per topic; then a topic, all of it, or the topics when the word is none
     let version = format!("Electron {}", env!("CARGO_PKG_VERSION"));
     let (code, out, _) = run("guide");
-    assert!(code == Some(0) && out.starts_with("# Electron guide") && out.contains("\nTopics:\nstart — ") && out.contains("\ncache — answers kept in memory for GET routes\n") && !out.contains("## routes") && out.trim_end().ends_with(&version), "{out}");
+    assert!(code == Some(0) && out.starts_with("# Electron guide") && out.contains("\nTopics:\nstart — ") && out.contains("\ncache — answers kept in memory for GET routes\n") && !out.contains("# routes") && out.trim_end().ends_with(&version), "{out}");
     let guide = |words: &[&str]| {
         let output = deployment.command(&postgres_url()).args(words).output().expect("the server binary starts");
         (output.status.code(), String::from_utf8_lossy(&output.stdout).to_string(), String::from_utf8_lossy(&output.stderr).to_string())
     };
     let (code, out, _) = guide(&["guide", "cache"]);
-    assert!(code == Some(0) && out.starts_with("## cache — ") && !out.contains("## routes") && out.trim_end().ends_with(&version), "{out}");
+    assert!(code == Some(0) && out.starts_with("# cache\n") && !out.contains("# routes") && out.trim_end().ends_with(&version), "{out}");
     let (code, out, _) = guide(&["guide", "all"]);
-    assert!(code == Some(0) && out.starts_with("# Electron guide") && out.contains("\n## routes — ") && out.contains("\n## errors — "), "{out}");
+    assert!(code == Some(0) && out.starts_with("# Electron guide") && out.contains("\nTopics:\nstart — ") && out.contains("\n# routes\n") && out.contains("\n# errors\n"), "{out}");
     let (code, _, error) = guide(&["guide", "nothing"]);
     assert!(code == Some(1) && error.contains("'nothing' is not a topic of the guide: start, settings,"), "{error}");
 }

@@ -9,7 +9,7 @@ use crate::router::{self, middleware, openapi, response};
 use crate::command::{self, say, stop, Word};
 use crate::{constant, load, postgres, App, AppState};
 
-// The whole start, in the order of AGENTS.md "Startup"; it returns when the server has stopped.
+// The whole start, in the order of `docs/startup.md`; it returns when the server has stopped.
 // `electron test` runs the same start on a database of its own (`test.rs`).
 pub async fn run(project: Project) {
     // `electron` serves; `electron schema-plan` shows what a start would change in the database and

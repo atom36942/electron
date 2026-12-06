@@ -180,7 +180,8 @@ mod tests {
         }
         let example = std::fs::read_to_string(std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("example").join(TESTS_FILE)).unwrap();
         assert!(layout(&example, Layout::Tests).unwrap() == example, "example/{TESTS_FILE} is not in layout: run `electron format` in example/");
-        let blocks: Vec<&str> = crate::guide::GUIDE.split("```json\n").skip(1).map(|block| block.split("```").next().unwrap()).collect();
+        let guide = crate::guide::text(Some(crate::constant::COMMAND_GUIDE_ALL)).unwrap();
+        let blocks: Vec<&str> = guide.split("```json\n").skip(1).map(|block| block.split("```").next().unwrap()).collect();
         let kinds = [Layout::Schema, Layout::Schema, Layout::Meta, Layout::Routes, Layout::Routes, Layout::Routes, Layout::Routes, Layout::Tests];
         assert_eq!(blocks.len(), kinds.len());
         for (block, kind) in blocks.iter().zip(kinds) {
