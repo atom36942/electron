@@ -261,7 +261,7 @@ Every entry has the same thirteen keys; a project route writes all, `null` where
 | `is_token` | `true`: needs `Authorization: Bearer <access token>`. `false`: `role` and `user_check_mode` `null`, `is_permission` `false` |
 | `role` | `null` or the roles allowed (`[2, 3]`), never `[]` |
 | `is_permission` | `true`: the route's id must be in the user's `permissions` |
-| `user_check_mode` | `null` without token; `"token"` (no read; changes reach the user at their next token); `"postgres"` (user row read every call; required with `is_permission`) |
+| `user_check_mode` | `null` without token; `"token"` (no read; changes reach the user at their next token; a token made before this server ended the user's tokens is refused, see Calling the routes); `"postgres"` (user row read every call; required with `is_permission`) |
 | `rate_limit` | `null` or `{"limit": 60, "window_sec": 60}` per caller, each 1 or more |
 | `is_log` | `true`: each call is a `log_api` row |
 | `cache` | `null`, or on a GET `{"ttl_sec": 60, "is_per_user": false}`, `ttl_sec` 1 to 86400, ends only by time. `is_per_user`: `true` on `/my`, and only with `is_token: true` |
@@ -571,7 +571,7 @@ CMD ["myproject"]
 
 - Answer: `{"status": 1, "message": ...}`, or `{"status": 0, "message": "<why>"}` with the HTTP code.
 - `POST /signup`, `POST /login` take `username`, `password`, `role`; answer an access token (1 hour) and a refresh token (30 days).
-- `POST /my/logout` (answers `"logged out"`) ends the caller's sessions: earlier refresh tokens get 401 `logged out: log in again` at `/token-refresh` (after a password change: 401 `password changed: log in again`); earlier access tokens are refused at once on `postgres` routes and live until expiry (1 hour at most) on `token` routes. Tokens up to 5 seconds older still pass (clock difference). `PUT /admin/user-logout` (`{"id": 7}`) does it to another user.
+- `POST /my/logout` (answers `"logged out"`) ends the caller's sessions: earlier refresh tokens get 401 `logged out: log in again` at `/token-refresh` (after a password change: 401 `password changed: log in again`); earlier access tokens are refused at once on `postgres` routes; on `token` routes at once by the server that ended them (401 `token ended: renew it`), and by any other server only at expiry (1 hour at most): each server keeps this in memory, and a restart forgets it. Tokens up to 5 seconds older still pass (clock difference). `PUT /admin/user-logout` (`{"id": 7}`) does it to another user.
 
 ### What is refused
 Same from every route (in code via `Failure::postgres`):
@@ -584,7 +584,7 @@ Same from every route (in code via `Failure::postgres`):
 | 400 | `no such parent row: <table>_<column>_parent` | Missing parent row |
 | 400 | Postgres's words | Value not of its column's datatype; a `RAISE` |
 | 400, 403, 404, 409 | The statement's words | `electron_refuse` |
-| 401 | `token missing`, `token invalid`, `token expired` | Renew with `POST /token-refresh`, or log in |
+| 401 | `token missing`, `token invalid`, `token expired`, `token ended: renew it` | Renew with `POST /token-refresh` (it answers the role and permissions as they are now), or log in |
 | 403 | `role not allowed`, `permission missing`, `account deactivated`, `nothing is written here (config_is_read_only)` | |
 | 404 | `row not found`, `route is switched off`, `route not found` | Another user's row looks missing |
 | 409 | `already exists: <unique rule>`, `username already exists` | `unique` |
@@ -710,7 +710,7 @@ Check before the first user.
 | `GET /private/user-read` shows every active user; `POST /my/message-send` reaches anyone by id | Where users must not see or reach each other, switch them off with the other `/my/message-...` routes |
 | A column added to `users` | List under `PUT /my/profile-update` only if users may set it themselves; never what decides access |
 | `config_signup_role` | Only the ordinary role; staff roles come from an admin (`/admin/user-create`, `/admin/user-role-update`) |
-| Lost roles, permissions and deactivations reach `token` routes only when the access token ends (1 hour) | `"user_check_mode": "postgres"` where it must hold at once (one read per call), or shorten `constant_access_token_expire_sec` |
+| A logout, deactivation, or changed password, role or permissions ends earlier access tokens on `token` routes at once only on the server that made the change (in memory; not shared between instances, forgotten by a restart); elsewhere when the token ends (1 hour) | `"user_check_mode": "postgres"` where it must hold at once everywhere (one read per call), or shorten `constant_access_token_expire_sec` |
 | A project route decides its own rows | `:caller` in the `WHERE` of every statement on user data, and a `LIMIT` |
 | `/public` routes, `static/`, `meta.json` are open to anyone | A `rate_limit` on each `/public` route; nothing private in files or `meta.json` |
 

@@ -47,6 +47,8 @@ pub(crate) struct AppState {
     pub page: std::collections::HashMap<String, response::Kept>,
     pub file: std::collections::HashMap<String, response::Kept>,
     pub rate_limit_counters: middleware::RateLimitCounters,
+    // when this server last ended each user's tokens (`token::Ended`)
+    pub ended: function::token::Ended,
     pub log: log::Buffer,
     // the tables each read route may reach, by the route's key
     pub read: std::collections::HashMap<&'static str, read::Tables>,

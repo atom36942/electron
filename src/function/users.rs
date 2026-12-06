@@ -9,7 +9,7 @@ use deadpool_postgres::Pool;
 use tokio_postgres::error::SqlState;
 use tokio_postgres::types::Type;
 
-use crate::constant::{PASSWORD_HASH_CONCURRENT_MAX, PASSWORD_HASH_ITERATIONS, PASSWORD_HASH_MEMORY_KB, PASSWORD_HASH_PARALLELISM, PASSWORD_LENGTH_MAX, PASSWORD_LENGTH_MIN, ROOT_USER_ID, ROOT_USER_ROLE, ROOT_USER_USERNAME, USERS_LAST_ACTIVE_SEC};
+use crate::constant::{USERS_TOKEN_COLUMN, PASSWORD_HASH_CONCURRENT_MAX, PASSWORD_HASH_ITERATIONS, PASSWORD_HASH_MEMORY_KB, PASSWORD_HASH_PARALLELISM, PASSWORD_LENGTH_MAX, PASSWORD_LENGTH_MIN, ROOT_USER_ID, ROOT_USER_ROLE, ROOT_USER_USERNAME, USERS_LAST_ACTIVE_SEC};
 use crate::router::middleware::User;
 use crate::router::response::Failure;
 use crate::function::token::{self, Pair};
@@ -359,7 +359,13 @@ pub async fn update(app: &AppState, id: i64, changer: Changer<'_>, given: &serde
     }
     // kept on the connection like every statement (`postgres::kept`), with the types said up front
     match crate::postgres::rows(&client, &statement, &sent).await.map_err(refused)?.into_iter().next() {
-        Some(row) => profile_row(Some(row)),
+        Some(row) => {
+            // a token carries these: one made before says what the user no longer is or may do
+            if given.keys().any(|column| USERS_TOKEN_COLUMN.contains(&column.as_str())) {
+                app.ended.end(id, token::now_sec());
+            }
+            profile_row(Some(row))
+        }
         None => Err(not_written(&client, id, changer).await),
     }
 }
@@ -381,7 +387,11 @@ pub async fn password_update(app: &AppState, id: i64, changer: Changer<'_>, pass
         sent.push(held);
     }
     match client.query_opt(&kept(&client, &statement).await?, &sent).await.map_err(refused)? {
-        Some(row) => Ok(pair_for(app, id, row.get(0), &row.get::<_, Vec<i32>>(1))),
+        Some(row) => {
+            // ended before the new pair is made, which is dated then or after and so passes
+            app.ended.end(id, token::now_sec());
+            Ok(pair_for(app, id, row.get(0), &row.get::<_, Vec<i32>>(1)))
+        }
         None => Err(not_written(&client, id, changer).await),
     }
 }
@@ -403,7 +413,10 @@ pub async fn deactivate(app: &AppState, id: i64, changer: Changer<'_>, reason: &
     }
     match client.execute(&kept(&client, &statement).await?, &sent).await.map_err(refused)? {
         0 => Err(not_written(&client, id, changer).await),
-        _ => Ok(()),
+        _ => {
+            app.ended.end(id, token::now_sec());
+            Ok(())
+        }
     }
 }
 
@@ -430,7 +443,8 @@ pub async fn activate(app: &AppState, id: i64, admin: &User) -> Result<(), Failu
 // `POST /my/logout` and `PUT /admin/user-logout`: the user's sessions are ended. Nothing is
 // stored of a token, so the moment is written (`session_ended_at`) and every token made before it
 // stops counting (`token::ended`): a refresh token at `/token-refresh`, an access token at once on
-// a route that reads the user (`user_check_mode` `postgres`), and when it ends on any other. Any
+// a route that reads the user (`user_check_mode` `postgres`), and on this server at once on any
+// other (`token::Ended`; on another server when it ends). Any
 // user, the root user too: they log in again, so nobody is locked out by it.
 pub async fn logout(app: &AppState, id: i64, changer: Changer<'_>) -> Result<(), Failure> {
     writes(app)?;
@@ -443,7 +457,10 @@ pub async fn logout(app: &AppState, id: i64, changer: Changer<'_>) -> Result<(),
     }
     match client.execute(&kept(&client, &statement).await?, &sent).await.map_err(refused)? {
         0 => Err(not_written(&client, id, changer).await),
-        _ => Ok(()),
+        _ => {
+            app.ended.end(id, token::now_sec());
+            Ok(())
+        }
     }
 }
 

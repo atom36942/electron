@@ -98,11 +98,54 @@ pub fn ended(iat: u64, password_changed: i64, session_ended: i64) -> Option<&'st
     is_before(session_ended).then_some("logged out: log in again")
 }
 
+// When this server last ended each user's tokens, in seconds: a logout, a deactivation, a changed
+// password, role or permissions. A route that reads only the token (`user_check_mode: token`)
+// refuses an access token made before (`middleware::user_check`), where it trusted it until its
+// end. A refresh token is checked against the row (`ended`) and answers the role and permissions
+// as they are now, so a page that renews on 401 gets them. In memory, per process: another server
+// does not hear of it, and a restart forgets it, so it narrows the window, bounded by the access
+// token's life either way. An entry older than that life is dropped (`cleanup`): every token made
+// before it has ended by itself.
+pub struct Ended(std::sync::Mutex<std::collections::HashMap<i64, u64>>);
+
+impl Ended {
+    pub fn new() -> Ended {
+        Ended(std::sync::Mutex::default())
+    }
+
+    pub fn end(&self, id: i64, now: u64) {
+        self.0.lock().unwrap_or_else(std::sync::PoisonError::into_inner).insert(id, now);
+    }
+
+    // a token made in the second its user's tokens were ended passes: it is the one made by the
+    // change itself (a new password answers a new pair)
+    pub fn is_ended(&self, id: i64, iat: u64) -> bool {
+        self.0.lock().unwrap_or_else(std::sync::PoisonError::into_inner).get(&id).is_some_and(|ended| iat < *ended)
+    }
+
+    pub fn cleanup(&self, now: u64) {
+        self.0.lock().unwrap_or_else(std::sync::PoisonError::into_inner).retain(|_, ended| *ended + tuned().access_token_expire_sec > now);
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
 
     const SECRET: &str = "0123456789abcdef0123456789abcdef";
+
+    // A user's tokens ended at 1000: one made before is refused, one made then or after is not,
+    // another user's never; the entry is dropped once every token made before it has ended.
+    #[test]
+    fn a_token_made_before_its_user_was_ended_is_refused_until_it_would_have_ended() {
+        let ended = Ended::new();
+        ended.end(7, 1000);
+        assert!(ended.is_ended(7, 999) && !ended.is_ended(7, 1000) && !ended.is_ended(7, 1001) && !ended.is_ended(8, 999));
+        ended.cleanup(1000 + tuned().access_token_expire_sec - 1);
+        assert!(ended.is_ended(7, 999));
+        ended.cleanup(1000 + tuned().access_token_expire_sec);
+        assert!(!ended.is_ended(7, 999) && ended.0.lock().unwrap().is_empty());
+    }
 
     #[test]
     fn a_token_is_read_only_when_signed_here_of_its_kind_and_in_time() {

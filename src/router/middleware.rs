@@ -393,6 +393,10 @@ async fn user_check(app: &App, entry: &Entry, headers: &HeaderMap) -> Result<Use
     let claims = token::decode(&app.config.config_token_secret_key, bearer(headers)?, token::Kind::Access, token::now_sec()).map_err(|message| Failure::new(StatusCode::UNAUTHORIZED, message))?;
     let made_at = claims.iat;
     let mut user = User { id: claims.id, role: claims.role, permissions: claims.permissions };
+    // only the token is read: one made before this server ended the user's tokens is not trusted
+    if entry.user_check_mode == Some(UserCheckMode::Token) && app.ended.is_ended(user.id, made_at) {
+        return Err(Failure::new(StatusCode::UNAUTHORIZED, "token ended: renew it"));
+    }
     if entry.user_check_mode == Some(UserCheckMode::Postgres) {
         let failed = |error: String| Failure::unreachable("user check", error);
         let client = app.shared.get(crate::postgres::Lane::Keyed).await.map_err(failed)?;
@@ -465,7 +469,8 @@ impl RateLimitCounters {
 }
 
 // What has ended is removed on a timer: rate-limit windows, so callers that never return take no
-// memory, and kept answers whose time is over (`cache::Store::cleanup`).
+// memory, kept answers whose time is over (`cache::Store::cleanup`), and ended users whose tokens
+// made before have all run out (`token::Ended::cleanup`).
 pub fn ended_cleanup_start(app: App) {
     tokio::spawn(async move {
         let mut timer = tokio::time::interval(Duration::from_secs(RATE_LIMIT_CLEANUP_SEC));
@@ -473,6 +478,7 @@ pub fn ended_cleanup_start(app: App) {
             timer.tick().await;
             app.rate_limit_counters.cleanup(Instant::now());
             app.cache.cleanup(Instant::now());
+            app.ended.cleanup(token::now_sec());
         }
     });
 }

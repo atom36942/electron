@@ -320,6 +320,9 @@ pub const USERS_SYSTEM_COLUMN: [&str; 3] = ["password_changed_at", "session_ende
 // permissions, deactivating and activating), so the server does not start when one is allowed there.
 pub const USERS_OWN_ROUTE_COLUMN: [&str; 7] = ["username", "password", "role", "permissions", "deactivated_at", "deactivated_by_id", "deactivated_reason"];
 
+// the columns of `users` a token carries: changing one ends the user's tokens on this server (`token::Ended`)
+pub const USERS_TOKEN_COLUMN: [&str; 2] = ["role", "permissions"];
+
 // token (how long each lives is tunable: ACCESS_TOKEN_EXPIRE_SEC, REFRESH_TOKEN_EXPIRE_SEC)
 // a token made up to this long before a password change or a logout still works: the two clocks
 // (the server's, which dates a token, and the database's, which dates the change) differ

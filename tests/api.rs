@@ -3449,15 +3449,17 @@ fn a_logout_ends_the_tokens_made_before_it() {
     std::thread::sleep(Duration::from_secs(PAST_TOLERANCE_SEC));
 
     // the user logs out: the refresh token made before is refused, and the access token at once
-    // where the user's row is read; where only the token is read it lives until it ends
+    // where the user's row is read; where only the token is read, at once on this server, which
+    // keeps when it ended the user's tokens (on another it lives until it ends)
     assert_eq!(refused(PORT, "POST", "/my/logout", None, Value::Null), (401, "token missing".to_string()));
     assert_eq!(call(PORT, "POST", "/my/logout", Some(&access), Value::Null), (200, json!({"status": 1, "message": "logged out"})));
     let logged_out = (401, "logged out: log in again".to_string());
     assert_eq!(refused(PORT, "POST", "/token-refresh", Some(&refresh), Value::Null), logged_out);
     assert_eq!(refused(PORT, "GET", "/private/user-read?limit=1", Some(&access), Value::Null), logged_out);
-    assert_eq!(call(PORT, "GET", "/my/profile", Some(&access), Value::Null).0, 200);
+    let ended = (401, "token ended: renew it".to_string());
+    assert_eq!(refused(PORT, "GET", "/my/profile", Some(&access), Value::Null), ended);
     // it is the user's own row alone, never a column a caller writes or another user reads
-    assert_eq!(refused(PORT, "PUT", "/my/profile-update", Some(&access), json!({"session_ended_at": null})), (400, "'session_ended_at' is not accepted".to_string()));
+    assert_eq!(refused(PORT, "PUT", "/my/profile-update", Some(&other_access), json!({"session_ended_at": null})), (400, "'session_ended_at' is not accepted".to_string()));
     assert_eq!(refused(PORT, "PUT", "/admin/user-update", Some(&admin), json!({"id": id, "session_ended_at": null})), (400, "'session_ended_at' is not accepted".to_string()));
     assert_eq!(refused(PORT, "GET", "/private/user-read?column=session_ended_at", Some(&other_access), Value::Null), (400, "column 'session_ended_at' cannot be read".to_string()));
     // another user is not touched
@@ -3475,7 +3477,7 @@ fn a_logout_ends_the_tokens_made_before_it() {
     assert_eq!(call(PORT, "PUT", "/admin/user-logout", Some(&admin), json!({"id": other_id})), (200, json!({"status": 1, "message": "logged out"})));
     assert_eq!(refused(PORT, "POST", "/token-refresh", Some(&other_refresh), Value::Null), logged_out);
     assert_eq!(refused(PORT, "GET", "/private/user-read?limit=1", Some(&other_access), Value::Null), logged_out);
-    assert_eq!(call(PORT, "GET", "/my/profile", Some(&other_access), Value::Null).0, 200);
+    assert_eq!(refused(PORT, "GET", "/my/profile", Some(&other_access), Value::Null), ended);
     assert_eq!(call(PORT, "POST", "/login", None, json!({"username": format!("{mark}_b"), "password": "password-1", "role": 2})).0, 200);
     // the permission is the root user's from the start, like every route's that asks for one
     let permission = api["PUT /admin/user-logout"]["id"].as_i64().unwrap();
@@ -3484,7 +3486,29 @@ fn a_logout_ends_the_tokens_made_before_it() {
     // a changed password ends the access token the same way, where the user's row is read
     assert_eq!(call(PORT, "PUT", "/admin/user-password-update", Some(&admin), json!({"id": third_id, "password": "password-2"})).0, 200);
     assert_eq!(refused(PORT, "GET", "/private/user-read?limit=1", Some(&third_access), Value::Null), (401, "password changed: log in again".to_string()));
-    assert_eq!(call(PORT, "GET", "/my/profile", Some(&third_access), Value::Null).0, 200);
+    assert_eq!(refused(PORT, "GET", "/my/profile", Some(&third_access), Value::Null), ended);
+
+    // a changed role or permissions, and a deactivation, end the tokens made before on this
+    // server too: the page renews, and the new token carries what the user is now. (A token is
+    // dated in seconds, and one made in the second of the change passes: the test waits past it)
+    let (code, pair) = call(PORT, "POST", "/login", None, json!({"username": format!("{mark}_c"), "password": "password-2", "role": 2}));
+    assert_eq!(code, 200, "{pair}");
+    let (mut access, mut refresh) = tokens(&pair);
+    let profile = |token: &str| call(PORT, "GET", "/my/profile", Some(token), Value::Null);
+    for (path, body, column, now) in [("/admin/user-role-update", json!({"id": third_id, "role": 3}), "role", json!(3)), ("/admin/user-permission-update", json!({"id": third_id, "permissions": [permission]}), "permissions", json!([permission]))] {
+        std::thread::sleep(Duration::from_millis(1100));
+        assert_eq!(call(PORT, "PUT", path, Some(&admin), body).0, 200);
+        assert_eq!(refused(PORT, "GET", "/my/profile", Some(&access), Value::Null), ended, "{path}");
+        let (code, pair) = call(PORT, "POST", "/token-refresh", Some(&refresh), Value::Null);
+        assert_eq!(code, 200, "{pair}");
+        (access, refresh) = tokens(&pair);
+        let (code, row) = profile(&access);
+        assert_eq!((code, &row["message"][column]), (200, &now), "{path}: {row}");
+    }
+    std::thread::sleep(Duration::from_millis(1100));
+    assert_eq!(call(PORT, "PUT", "/admin/user-deactivate", Some(&admin), json!({"id": third_id, "reason": "left"})).0, 200);
+    assert_eq!(refused(PORT, "GET", "/my/profile", Some(&access), Value::Null), ended);
+    assert_eq!(refused(PORT, "POST", "/token-refresh", Some(&refresh), Value::Null), (403, "account deactivated".to_string()));
 
     sql(&format!("BEGIN; ALTER TABLE users DISABLE TRIGGER electron_delete_disabled; DELETE FROM users WHERE id IN ({id}, {other_id}, {third_id}); ALTER TABLE users ENABLE TRIGGER electron_delete_disabled; COMMIT"));
 }
