@@ -275,7 +275,7 @@ Every route has exactly one entry with every key; Electron checks each request a
 - SQL: the tasks of a project for its members (a join on `:caller`); close a task unless already closed (`electron_refuse`); totals per status for a dashboard.
 - Code: send an email or call a payment service; import a file then write rows by what each line says; answer a generated PDF or a file from disk.
 
-Electron's routes are already there (`electron core`), each naming its work and `input`. Write one only to change it, with only the changed keys:
+Electron's routes are already there (`electron core`), each naming its work and `input`. `electron core` prints all it holds; narrower: `electron core routes`, one line per route (`GET /my/profile 9 token code`: key, id, who calls (`public`, `token`, `role:2,3`, `permission`, `role:1+permission`), work (`sql`, `code`), `off` when switched off); `electron core "GET /my/profile"`, its entry, access rule and statement; `electron core users`, a table and each route's access rule naming it. Write one only to change it, with only the changed keys:
 
 ```json
 {

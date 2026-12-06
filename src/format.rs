@@ -50,7 +50,7 @@ fn key_text(key: &str) -> String {
 }
 
 // a value on one line
-fn compact(value: &Value) -> String {
+pub fn compact(value: &Value) -> String {
     match value {
         Value::Array(items) => format!("[{}]", items.iter().map(compact).collect::<Vec<_>>().join(", ")),
         Value::Object(map) => format!("{{{}}}", map.iter().map(|(key, value)| format!("{} {}", key_text(key), compact(value))).collect::<Vec<_>>().join(", ")),

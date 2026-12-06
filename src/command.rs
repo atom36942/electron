@@ -11,7 +11,7 @@ use crate::constant::{COMMAND_CORE, COMMAND_FORMAT, COMMAND_FORMAT_CHECK, COMMAN
 pub enum Word {
     Serve,
     SchemaPlan,
-    Core,
+    Core(Option<String>),
     Guide(Option<String>),
     Format { is_check: bool },
 }
@@ -34,7 +34,7 @@ pub fn read() -> Result<Word, String> {
     let (word, extra) = match words.first().map(String::as_str) {
         None => (Word::Serve, None),
         Some(COMMAND_SCHEMA_PLAN) => (Word::SchemaPlan, more(COMMAND_SCHEMA_PLAN, 1, "it takes none")),
-        Some(COMMAND_CORE) => (Word::Core, more(COMMAND_CORE, 1, "it takes none")),
+        Some(COMMAND_CORE) => (Word::Core(words.get(1).cloned()), more(COMMAND_CORE, 2, "it takes one word at most (a route's key in quotes)")),
         Some(COMMAND_GUIDE) => (Word::Guide(words.get(1).cloned()), more(COMMAND_GUIDE, 2, "it takes one topic at most")),
         Some(COMMAND_FORMAT) => match words.get(1).map(String::as_str) {
             None => (Word::Format { is_check: false }, None),
@@ -46,11 +46,66 @@ pub fn read() -> Result<Word, String> {
     if let Some(extra) = extra {
         return Err(extra);
     }
-    if is_json && matches!(word, Word::Core | Word::Guide(_)) {
+    if is_json && matches!(word, Word::Core(_) | Word::Guide(_)) {
         return Err(format!("'{COMMAND_JSON}' is not a word of '{}': its answer is text", words[0]));
     }
     Ok(word)
 }
+
+// What `electron core` prints: with no word, Electron's four files and statements whole; with
+// `routes`, one line per route (key, id, who may call, its work, `off` when switched off); with a
+// route's key, its entry, its access rule and its statement; with a table's name, the table and
+// the access rule of each route that names it. Or why the word is none of these.
+pub fn core(word: Option<&str>) -> Result<String, String> {
+    use crate::constant::{ACCESS_FILE, META_FILE, ROUTE_FOLDER, SCHEMA_FILE};
+    use crate::core::{ACCESS, API, META, SCHEMA, STATEMENT};
+    use crate::format::compact;
+    let version = env!("CARGO_PKG_VERSION");
+    let object = |text: &str| -> serde_json::Map<String, Value> { serde_json::from_str(text).unwrap_or_default() };
+    let (api, access) = (object(API), object(ACCESS));
+    let table = object(SCHEMA).get("table").and_then(Value::as_object).cloned().unwrap_or_default();
+    let line = |key: &str, value: &Value| format!("{}: {}", Value::from(key), compact(value));
+    let Some(word) = word else {
+        let mut parts: Vec<String> = [(SCHEMA_FILE, SCHEMA), (API_FILE, API), (ACCESS_FILE, ACCESS), (META_FILE, META)].iter().map(|(name, text)| format!("# {name}: what Electron {version} holds, which every project inherits\n{}\n", text.trim_end())).collect();
+        // and the statements of its routes in SQL, each under the name its entry gives as `sql`
+        parts.extend(STATEMENT.iter().map(|(name, text)| format!("# {name}.sql: the statement of the route of Electron's whose entry names it\n{}\n", text.trim_end())));
+        return Ok(parts.join("\n"));
+    };
+    if word == CORE_ROUTES {
+        return Ok(api.iter().map(|(key, entry)| {
+            let who = match (entry["is_token"].as_bool(), entry["role"].as_array(), entry["is_permission"].as_bool()) {
+                (Some(false), _, _) => "public".to_string(),
+                (_, None, Some(true)) => "permission".to_string(),
+                (_, None, _) => "token".to_string(),
+                (_, Some(role), is_permission) => format!("role:{}{}", role.iter().map(Value::to_string).collect::<Vec<_>>().join(","), if is_permission == Some(true) { "+permission" } else { "" }),
+            };
+            let work = if entry["sql"].is_string() { "sql" } else { "code" };
+            let off = if entry["is_active"] == Value::Bool(false) { " off" } else { "" };
+            format!("{key} {} {who} {work}{off}", entry["id"])
+        }).collect::<Vec<_>>().join("\n"));
+    }
+    if let Some(entry) = api.get(word) {
+        let mut parts = vec![format!("# {API_FILE}\n{}", line(word, entry))];
+        parts.push(match access.get(word) {
+            Some(rule) => format!("# {ACCESS_FILE}\n{}", line(word, rule)),
+            None => format!("# {ACCESS_FILE}: none (the route reaches no table through it)"),
+        });
+        if let Some((name, text)) = entry["sql"].as_str().and_then(|name| STATEMENT.iter().find(|(packed, _)| *packed == name)) {
+            parts.push(format!("# {ROUTE_FOLDER}/{name}.sql\n{}", text.trim_end()));
+        }
+        return Ok(parts.join("\n"));
+    }
+    if let Some(columns) = table.get(word) {
+        let laid = crate::format::layout(&json!({word: columns}).to_string(), crate::format::Layout::Schema).unwrap_or_default();
+        let mut parts = vec![format!("# {SCHEMA_FILE}: table {word}\n{}", laid.trim_end())];
+        let reach: Vec<String> = access.iter().filter_map(|(key, rule)| rule.get(word).map(|rule| line(key, &json!({word: rule})))).collect();
+        parts.push(format!("# {ACCESS_FILE}: the routes that reach it ({})\n{}", reach.len(), reach.join("\n")));
+        return Ok(parts.join("\n").trim_end().to_string());
+    }
+    Err(format!("'{word}' is no word of '{COMMAND_CORE}': '{CORE_ROUTES}' (one line per route), a route's key in quotes (\"GET /my/profile\"), or a table ({})", table.keys().cloned().collect::<Vec<_>>().join(", ")))
+}
+
+const CORE_ROUTES: &str = "routes";
 
 // A line the program says as it goes: on stdout, or on stderr when stdout is kept for the JSON answer.
 pub fn say(line: &str) {
@@ -157,6 +212,22 @@ mod tests {
 
     fn read(line: &str) -> Value {
         Problem::read(line).json()
+    }
+
+    // `electron core <word>`: an index of the routes, one route, one table, or the kinds of word
+    #[test]
+    fn core_answers_one_route_one_table_or_the_index() {
+        let index = core(Some(CORE_ROUTES)).unwrap();
+        assert_eq!(index.lines().count(), serde_json::from_str::<serde_json::Map<String, Value>>(crate::core::API).unwrap().len());
+        assert!(index.lines().any(|line| line == "GET /health 2 public code") && index.lines().any(|line| line == "GET /my/profile 9 token code") && index.lines().any(|line| line == "GET /public/user-read 20 public code off"), "{index}");
+        assert!(index.lines().any(|line| line.starts_with("PUT /admin/user-update ") && line.ends_with(" permission code")), "{index}");
+        let route = core(Some("POST /my/message-send")).unwrap();
+        assert!(route.starts_with("# api.json\n\"POST /my/message-send\": {\"id\": 35,") && route.contains("\n# access.json: none") && route.contains("\n# sql/my_message_send.sql\n-- POST /my/message-send"), "{route}");
+        assert_eq!(core(Some("GET /my/profile")).unwrap().lines().nth(3), Some(r#""GET /my/profile": {"users": {"blocked_column": ["password"]}}"#));
+        let table = core(Some("users")).unwrap();
+        assert!(table.starts_with("# schema.json: table users\n{\n  \"users\": {") && table.contains("\n# access.json: the routes that reach it (5)\n\"GET /private/user-read\": {\"users\": "), "{table}");
+        assert_eq!(core(Some("nope")).unwrap_err(), "'nope' is no word of 'core': 'routes' (one line per route), a route's key in quotes (\"GET /my/profile\"), or a table (users, log_api, message, test)");
+        assert!(core(None).unwrap().starts_with("# schema.json: what Electron "));
     }
 
     // what a problem line says of its place becomes its fields, and no word is lost

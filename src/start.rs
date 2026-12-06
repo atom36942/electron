@@ -7,7 +7,7 @@ use crate::postgres::migrate;
 use crate::project::Project;
 use crate::router::{self, middleware, openapi, response};
 use crate::command::{self, say, stop, Word};
-use crate::{constant, core, load, postgres, App, AppState};
+use crate::{constant, load, postgres, App, AppState};
 
 // The whole start, in the order of AGENTS.md "Startup"; it returns when the server has stopped.
 pub async fn run(project: Project) {
@@ -20,16 +20,13 @@ pub async fn run(project: Project) {
         Err(problem) => stop(&[problem]),
         Ok(Word::Serve) => false,
         Ok(Word::SchemaPlan) => true,
-        Ok(Word::Core) => {
-            for (name, text) in [(constant::SCHEMA_FILE, core::SCHEMA), (constant::API_FILE, core::API), (constant::ACCESS_FILE, core::ACCESS), (constant::META_FILE, core::META)] {
-                println!("# {name}: what Electron {} holds, which every project inherits\n{}\n", env!("CARGO_PKG_VERSION"), text.trim_end());
+        Ok(Word::Core(word)) => match command::core(word.as_deref()) {
+            Ok(text) => {
+                println!("{text}");
+                return;
             }
-            // and the statements of its routes in SQL, each under the name its entry gives as `sql`
-            for (name, text) in core::STATEMENT {
-                println!("# {name}.sql: the statement of the route of Electron's whose entry names it\n{}\n", text.trim_end());
-            }
-            return;
-        }
+            Err(problem) => stop(&[problem]),
+        },
         Ok(Word::Guide(topic)) => match crate::guide::text(topic.as_deref()) {
             Ok(text) => {
                 println!("{text}");
