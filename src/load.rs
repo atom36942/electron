@@ -3,7 +3,7 @@
 // `access.json`, each laid on Electron's own (`core`) before it is read and checked.
 
 use crate::config::Config;
-use crate::constant::{Tunable, Tuned, ACCESS_FILE, CACHE_TTL_SEC_MAX, API_FILE, API_METHOD, ENV_APP_KEY_PREFIX, ENV_CONSTANT_KEY_PREFIX, ENV_FILE, ENV_KEY_PREFIX, META_FILE, ROOT_USER_PASSWORD_LENGTH_MIN, ROOT_USER_ROLE, ROUTE_FOLDER, SCHEMA_FILE, SIGNUP_ROLE_NONE, TOKEN_SECRET_KEY_LENGTH_MIN, TUNABLE};
+use crate::constant::{Tunable, Tuned, ACCESS_FILE, CACHE_TTL_SEC_MAX, API_FILE, API_METHOD, ENV_APP_KEY_PREFIX, ENV_CONSTANT_KEY_PREFIX, ENV_FILE, ENV_KEY_PREFIX, META_FILE, ROOT_USER_PASSWORD_LENGTH_MIN, ROOT_USER_ROLE, ROUTE_FOLDER, SCHEMA_FILE, SIGNUP_ROLE_NONE, STATIC_FOLDER, TOKEN_SECRET_KEY_LENGTH_MIN, TUNABLE};
 use crate::router::middleware::{Api, Entry, UserCheckMode};
 use crate::postgres::schema::{self, Schema};
 
@@ -43,6 +43,7 @@ pub struct Loaded {
     // the ones set to another value than their default, each as a line for the start to print
     pub tuned_changed: Vec<String>,
     pub source: Source,
+    pub folder: Folder,
     pub postgres_schema: Schema,
     pub api: Api,
     pub access: crate::function::access::Access,
@@ -55,26 +56,62 @@ pub struct Loaded {
 }
 
 pub fn read(declared: &Declared) -> Result<Loaded, Vec<String>> {
-    // Electron's own files are laid out as a project's are (the root of its repo), and are no
-    // project: laid on themselves, every table and route would be refused one by one
-    if std::fs::read_to_string(SCHEMA_FILE).is_ok_and(|text| text == crate::core::SCHEMA) {
-        return Err(vec![format!("{SCHEMA_FILE} in this folder is Electron's own, which every project inherits, so this is no project's folder: a project's files hold only what is its own (see 'electron guide'). In Electron's repo, start in tests/project (an empty project) or in example")]);
-    }
+    let folder = folder()?;
     let (pairs, source) = match std::fs::read_to_string(ENV_FILE) {
         Ok(text) => (file_pairs(&text)?, Source::File),
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => (environment_pairs(), Source::Environment),
         Err(error) => return Err(vec![format!("{ENV_FILE} cannot be read: {error}")]),
     };
     let Checked { config, setting, signup_role, tuned, tuned_changed } = check(pairs, declared.setting)?;
-    let postgres_schema = schema_read(SCHEMA_FILE)?;
-    let meta = crate::core::meta(&file_text(META_FILE)?, &postgres_schema).map_err(|errors| named(META_FILE, errors))?;
-    let (api, route) = api_read(&file_text(API_FILE)?, declared.electron, declared.code).map_err(|errors| named(API_FILE, errors))?;
-    let unused = crate::function::statement::unused(std::path::Path::new(ROUTE_FOLDER), &route);
-    if !unused.is_empty() {
-        return Err(unused);
+    // the four files: the folder's, or in Electron's repo the empty project's (its own are packed)
+    let text = |path: &str, empty: &str| match folder {
+        Folder::Project => file_text(path),
+        Folder::Electron => Ok(empty.to_string()),
+    };
+    let postgres_schema = crate::core::schema(&text(SCHEMA_FILE, crate::core::EMPTY_SCHEMA)?).and_then(|whole| schema::read(&whole)).map_err(|errors| named(SCHEMA_FILE, errors))?;
+    let meta = crate::core::meta(&text(META_FILE, crate::core::EMPTY_META)?, &postgres_schema).map_err(|errors| named(META_FILE, errors))?;
+    let (api, route) = api_read(&text(API_FILE, crate::core::EMPTY_API)?, declared.electron, declared.code).map_err(|errors| named(API_FILE, errors))?;
+    if matches!(folder, Folder::Project) {
+        let unused = crate::function::statement::unused(std::path::Path::new(ROUTE_FOLDER), &route);
+        if !unused.is_empty() {
+            return Err(unused);
+        }
     }
-    let access = access_read(ACCESS_FILE, &postgres_schema)?;
-    Ok(Loaded { config, setting, tuned, tuned_changed, source, postgres_schema, meta, api, access, route, signup_role })
+    let access = crate::core::access(&text(ACCESS_FILE, crate::core::EMPTY_ACCESS)?).and_then(|whole| crate::function::access::parse(&whole, &postgres_schema)).map_err(|errors| named(ACCESS_FILE, errors))?;
+    Ok(Loaded { config, setting, tuned, tuned_changed, source, folder, postgres_schema, meta, api, access, route, signup_role })
+}
+
+// What the folder a start is in holds (AGENTS.md, Layout). The root of Electron's own repo is laid
+// out as a project's folder, but its four files, `sql` and `static` are Electron's, already packed in
+// the program: a start there runs as the empty project, laying nothing of the folder on Electron's
+// (laid on themselves, every table and route would be refused as written twice).
+#[derive(Clone, Copy)]
+pub enum Folder {
+    Project,
+    Electron,
+}
+
+// The root of Electron's repo is known by its files: one of them byte for byte a packed one (no
+// project's file is). Then every one must be, and nothing else be in `sql` and `static`: a file
+// changed there is a change of Electron, packed only by building the program again; a project is a
+// folder of its own.
+fn folder() -> Result<Folder, Vec<String>> {
+    let packed = crate::core::packed();
+    let is_packed = |path: &str, text: &str| std::fs::read(path).is_ok_and(|bytes| bytes == text.as_bytes());
+    if !packed.iter().any(|(path, text)| is_packed(path, text)) {
+        return Ok(Folder::Project);
+    }
+    let mut differ: Vec<String> = packed.iter().filter(|(path, text)| !is_packed(path, text)).map(|(path, _)| path.clone()).collect();
+    for inside in [ROUTE_FOLDER, STATIC_FOLDER] {
+        let Ok(entries) = std::fs::read_dir(inside) else { continue };
+        let mut more: Vec<String> = entries.filter_map(Result::ok).filter_map(|entry| entry.file_name().into_string().ok()).filter(|name| !name.starts_with('.')).map(|name| format!("{inside}/{name}")).filter(|path| !packed.iter().any(|(known, _)| known == path)).collect();
+        more.sort();
+        differ.extend(more);
+    }
+    if differ.is_empty() {
+        return Ok(Folder::Electron);
+    }
+    Err(vec![format!("this folder holds Electron's own files (the root of its repo), but not all as this program packed them (changed, or not packed: {}). Electron's own files are changed only to change Electron, and building the program packs them (cargo run --release); a project is a folder of its own, holding only what is its own (see 'electron guide', What a project is)", differ.join(", "))])
 }
 
 // Blank lines and lines starting with `#` are skipped. The value is everything after the first
@@ -237,16 +274,6 @@ fn file_text(path: &str) -> Result<String, Vec<String>> {
     std::fs::read_to_string(path).map_err(|error| vec![format!("'{path}' cannot be read: {error}")])
 }
 
-fn schema_read(path: &str) -> Result<Schema, Vec<String>> {
-    let text = file_text(path)?;
-    crate::core::schema(&text).and_then(|whole| schema::read(&whole)).map_err(|errors| named(path, errors))
-}
-
-fn access_read(path: &str, schema: &Schema) -> Result<crate::function::access::Access, Vec<String>> {
-    let text = file_text(path)?;
-    crate::core::access(&text).and_then(|whole| crate::function::access::parse(&whole, schema)).map_err(|errors| named(path, errors))
-}
-
 // Every problem of a file says which file.
 fn named(path: &str, errors: Vec<String>) -> Vec<String> {
     errors.into_iter().map(|error| format!("'{path}': {error}")).collect()
@@ -346,11 +373,10 @@ fn api_check(api: &Api) -> Vec<String> {
     errors
 }
 
-// The routes of the empty project's api.json (`tests/project`) laid on Electron's: what the tests
-// of the other files read.
+// The routes of the empty project's api.json laid on Electron's: what the tests of the other files read.
 #[cfg(test)]
 pub fn repo_routes() -> Vec<crate::function::route::Written> {
-    api_read(include_str!("../tests/project/api.json"), &crate::router::electron_names(), &[]).expect("the empty project's api.json is accepted").1
+    api_read(crate::core::EMPTY_API, &crate::router::electron_names(), &[]).expect("the empty project's api.json is accepted").1
 }
 
 #[cfg(test)]

@@ -23,13 +23,13 @@ The repo is laid out as a project on Electron is: Electron's own files at the ro
 
 | Place | Holds |
 |---|---|
-| Root: `schema.json`, `api.json`, `access.json`, `meta.json`, `sql/`, `static/` | What every project inherits, packed by `include_str!`. No Rust. A start here stops (`load::read`: a `schema.json` that is Electron's own) and names the folder to start in |
+| Root: `schema.json`, `api.json`, `access.json`, `meta.json`, `sql/`, `static/` | What every project inherits, packed by `include_str!`. No Rust. A start here runs as the empty project (`load::Folder::Electron`, `core::EMPTY_*`): nothing of the folder is laid on Electron's, since it is Electron's. Known by one file byte for byte a packed one (`core::packed`); then every one must be and `sql/`, `static/` hold nothing else, or the start stops naming what differs (changed only to change Electron, packed by building; a project is a folder of its own) |
 | `static/` | Electron's three pages (`api.html`, `monitor.html`, `pgweb.html`). A new one: a file there, an `include_str!` beside the code that needs it, a line in `start.rs` |
 | `src/` | `lib.rs` (library root), `main.rs` (the program `electron`), `start.rs`, `project.rs` (the public surface), `config.rs`, `constant.rs`, `load.rs`, `core.rs` (packs Electron's files, lays a project's on them) |
 | `src/router/` | `mod.rs` (Electron's route functions, registered by name; the router built from entries), `middleware.rs`, `input.rs` (what a route takes; the one reader of what a caller sent), `response.rs`, `openapi.rs` |
 | `src/function/` | The work behind routes, one file per subject (`read.rs`, `object.rs`, `users.rs`, ...); PgWeb has a folder |
 | `src/postgres/` | `mod.rs` (connections), `schema.rs`, `migrate.rs` |
-| `tests/project/` | The empty project (four files with nothing of their own, and the tests' `.env`): where Electron is run in development and by the tests |
+| `.env` (root) | The settings of development and the tests (never in Git; a throwaway local database) |
 | `example/` | A project with code (see A project with code) |
 
 ## Docs
@@ -367,9 +367,9 @@ A developer database tool on the machine running the server, connecting to any P
 - Output: whole numbers as numbers (text past 2^53), `numeric` as text, ISO dates, json as text, arrays as lists; unknown types as Postgres writes them; a multi-statement script answers its last statement's rows (as text) or `OK: N statements`; a statement without rows its rebuilt status (`UPDATE 3`).
 
 ## Run and test
-- Run: `cargo run --release` in `tests/project/` (port 3000 or `PORT`); `cargo run --release -- schema-plan` there too. `example/` runs the same in its folder with its own `.env`. The release build (`[profile.release]`: one piece, stripped) is about 4 MB and holds about 4 MB idle, plus 19 MB per password being hashed.
-- Test: `cargo test --release` from the root. `tests/api.rs` starts the real server in `tests/project/` and folders it makes, against the database of `tests/project/.env` (the only `.env`, never in Git; a throwaway local database), tables `electron_test_*`. One test builds and starts `example/` (about a minute after Electron changes), tables `example_note` and `example_stat`, dropped after.
-- CI (`.github/workflows/test.yml`), every push and pull request: writes test settings to `tests/project/.env` against a throwaway Postgres, runs clippy, builds, builds `example/`, runs every test.
+- Run: `cargo run --release` in the root (port 3000 or `PORT`), as the empty project; `cargo run --release -- schema-plan` too. `example/` runs the same in its folder with its own `.env`. The release build (`[profile.release]`: one piece, stripped) is about 4 MB and holds about 4 MB idle, plus 19 MB per password being hashed.
+- Test: `cargo test --release` from the root. `tests/api.rs` starts the real server in the root and folders it makes, against the database of the root's `.env`, tables `electron_test_*`. One test builds and starts `example/` (about a minute after Electron changes), tables `example_note` and `example_stat`, dropped after.
+- CI (`.github/workflows/test.yml`), every push and pull request: writes test settings to the root's `.env` against a throwaway Postgres, runs clippy, builds, builds `example/`, runs every test.
 
 ## Release
 Only when the user says. A version bump touches: `Cargo.toml` `version` (and `Cargo.lock`), `example/Cargo.toml` (the commented tag line) and `example/Cargo.lock`, the two tags in `GUIDE.md` (A project with code, Building it for a server), the install tag in `README.md`, and a dated entry at the top of `CHANGELOG.md` (what is new, what a project must change, what a caller sees differently). Then tag `vX.Y.Z` and publish the GitHub release with that entry as its notes.

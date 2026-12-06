@@ -34,7 +34,7 @@ You need Rust (to install the program once) and a Postgres database.
 cargo install --git https://github.com/atom36942/electron --tag v5.0.2 electron
 ```
 
-2. Make a folder with these files, each starting as the one line of its row (the same empty project is this repo's [tests/project/](tests/project)):
+2. Make a folder with these files, each starting as the one line of its row:
 
 | File | To start | What you write in it |
 |---|---|---|
@@ -119,17 +119,17 @@ Install the newer version with the same command and start again; a project with 
 
 ## Test
 
-To work on Electron itself, clone this repo. It is laid out as a project is: the four files, `sql/` and `static/` at its root are Electron's own, the ones every project inherits, so a start in the root stops and says so. The empty project to run it in is `tests/project/`: write a `.env` there (the eight settings, pointing at a throwaway local database), then run the server in that folder, and the tests from the root.
+To work on Electron itself, clone this repo. It is laid out as a project is: the four files, `sql/` and `static/` at its root are Electron's own, the ones every project inherits, so a start in the root runs as the empty project. Write a `.env` in the root (the eight settings, pointing at a throwaway local database), then run the server and the tests there.
 
 ```bash
-cd tests/project && cargo run --release
+cargo run --release
 ```
 
 ```bash
 cargo test --release
 ```
 
-The tests start the real server against the database of `tests/project/.env`. `example/` is a project with code, run the same way in its folder with a `.env` of its own.
+The tests start the real server against the database of the root's `.env`. `example/` is a project with code, run the same way in its folder with a `.env` of its own.
 
 ## Licence
 MIT, see [LICENSE](LICENSE).

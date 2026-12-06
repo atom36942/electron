@@ -1,6 +1,6 @@
-// Starts the built server and calls it, as a client and a deployer would. The project it starts
-// is `tests/project`, an empty one: four files that hold nothing of their own, and the `.env` of
-// the tests, whose database must be a throwaway one, never a real one.
+// Starts the built server and calls it, as a client and a deployer would. Most start it in the
+// repo's root, which runs as the empty project (its files are Electron's packed ones), with the
+// `.env` of the tests there, whose database must be a throwaway one, never a real one.
 
 use std::io::{Read, Write};
 use std::net::TcpStream;
@@ -42,7 +42,7 @@ fn wait_until_listening(port: u16, server: &mut Server) {
         if let Ok(Some(status)) = server.0.try_wait() {
             panic!("the server on port {port} ended at its start ({status}): {}", said());
         }
-        assert!(Instant::now() < deadline, "the server on port {port} did not start within {START_TIMEOUT_SEC} seconds: is tests/project/.env present and Postgres running? It printed: {}", said());
+        assert!(Instant::now() < deadline, "the server on port {port} did not start within {START_TIMEOUT_SEC} seconds: is the root's .env present and Postgres running? It printed: {}", said());
         std::thread::sleep(Duration::from_millis(50));
     }
     let _ = std::fs::remove_file(server_said(port));
@@ -107,11 +107,11 @@ fn pgweb(port: u16, body: Value) -> (u16, Value) {
     (code, serde_json::from_str(&text).expect("a JSON answer"))
 }
 
-// The empty project, from the repo's root (where cargo runs the tests), and its `.env`.
-const PROJECT: &str = "tests/project";
-const PROJECT_ENV: &str = "tests/project/.env";
+// The repo's root, where cargo runs the tests, and its `.env`.
+const PROJECT: &str = env!("CARGO_MANIFEST_DIR");
+const PROJECT_ENV: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/.env");
 
-// The program `electron` started in the empty project, with its `.env`.
+// The program `electron` started in the repo's root (the empty project), with its `.env`.
 fn electron() -> Command {
     let mut command = Command::new(env!("CARGO_BIN_EXE_electron"));
     command.current_dir(PROJECT);
@@ -210,14 +210,15 @@ fn api_unlogged() -> String {
     api.to_string()
 }
 
-// Nothing of its own: every route keeps Electron's entry.
+// Nothing of its own: every table and route is Electron's (the empty project).
+const SCHEMA_EMPTY: &str = r#"{"extension": [], "table": {}, "extend": {}, "sql": {}}"#;
 const ACCESS_EMPTY: &str = "{}";
 const META_EMPTY: &str = r#"{"label": {}}"#;
 
 // Electron's access with the empty project's entries laid on it: the whole a test changes a part of.
 fn access_whole() -> Value {
     let mut whole: Value = serde_json::from_str(include_str!("../access.json")).unwrap();
-    let own: Value = serde_json::from_str(include_str!("project/access.json")).unwrap();
+    let own: Value = serde_json::from_str(ACCESS_EMPTY).unwrap();
     for (route, entry) in own.as_object().unwrap() {
         whole[route] = entry.clone();
     }
@@ -1024,7 +1025,7 @@ fn a_user_signs_up_logs_in_and_owns_their_row() {
 fn postgres_mode_reads_the_user_on_every_request() {
     const PORT: u16 = 8060;
     let deployment = Deployment::new("postgres_mode");
-    deployment.schema(include_str!("project/schema.json"));
+    deployment.schema(SCHEMA_EMPTY);
     let mut api = api_shipped();
     let id = api["GET /my/profile"]["id"].clone();
     api["GET /my/profile"]["user_check_mode"] = json!("postgres");
@@ -1055,7 +1056,7 @@ fn postgres_mode_reads_the_user_on_every_request() {
 fn an_admin_changes_another_users_profile_and_password() {
     const PORT: u16 = 8061;
     let deployment = Deployment::new("admin");
-    deployment.schema(include_str!("project/schema.json"));
+    deployment.schema(SCHEMA_EMPTY);
     // the project lets `deactivated_at` be read by any logged-in user: deactivated users are then answered too
     deployment.access(r#"{"GET /private/user-read": {"users": {"allowed_column": ["id", "username", "name", "deactivated_at"]}}}"#);
     let _server = deployment.serve(PORT);
@@ -1237,7 +1238,7 @@ fn with_query(path: &str, pairs: &[(&str, &str)]) -> String {
 fn an_admin_reads_users_with_filters_order_and_pages() {
     const PORT: u16 = 8062;
     let deployment = Deployment::new("read");
-    deployment.schema(include_str!("project/schema.json"));
+    deployment.schema(SCHEMA_EMPTY);
     let _server = deployment.serve(PORT);
     let prefix = format!("electron_test_read_{}", std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos());
     let admin = root_token(PORT);
@@ -1312,7 +1313,7 @@ fn an_admin_reads_users_with_filters_order_and_pages() {
 fn the_access_file_decides_what_the_users_routes_read_and_take() {
     const PORT: u16 = 8063;
     let deployment = Deployment::new("access");
-    deployment.schema(include_str!("project/schema.json"));
+    deployment.schema(SCHEMA_EMPTY);
     let mut access: Value = access_whole();
 
     // a problem in the file stops startup, named: a column that has its own route among the
@@ -1366,7 +1367,7 @@ fn the_access_file_decides_what_the_users_routes_read_and_take() {
 fn users_are_shown_to_others_only_when_switched_on() {
     const PORT: u16 = 8064;
     let deployment = Deployment::new("user_read");
-    deployment.schema(include_str!("project/schema.json"));
+    deployment.schema(SCHEMA_EMPTY);
     let mut api: Value = serde_json::from_str(&api_unlogged()).unwrap();
     assert_eq!((&api["GET /public/user-read"]["is_active"], &api["GET /private/user-read"]["is_active"]), (&json!(false), &json!(true)));
     let shipped: Value = access_whole();
@@ -1410,7 +1411,7 @@ fn users_are_shown_to_others_only_when_switched_on() {
 fn a_table_is_read_where_the_access_file_writes_it() {
     const PORT: u16 = 8065;
     let deployment = Deployment::new("object_read");
-    deployment.schema(include_str!("project/schema.json"));
+    deployment.schema(SCHEMA_EMPTY);
     let mut access: Value = access_whole();
     access["GET /public/object-read/{table}"] = json!({"test": {"blocked_column": ["email"]}});
     access["GET /private/object-read/{table}"] = json!({"test": {"blocked_column": []}, "users": access["GET /private/user-read"]["users"].clone()});
@@ -1480,7 +1481,7 @@ fn a_table_is_read_where_the_access_file_writes_it() {
 fn a_row_is_created_where_the_access_file_writes_the_table() {
     const PORT: u16 = 8066;
     let deployment = Deployment::new("object_create");
-    deployment.schema(include_str!("project/schema.json"));
+    deployment.schema(SCHEMA_EMPTY);
     let mut access: Value = access_whole();
     // public: may create, cannot set the status, and reads back no email; admin: creates, and the tier does not read the table
     access["POST /public/object-create/{table}"] = json!({"test": {"blocked_column": ["status"]}});
@@ -1546,7 +1547,7 @@ fn a_row_is_created_where_the_access_file_writes_the_table() {
 fn a_row_is_updated_only_by_who_the_access_file_lets() {
     const PORT: u16 = 8067;
     let deployment = Deployment::new("object_update");
-    deployment.schema(include_str!("project/schema.json"));
+    deployment.schema(SCHEMA_EMPTY);
     let mut access: Value = access_whole();
     // a message is read by who sent it or received it, and changed only by who sent it
     access["GET /my/object-read/{table}"] = json!({"test": {"blocked_column": [], "owner_column": ["created_by_id"]}, "message": {"blocked_column": [], "owner_column": ["created_by_id", "received_by_id"]}});
@@ -1617,8 +1618,8 @@ fn a_row_is_updated_only_by_who_the_access_file_lets() {
 fn rows_are_deleted_only_by_who_the_access_file_lets() {
     const PORT: u16 = 8068;
     let deployment = Deployment::new("object_delete");
-    deployment.schema(include_str!("project/schema.json"));
-    deployment.access(include_str!("project/access.json"));
+    deployment.schema(SCHEMA_EMPTY);
+    deployment.access(ACCESS_EMPTY);
     deployment.api(&api_unlogged());
     let _server = deployment.serve(PORT);
     let document: Value = serde_json::from_str(&request(PORT, "GET", "/openapi.json").1).expect("the API list is JSON");
@@ -1695,7 +1696,7 @@ fn rows_are_deleted_only_by_who_the_access_file_lets() {
 fn a_cached_route_answers_from_memory_until_its_time_ends() {
     const PORT: u16 = 8069;
     let deployment = Deployment::new("cache");
-    deployment.schema(include_str!("project/schema.json"));
+    deployment.schema(SCHEMA_EMPTY);
     let mut api: Value = serde_json::from_str(&api_unlogged()).unwrap();
     api["GET /public/object-read/{table}"]["cache"] = json!({"ttl_sec": 2, "is_per_user": false});
     api["GET /public/object-read/{table}"]["rate_limit"] = Value::Null;
@@ -1803,7 +1804,7 @@ fn a_browser_page_on_a_listed_origin_may_call() {
         String::from_utf8_lossy(&response).to_lowercase()
     };
     let mut deployment = Deployment::new("cors");
-    deployment.schema(include_str!("project/schema.json"));
+    deployment.schema(SCHEMA_EMPTY);
     deployment.cors_origin = "https://app.example.com,http://localhost:5173".to_string();
     {
         let _server = deployment.serve(PORT);
@@ -1851,8 +1852,8 @@ fn a_browser_page_on_a_listed_origin_may_call() {
 fn a_table_is_sent_as_a_csv_file() {
     const PORT: u16 = 8071;
     let deployment = Deployment::new("object_export");
-    deployment.schema(include_str!("project/schema.json"));
-    deployment.access(include_str!("project/access.json"));
+    deployment.schema(SCHEMA_EMPTY);
+    deployment.access(ACCESS_EMPTY);
     deployment.api(&api_unlogged());
     let _server = deployment.serve(PORT);
     let mark = format!("electron_test_export_{}", std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos());
@@ -1914,7 +1915,7 @@ fn a_table_is_sent_as_a_csv_file() {
 fn users_message_each_other() {
     const PORT: u16 = 8072;
     let deployment = Deployment::new("message");
-    deployment.schema(include_str!("project/schema.json"));
+    deployment.schema(SCHEMA_EMPTY);
     let mut api: Value = serde_json::from_str(&api_unlogged()).unwrap();
     for (key, entry) in api.as_object_mut().unwrap() {
         if key.contains(" /my/message-") {
@@ -2010,7 +2011,7 @@ fn users_message_each_other() {
 fn rows_are_counted_by_the_values_of_their_columns() {
     const PORT: u16 = 8073;
     let deployment = Deployment::new("object_group");
-    deployment.schema(include_str!("project/schema.json"));
+    deployment.schema(SCHEMA_EMPTY);
     let mut access: Value = access_whole();
     access["GET /public/object-group/{table}"] = json!({"test": {"blocked_column": ["email", "rating"]}});
     deployment.access(&access.to_string());
@@ -2078,7 +2079,7 @@ fn rows_are_counted_by_the_values_of_their_columns() {
 fn a_csv_file_is_imported_all_or_none() {
     const PORT: u16 = 8074;
     let deployment = Deployment::new("object_import");
-    deployment.schema(include_str!("project/schema.json"));
+    deployment.schema(SCHEMA_EMPTY);
     let mut access: Value = access_whole();
     access["POST /admin/object-import-create/{table}"] = json!({"test": {"blocked_column": ["status"]}});
     deployment.access(&access.to_string());
@@ -2157,8 +2158,8 @@ fn a_csv_file_is_imported_all_or_none() {
 fn several_rows_are_written_from_one_body() {
     const PORT: u16 = 8075;
     let deployment = Deployment::new("object_list");
-    deployment.schema(include_str!("project/schema.json"));
-    deployment.access(include_str!("project/access.json"));
+    deployment.schema(SCHEMA_EMPTY);
+    deployment.access(ACCESS_EMPTY);
     let mut api: Value = serde_json::from_str(&api_unlogged()).unwrap();
     api["POST /public/object-create/{table}"]["rate_limit"] = Value::Null;
     deployment.api(&api.to_string());
@@ -2222,8 +2223,8 @@ fn several_rows_are_written_from_one_body() {
 fn the_log_is_read_by_its_user_and_by_the_monitor() {
     const PORT: u16 = 8076;
     let deployment = Deployment::new("monitor");
-    deployment.schema(include_str!("project/schema.json"));
-    deployment.access(include_str!("project/access.json"));
+    deployment.schema(SCHEMA_EMPTY);
+    deployment.access(ACCESS_EMPTY);
     deployment.api(&api_shipped().to_string());
     let _server = deployment.serve(PORT);
     let mark = format!("electron_test_monitor_{}", std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos());
@@ -2317,8 +2318,8 @@ fn an_admin_runs_sql_that_only_reads() {
         assert_eq!(api[key]["is_active"], json!(true), "{key} ships switched on");
     }
     let deployment = Deployment::new("query");
-    deployment.schema(include_str!("project/schema.json"));
-    deployment.access(include_str!("project/access.json"));
+    deployment.schema(SCHEMA_EMPTY);
+    deployment.access(ACCESS_EMPTY);
     deployment.api(&api.to_string());
     let _server = deployment.serve(PORT);
     let mark = format!("electron_test_query_{}", std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos());
@@ -2383,8 +2384,8 @@ fn an_admin_runs_sql_that_only_reads() {
 fn every_answer_is_protected_named_and_a_large_one_compressed() {
     const PORT: u16 = 8078;
     let deployment = Deployment::new("outer");
-    deployment.schema(include_str!("project/schema.json"));
-    deployment.access(include_str!("project/access.json"));
+    deployment.schema(SCHEMA_EMPTY);
+    deployment.access(ACCESS_EMPTY);
     // Electron's own entries, logged as shipped, with the public read switched on
     let mut api = api_shipped();
     api["GET /public/object-read/{table}"]["is_active"] = json!(true);
@@ -2422,20 +2423,32 @@ fn every_answer_is_protected_named_and_a_large_one_compressed() {
     sql(&format!("DELETE FROM test WHERE code = '{mark}'"));
 }
 
-// The repo's root holds Electron's own four files, laid out as a project's are, and is no
-// project: a start there stops and names the folder to start from. `electron core` prints them.
+// The repo's root holds Electron's own files, laid out as a project's are: a start there runs as
+// the empty project (the tests above start there). A folder holding them changed, or with a file
+// more, stops and says why: they are changed only to change Electron. `electron core` prints them.
 #[test]
-fn a_start_in_the_folder_of_electrons_own_files_stops() {
-    let run = |word: Option<&str>| {
-        let output = Command::new(env!("CARGO_BIN_EXE_electron")).current_dir(env!("CARGO_MANIFEST_DIR")).env_clear().args(word).output().expect("the server binary starts");
-        (output.status.code(), String::from_utf8_lossy(&output.stdout).to_string(), String::from_utf8_lossy(&output.stderr).to_string())
-    };
-    for word in [None, Some("schema-plan")] {
-        let (code, _, error) = run(word);
-        assert_eq!((code, error.as_str()), (Some(1), "electron: schema.json in this folder is Electron's own, which every project inherits, so this is no project's folder: a project's files hold only what is its own (see 'electron guide'). In Electron's repo, start in tests/project (an empty project) or in example\n"));
+fn a_folder_of_electrons_own_files_runs_as_the_empty_project_or_stops_when_changed() {
+    let deployment = Deployment::new("own");
+    let root = std::path::Path::new(PROJECT);
+    for path in ["schema.json", "api.json", "access.json", "meta.json", "sql", "static"] {
+        let (from, to) = (root.join(path), deployment.folder.join(path));
+        if from.is_dir() {
+            std::fs::create_dir_all(&to).unwrap();
+            for entry in std::fs::read_dir(&from).unwrap().filter_map(Result::ok).filter(|entry| !entry.file_name().to_string_lossy().starts_with('.')) {
+                std::fs::copy(entry.path(), to.join(entry.file_name())).unwrap();
+            }
+        } else {
+            std::fs::copy(&from, &to).unwrap();
+        }
     }
-    let (code, out, _) = run(Some("core"));
-    assert!(code == Some(0) && out.contains(include_str!("../schema.json").trim_end()), "{out}");
+    deployment.starts(8093);
+    std::fs::write(deployment.folder.join("static/mine.html"), "<p>mine</p>").unwrap();
+    std::fs::write(deployment.folder.join("meta.json"), r#"{"label": {}}"#).unwrap();
+    let (code, error) = deployment.stops(&postgres_url());
+    assert_eq!((code, error.as_str()), (Some(1), "electron: this folder holds Electron's own files (the root of its repo), but not all as this program packed them (changed, or not packed: meta.json, static/mine.html). Electron's own files are changed only to change Electron, and building the program packs them (cargo run --release); a project is a folder of its own, holding only what is its own (see 'electron guide', What a project is)\n"));
+    let output = Command::new(env!("CARGO_BIN_EXE_electron")).current_dir(PROJECT).env_clear().arg("core").output().expect("the server binary starts");
+    let out = String::from_utf8_lossy(&output.stdout);
+    assert!(output.status.code() == Some(0) && out.contains(include_str!("../schema.json").trim_end()), "{out}");
 }
 
 // `electron schema-plan` shows what a start would change and changes nothing.
@@ -2557,7 +2570,7 @@ fn a_foreign_key_electron_did_not_make_stops_startup() {
 fn a_constant_set_in_the_settings_is_what_the_server_runs_with() {
     const PORT: u16 = 8085;
     let mut deployment = Deployment::new("constant");
-    deployment.schema(include_str!("project/schema.json"));
+    deployment.schema(SCHEMA_EMPTY);
     let said = |deployment: &Deployment| {
         let run = deployment.command(&postgres_url()).arg("schema-plan").output().expect("the server binary starts");
         assert_eq!(run.status.code(), Some(0), "{}", String::from_utf8_lossy(&run.stderr));
@@ -2684,7 +2697,7 @@ fn a_row_is_written_as_postgres_would_write_it() {
 fn the_root_address_serves_the_page_named_in_the_settings() {
     const PORT: u16 = 8080;
     let mut deployment = Deployment::new("root_page");
-    deployment.schema(include_str!("project/schema.json"));
+    deployment.schema(SCHEMA_EMPTY);
     deployment.api(&api_unlogged());
     deployment.root_page = "nothing".to_string();
     assert!(deployment.stops(&postgres_url()).1.contains("'config_root_page' must be none or a page (api, pgweb, monitor); got 'nothing'"));
@@ -2706,7 +2719,7 @@ fn the_root_address_serves_the_page_named_in_the_settings() {
 fn a_project_adds_its_own_routes() {
     const PORT: u16 = 8083;
     let mut deployment = Deployment::new("routes");
-    deployment.schema(include_str!("project/schema.json"));
+    deployment.schema(SCHEMA_EMPTY);
     // the largest file a route takes is the deployer's to set
     deployment.more = vec![("constant_route_file_mb_max", "1")];
     let mark = format!("route_{}", std::process::id());
@@ -2881,7 +2894,7 @@ fn a_project_adds_its_own_routes() {
 fn a_project_serves_its_own_pages() {
     const PORT: u16 = 8082;
     let mut deployment = Deployment::new("pages");
-    deployment.schema(include_str!("project/schema.json"));
+    deployment.schema(SCHEMA_EMPTY);
     let write = |path: &str, text: &str| {
         let path = deployment.folder.join("static").join(path);
         std::fs::create_dir_all(path.parent().unwrap()).unwrap();
@@ -2938,7 +2951,7 @@ fn a_project_serves_its_own_pages() {
 fn rows_are_written_later_where_the_access_file_buffers_the_table() {
     const PORT: u16 = 8081;
     let deployment = Deployment::new("buffer");
-    deployment.schema(include_str!("project/schema.json"));
+    deployment.schema(SCHEMA_EMPTY);
     let mut access: Value = access_whole();
     // as shipped the table `test` may be written later through every create route
     for route in ["POST /public/object-create/{table}", "POST /my/object-create/{table}", "POST /admin/object-create/{table}"] {
@@ -2958,7 +2971,7 @@ fn rows_are_written_later_where_the_access_file_buffers_the_table() {
         let mut wrong = access.clone();
         wrong[route] = rule;
         let other = Deployment::new("buffer_wrong");
-        other.schema(include_str!("project/schema.json"));
+        other.schema(SCHEMA_EMPTY);
         other.api(&api.to_string());
         other.access(&wrong.to_string());
         assert!(other.stops(&postgres_url()).1.contains(problem), "{problem}");
@@ -3204,7 +3217,7 @@ fn the_example_project_runs_its_routes_in_code_and_its_job() {
 fn rows_are_switched_off_and_on_only_by_their_own_routes() {
     const PORT: u16 = 8087;
     let deployment = Deployment::new("object_switch");
-    deployment.schema(include_str!("project/schema.json"));
+    deployment.schema(SCHEMA_EMPTY);
     // a table takes part only when it has `deactivated_at`: startup refuses another, named
     deployment.access(r#"{"PUT /admin/object-deactivate/{table}": {"message": {"blocked_column": []}}, "PUT /my/object-deactivate/{table}": {"test": {"blocked_column": ["title"]}}}"#);
     let (code, stderr) = deployment.stops(&postgres_url());
@@ -3212,7 +3225,7 @@ fn rows_are_switched_off_and_on_only_by_their_own_routes() {
     for problem in ["'PUT /admin/object-deactivate/{table}': table 'message' needs a column 'deactivated_at' of type timestamptz, which says a row is switched off", "'PUT /my/object-deactivate/{table}': table 'test': blocked_column is empty for a deactivate or activate, which takes no column", "'PUT /my/object-deactivate/{table}': table 'test' needs owner_column, the columns that make a row the caller's"] {
         assert!(stderr.contains(problem), "{problem} in {stderr}");
     }
-    deployment.access(include_str!("project/access.json"));
+    deployment.access(ACCESS_EMPTY);
     let mut api: Value = serde_json::from_str(&api_unlogged()).unwrap();
     api["PUT /my/object-deactivate/{table}"]["rate_limit"] = Value::Null;
     deployment.api(&api.to_string());
@@ -3316,7 +3329,7 @@ fn a_logout_ends_the_tokens_made_before_it() {
     // the test waits past it
     const PAST_TOLERANCE_SEC: u64 = 7;
     let deployment = Deployment::new("logout");
-    deployment.schema(include_str!("project/schema.json"));
+    deployment.schema(SCHEMA_EMPTY);
     // one route of any logged-in user reads the user on every request; /my/profile stays by its token
     let mut api: Value = serde_json::from_str(&api_unlogged()).unwrap();
     api["GET /private/user-read"]["user_check_mode"] = json!("postgres");
@@ -3533,7 +3546,7 @@ fn what_postgres_refuses_is_answered_alike_by_every_route() {
 fn a_read_only_server_refuses_every_write_of_a_user_the_same_way() {
     const PORT: u16 = 8059;
     let mut deployment = Deployment::new("read_only_users");
-    deployment.schema(include_str!("project/schema.json"));
+    deployment.schema(SCHEMA_EMPTY);
     // the messages on, and a route in SQL that only refuses
     let mut api: Value = serde_json::from_str(&api_unlogged()).unwrap();
     for (key, entry) in api.as_object_mut().unwrap() {
@@ -3592,7 +3605,7 @@ fn two_servers_that_start_on_a_new_database_at_once_both_start() {
     let url = postgres_url();
     let fresh = format!("{url}{}options=-c%20search_path%3Delectron_test_twice", if url.contains('?') { '&' } else { '?' });
     let deployment = Deployment::new("twice");
-    deployment.schema(include_str!("project/schema.json"));
+    deployment.schema(SCHEMA_EMPTY);
     let mut servers: Vec<Server> = PORTS.iter().map(|port| spawn(&mut deployment.command(&fresh), *port)).collect();
     for (port, server) in PORTS.iter().zip(servers.iter_mut()) {
         wait_until_listening(*port, server);

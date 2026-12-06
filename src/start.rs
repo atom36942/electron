@@ -43,16 +43,21 @@ pub async fn run(project: Project) {
     let functions = router::electron();
     let electron_code: Vec<String> = functions.iter().map(|(name, _)| name.to_string()).collect();
     // 1. the settings
-    let load::Loaded { config, setting, tuned, tuned_changed, source, postgres_schema, meta, api, access, route, signup_role } = match load::read(&load::Declared { setting: &declared, code: &code, electron: &electron_code }) {
+    let load::Loaded { config, setting, tuned, tuned_changed, source, folder, postgres_schema, meta, api, access, route, signup_role } = match load::read(&load::Declared { setting: &declared, code: &code, electron: &electron_code }) {
         Ok(loaded) => loaded,
         Err(errors) => stop(&errors),
     };
     // the tunable constants, before anything reads one (the static files below are the first)
     constant::tune(tuned);
     // the static files: Electron's three pages, packed inside, and the project's folder `static`
+    // (in Electron's repo that folder is the packed pages themselves: `load::Folder`)
     const HTML: &str = "text/html; charset=utf-8";
     let electron = vec![(openapi::PAGE_NAME, response::Kept::new(openapi::PAGE, HTML)), (pgweb::PAGE_NAME, response::Kept::new(pgweb::PAGE, HTML)), (monitor::PAGE_NAME, response::Kept::new(monitor::PAGE, HTML))];
-    let page::Pages { page, file, name: page_name } = match page::read(std::path::Path::new(constant::STATIC_FOLDER), electron) {
+    let static_folder = match folder {
+        load::Folder::Project => Some(std::path::Path::new(constant::STATIC_FOLDER)),
+        load::Folder::Electron => None,
+    };
+    let page::Pages { page, file, name: page_name } = match page::read(static_folder, electron) {
         Ok(pages) => pages,
         Err(errors) => stop(&errors),
     };
@@ -62,6 +67,9 @@ pub async fn run(project: Project) {
     match source {
         load::Source::File => println!("electron: settings read from {}", constant::ENV_FILE),
         load::Source::Environment => println!("electron: settings read from the environment (no {} file)", constant::ENV_FILE),
+    }
+    if let load::Folder::Electron = folder {
+        println!("electron: the root of Electron's repo, its files as packed: run as the empty project");
     }
     // a setting of the project's own is named, never shown
     if !setting.is_empty() {

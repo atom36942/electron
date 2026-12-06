@@ -62,14 +62,14 @@ fn name_is_valid(name: &str) -> bool {
 }
 
 // `electron`: the pages packed inside the program. No folder: the project has no static file of its own.
-pub fn read(folder: &Path, electron: Vec<(&'static str, Kept)>) -> Result<Pages, Vec<String>> {
+pub fn read(folder: Option<&Path>, electron: Vec<(&'static str, Kept)>) -> Result<Pages, Vec<String>> {
     let mut name: Vec<String> = electron.iter().map(|(name, _)| (*name).to_string()).collect();
     // Electron's own pages are static files like a project's: each is also sent at /static/<name>.html
     let mut file: HashMap<String, Kept> = electron.iter().map(|(name, kept)| (format!("{name}.html"), kept.clone())).collect();
     let mut page: HashMap<String, Kept> = electron.into_iter().map(|(name, kept)| (name.to_string(), kept)).collect();
-    if !folder.exists() {
+    let Some(folder) = folder.filter(|folder| folder.exists()) else {
         return Ok(Pages { page, file, name });
-    }
+    };
     let (mut found, mut errors) = (Vec::new(), Vec::new());
     files(folder, "", 1, &mut found, &mut errors);
     if found.len() > STATIC_FILES_MAX {
@@ -138,7 +138,7 @@ mod tests {
     #[test]
     fn a_page_is_a_file_or_a_folder_with_an_index() {
         let folder = folder("good", &[("home.html", "<p>home</p>"), ("panel/index.html", "<p>panel</p>"), ("panel/js/app.js", "let a;"), ("panel/part.html", "<p>part</p>"), (".DS_Store", "x")]);
-        let pages = read(&folder, electron()).unwrap();
+        let pages = read(Some(&folder), electron()).unwrap();
         assert_eq!(pages.name, ["api", "home", "panel"]);
         assert!(pages.page.contains_key("panel") && pages.page.contains_key("home") && !pages.page.contains_key("part"));
         // every file is sent by its path, the pages' own too; what a system leaves is not
@@ -146,14 +146,14 @@ mod tests {
         paths.sort();
         assert_eq!(paths, ["api.html", "home.html", "panel/index.html", "panel/js/app.js", "panel/part.html"]);
         // no folder: only Electron's
-        assert_eq!(read(&folder.join("nothing"), electron()).unwrap().name, ["api"]);
+        assert_eq!(read(Some(&folder.join("nothing")), electron()).unwrap().name, ["api"]);
         let _ = std::fs::remove_dir_all(folder);
     }
 
     #[test]
     fn every_problem_of_the_folder_is_named() {
         let folder = folder("bad", &[("api.html", ""), ("Home.html", ""), ("task.html", ""), ("task/index.html", ""), ("task/run.exe", "")]);
-        let errors = read(&folder, electron()).err().unwrap().join("; ");
+        let errors = read(Some(&folder), electron()).err().unwrap().join("; ");
         for problem in ["'static/api.html': page 'api' is Electron's own", "'static/Home.html': a page's name is lowercase letters", "'static/task.html': page 'task' is written twice", "'static/task/run.exe': a file of this kind is not served"] {
             assert!(errors.contains(problem), "{problem} in {errors}");
         }

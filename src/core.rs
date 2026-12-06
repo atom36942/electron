@@ -25,6 +25,26 @@ pub const STATEMENT: [(&str, &str); 3] = [
     ("my_message_thread_delete", include_str!("../sql/my_message_thread_delete.sql")),
 ];
 
+// The empty project: the four files of a project that holds nothing of its own. What a start in
+// the root of Electron's repo runs as (`load::Folder::Electron`), and what the tests lay the other
+// files on.
+pub const EMPTY_SCHEMA: &str = r#"{"extension": [], "table": {}, "extend": {}, "sql": {}}"#;
+pub const EMPTY_API: &str = "{}";
+pub const EMPTY_ACCESS: &str = "{}";
+pub const EMPTY_META: &str = r#"{"label": {}}"#;
+
+// Every file packed in the program, by its path in the repo's root, as it was when built: the four
+// files, the statements of `sql` and the pages of `static`. How a start knows the root of the repo.
+pub fn packed() -> Vec<(String, &'static str)> {
+    use crate::constant::{ACCESS_FILE, API_FILE, META_FILE, ROUTE_FOLDER, SCHEMA_FILE, STATIC_FOLDER};
+    let mut packed: Vec<(String, &'static str)> = [(SCHEMA_FILE, SCHEMA), (API_FILE, API), (ACCESS_FILE, ACCESS), (META_FILE, META)].into_iter().map(|(name, text)| (name.to_string(), text)).collect();
+    packed.extend(STATEMENT.iter().map(|(name, text)| (format!("{ROUTE_FOLDER}/{name}.sql"), *text)));
+    for (name, text) in [(crate::router::openapi::PAGE_NAME, crate::router::openapi::PAGE), (crate::function::pgweb::PAGE_NAME, crate::function::pgweb::PAGE), (crate::function::monitor::PAGE_NAME, crate::function::monitor::PAGE)] {
+        packed.push((format!("{STATIC_FOLDER}/{name}.html"), text));
+    }
+    packed
+}
+
 // the keys of a project's schema.json, and what it may add to a table of Electron's
 const SCHEMA_KEY: [&str; 4] = ["extension", "table", "extend", "sql"];
 const LABEL_DATATYPE: [&str; 3] = ["smallint", "integer", "bigint"];
@@ -306,21 +326,20 @@ pub fn access(project: &str) -> Result<String, Vec<String>> {
     Ok(Value::Object(whole).to_string())
 }
 
-// The empty project of the tests (`tests/project`) laid on Electron's, whole: what the tests of
-// the other files read.
+// The empty project laid on Electron's, whole: what the tests of the other files read.
 #[cfg(test)]
 pub fn repo_schema() -> String {
-    schema(include_str!("../tests/project/schema.json")).expect("the empty project's schema.json is a project's")
+    schema(EMPTY_SCHEMA).expect("the empty project's schema.json is a project's")
 }
 
 #[cfg(test)]
 pub fn repo_api() -> String {
-    api(include_str!("../tests/project/api.json")).expect("the empty project's api.json is a project's")
+    api(EMPTY_API).expect("the empty project's api.json is a project's")
 }
 
 #[cfg(test)]
 pub fn repo_access() -> String {
-    access(include_str!("../tests/project/access.json")).expect("the empty project's access.json is a project's")
+    access(EMPTY_ACCESS).expect("the empty project's access.json is a project's")
 }
 
 #[cfg(test)]
