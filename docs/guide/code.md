@@ -31,7 +31,7 @@ version = "0.1.0"
 edition = "2021"
 
 [dependencies]
-electron = { git = "https://github.com/atom36942/electron", tag = "v8.0.0" }
+electron = { git = "https://github.com/atom36942/electron", tag = "v8.1.0" }
 
 [profile.release]
 lto = true
@@ -98,7 +98,7 @@ pub async fn import(call: Call) -> Result<Answer, Failure> {
 - Secrets for other systems go in `.env`, never in code, `settings.json` or `meta.json`. Values are never printed, logged or sent (the start prints names only; not in `/info`). What a page may read goes in `meta.json`, which is public.
 
 ## Jobs
-Rust only: SQL runs inside one (`job.postgres()`). Runs as `settings.json`'s `schedule.<name>` says (`electron guide settings`), or now by `POST /admin/job-run`.
+Rust only: SQL runs inside one (`job.postgres()`). Runs as `settings.json`'s `schedule.<name>` says (`electron guide settings`), or now by `POST /admin/job-run`. One pass that ends, within 1 hour (`electron guide settings`).
 
 ```rust
 // src/job/cleanup.rs

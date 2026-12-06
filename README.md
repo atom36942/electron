@@ -7,7 +7,7 @@ A Postgres-first server in Rust: one Postgres database and one server are the wh
 | Way | Get it | A project is | Run |
 |---|---|---|---|
 | 1. Try it, or use only its built-ins | `git clone https://github.com/atom36942/electron` | This repo: its root runs as the empty project. A `.env` at the root (the three secrets; `settings.json` is committed: `electron guide settings`) | `cargo run --release` in the root |
-| 2. A project of files only | `cargo install --git https://github.com/atom36942/electron --tag v8.0.0 electron` | A folder of its own, made by `electron new <folder>`: `.env`, `settings.json`, `schema.json`, `api.json`, `meta.json`; `sql/` and `static/` when needed | `electron schema-plan`, then `electron`, in that folder |
+| 2. A project of files only | `cargo install --git https://github.com/atom36942/electron --tag v8.1.0 electron` | A folder of its own, made by `electron new <folder>`: `.env`, `settings.json`, `schema.json`, `api.json`, `meta.json`; `sql/` and `static/` when needed | `electron schema-plan`, then `electron`, in that folder |
 | 3. A project with code | Electron as a library in the project's own `Cargo.toml`, at a tag | Way 2's files, plus `src/` with its routes, jobs and settings (`app_`) in Rust ([example/](example)) | `cargo run --release` in that folder |
 
 Port 3000 (`PORT` for another). Log in on `/page/api` as `admin`, role `1`, with `config_root_user_password`. A project's `AGENTS.md` (written by `electron new`) holds one line: "Run `electron guide` and read the topics you need. After editing a JSON file run `electron format`, then `electron test`."

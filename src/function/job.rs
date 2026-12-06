@@ -11,7 +11,7 @@ use tokio::sync::watch;
 use tokio::task::JoinHandle;
 use tokio::time::Instant;
 
-use crate::constant::{JOB_READ_RUNS, JOB_RUN_TABLE, JOB_EVERY_HOUR, JOB_EVERY_MINUTE, JOB_LOCK_CLASS, JOB_MESSAGE_LENGTH_MAX, JOB_MONTH_DAY_MAX, JOB_SCHEDULE_OFF, JOB_STARTED_BY_MANUAL, JOB_STARTED_BY_SCHEDULE, JOB_STATUS_ERROR, JOB_STATUS_OK, JOB_STATUS_RUNNING, JOB_WEEKDAY};
+use crate::constant::{JOB_READ_RUNS, JOB_RUN_TABLE, JOB_EVERY_HOUR, JOB_EVERY_MINUTE, JOB_LOCK_CLASS, JOB_MESSAGE_LENGTH_MAX, JOB_MONTH_DAY_MAX, JOB_RUN_SEC_MAX, JOB_SCHEDULE_OFF, JOB_STARTED_BY_MANUAL, JOB_STARTED_BY_SCHEDULE, JOB_STATUS_ERROR, JOB_STATUS_OK, JOB_STATUS_RUNNING, JOB_WEEKDAY};
 use crate::project::{Job, JobHandler};
 use crate::router::response::Failure;
 use axum::http::StatusCode;
@@ -158,7 +158,7 @@ pub fn finish(app: &App, name: &str, handler: JobHandler, begun: Begun) {
         let Begun { lock, id } = begun;
         let run = Job { app: app_run.clone(), name: job.clone() };
         // Rust prints a panic with file and line
-        let done = std::panic::AssertUnwindSafe(async { handler(run).await }).catch_unwind().await.unwrap_or_else(|_| Err("the run crashed".to_string()));
+        let done = bounded(std::panic::AssertUnwindSafe(async { handler(run).await }).catch_unwind(), Duration::from_secs(JOB_RUN_SEC_MAX)).await;
         let (status, message) = match &done {
             Ok(message) => (JOB_STATUS_OK, message.clone()),
             Err(error) => {
@@ -173,6 +173,15 @@ pub fn finish(app: &App, name: &str, handler: JobHandler, begun: Begun) {
         unlock(lock, &job).await;
     });
     app.job.add(name, task);
+}
+
+// the run, or an error once it crashed or ran past `limit` (then dropped: its awaited statement is cancelled client-side only)
+async fn bounded(run: impl std::future::Future<Output = Result<Result<String, String>, Box<dyn std::any::Any + Send>>>, limit: Duration) -> Result<String, String> {
+    match tokio::time::timeout(limit, run).await {
+        Ok(Ok(done)) => done,
+        Ok(Err(_)) => Err("the run crashed".to_string()),
+        Err(_) => Err(format!("ran past {} sec: a job must end; continuous work belongs in a service of its own", limit.as_secs())),
+    }
 }
 
 // POST /admin/job-run: begun now, by the caller; the answer does not wait for the run (its row says how it went)
@@ -277,6 +286,16 @@ impl Jobs {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn a_run_ends_with_its_answer_or_an_error_once_crashed_or_past_its_limit() {
+        let limit = Duration::from_millis(20);
+        assert_eq!(bounded(async { Ok(Ok("done".to_string())) }, limit).await, Ok("done".to_string()));
+        assert_eq!(bounded(async { Ok(Err("bad".to_string())) }, limit).await, Err("bad".to_string()));
+        assert_eq!(bounded(async { Err(Box::new(()) as Box<dyn std::any::Any + Send>) }, limit).await, Err("the run crashed".to_string()));
+        let endless = std::future::pending::<Result<Result<String, String>, Box<dyn std::any::Any + Send>>>();
+        assert_eq!(bounded(endless, limit).await, Err("ran past 0 sec: a job must end; continuous work belongs in a service of its own".to_string()));
+    }
 
     #[test]
     fn a_schedule_is_one_of_its_forms() {

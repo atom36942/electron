@@ -2,6 +2,12 @@
 
 Every version of Electron, the newest first: what is new, what a project must change, and what a caller sees differently. `GUIDE.md` and `docs/guide/` (`electron guide`) and `README.md` describe only the present version.
 
+## 8.1.0 (2026-12-06)
+A job run has a time limit: a job is one pass that ends.
+
+**New**
+- A run still going after 1 hour is stopped and recorded as an error, `ran past 3600 sec: a job must end; continuous work belongs in a service of its own`; the job runs again at its next time. Before, such a run held its job forever: every later time skipped, `POST /admin/job-run` 409.
+
 ## 8.0.0 (2026-12-06)
 `settings.json` is nested: six groups, each setting named by its path `<group>.<key>`. Electron's cleanup job is two, one per table, each with its own retention.
 

@@ -205,6 +205,7 @@ pub const JOB_STATUS_RUNNING: i16 = 1; // still so after a crash of its server: 
 pub const JOB_STATUS_OK: i16 = 2;
 pub const JOB_STATUS_ERROR: i16 = 3;
 pub const JOB_MESSAGE_LENGTH_MAX: usize = 2000;
+pub const JOB_RUN_SEC_MAX: u64 = 3600; // a job is one run that ends: past this it is stopped, an error; continuous work is a service of its own
 pub const JOB_READ_RUNS: i64 = 10; // last runs per job in /admin/job-read
 pub const STATIC_FOLDER: &str = "static";
 pub const PAGE_INDEX: &str = "index.html"; // makes a folder a page
