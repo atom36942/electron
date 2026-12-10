@@ -1,0 +1,288 @@
+// Server activity from `log_api` and the process. `GET /my/api-usage`: caller's calls by route. `GET /admin/monitor`: one `view` per call (users, log_api, database, memory, app), one tab of `monitor.html` each, so a tab reads only what it shows.
+// Read-only, stopped past MONITOR_TIMEOUT_SEC. Log flushed every LOG_FLUSH_SEC: newest calls show seconds late.
+
+use axum::http::StatusCode;
+use serde_json::{json, Value};
+use tokio_postgres::types::ToSql;
+
+use std::collections::VecDeque;
+use std::sync::Mutex;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
+
+use crate::constant::{tuned, LOG_METHOD, MEMORY_HISTORY_MAX, MEMORY_SAMPLE_SEC, MONITOR_GROUP, MONITOR_LOG_HOUR, MONITOR_LONG_QUERY_SEC, MONITOR_ROWS, MONITOR_TIMELINE_DAY, MONITOR_TIMEOUT_SEC, MONITOR_VIEW, USAGE_DAY_DEFAULT};
+use crate::App;
+use crate::router::response::Failure;
+use crate::AppState;
+
+pub const PAGE_NAME: &str = "monitor";
+pub const PAGE: &str = include_str!("../../static/monitor.html");
+
+// 1 to `max`; absent: `default`
+fn number(given: Option<i64>, key: &str, default: i32, max: i32) -> Result<i32, Failure> {
+    match given {
+        None => Ok(default),
+        Some(value) => i32::try_from(value).ok().filter(|value| (1..=max).contains(value)).ok_or_else(|| Failure::bad_request(format!("{key} is a number from 1 to {max}"))),
+    }
+}
+
+// one read-only transaction with a timeout, one JSON text per statement. One trip: statements kept (`postgres::kept`); begin, timeout, statements, end sent together, so a far database costs one wait
+async fn texts(app: &AppState, statements: &[(&str, &[&(dyn ToSql + Sync)])]) -> Result<Vec<String>, Failure> {
+    let failed = |error: tokio_postgres::Error| match error.as_db_error() {
+        Some(database) if database.code() == &tokio_postgres::error::SqlState::QUERY_CANCELED => Failure::new(StatusCode::GATEWAY_TIMEOUT, format!("the read was stopped after {MONITOR_TIMEOUT_SEC} seconds: ask for a shorter time")),
+        _ => {
+            eprintln!("electron: monitor: {}", crate::postgres::described(&error));
+            Failure::internal()
+        }
+    };
+    let client = app.pool.get().await.map_err(|error| Failure::unreachable("monitor", error))?;
+    let kept = futures_util::future::try_join_all(statements.iter().map(|(sql, _)| crate::postgres::kept(&client, sql, &[]))).await.map_err(failed)?;
+    let start = format!("BEGIN READ ONLY; SET LOCAL statement_timeout = {}", MONITOR_TIMEOUT_SEC * 1000);
+    // all sent before the first answer is read; end always sent, so the connection never stays in a transaction
+    let (started, found, ended) = tokio::join!(
+        client.batch_execute(&start),
+        futures_util::future::join_all(kept.iter().zip(statements).map(|(statement, (_, values))| client.query_one(statement, values))),
+        client.batch_execute("ROLLBACK"),
+    );
+    started.map_err(failed)?;
+    let found = found.into_iter().collect::<Result<Vec<_>, _>>().map_err(failed)?;
+    ended.map_err(failed)?;
+    Ok(found.iter().map(|row| row.get(0)).collect())
+}
+
+// two lists a statement joins the log to (a line holds only the id)
+fn routes(app: &AppState) -> (Vec<i16>, Vec<&str>) {
+    app.api.iter().map(|(key, entry)| (entry.id, key.as_str())).unzip()
+}
+
+// a removed route's id stays a number
+const ROUTE_JOIN: &str = "LEFT JOIN unnest($2::smallint[], $3::text[]) AS a(id, key) ON a.id = l.api_id";
+
+// never more than the log keeps
+pub fn usage_day_default() -> i32 {
+    USAGE_DAY_DEFAULT.min(tuned().log_api_retention_day)
+}
+
+// most called first
+pub async fn usage(app: &AppState, caller: i64, day: Option<i64>, allowed: &crate::function::statement::Allowed) -> Result<Vec<u8>, Failure> {
+    let day = number(day, "day", usage_day_default(), tuned().log_api_retention_day)?;
+    allowed.ask().await?;
+    let (ids, keys) = routes(app);
+    let sql = format!(
+        "SELECT json_build_object('day', $1::integer, 'count', coalesce(sum(x.count), 0)::bigint, 'failed_count', coalesce(sum(x.failed_count), 0)::bigint, 'api', coalesce(json_agg(x ORDER BY x.count DESC, x.api), '[]'))::text \
+         FROM (SELECT coalesce(a.key, l.api_id::text) AS api, count(*) AS count, count(*) FILTER (WHERE l.status_code >= 400) AS failed_count, max(l.created_at) AS last_at \
+         FROM log_api l {ROUTE_JOIN} WHERE l.created_by_id = $4 AND l.created_at >= now() - make_interval(days => $1) GROUP BY 1) x"
+    );
+    Ok(texts(app, &[(&sql, &[&day, &ids, &keys, &caller])]).await?.remove(0).into_bytes())
+}
+
+// `allowed`: a project's check, asked once view and group are known (their refusals first)
+pub async fn report(app: &AppState, view: &str, group: Option<&str>, allowed: &crate::function::statement::Allowed) -> Result<Vec<u8>, Failure> {
+    if group.is_some() && view != "users" {
+        return Err(Failure::bad_request("'group' is only for view users"));
+    }
+    let step = MONITOR_GROUP.iter().find(|(unit, _, _)| *unit == group.unwrap_or(MONITOR_GROUP[0].0)).ok_or_else(|| Failure::bad_request(format!("group is one of {}", MONITOR_GROUP.map(|(unit, _, _)| unit).join(", "))))?;
+    if !MONITOR_VIEW.contains(&view) {
+        return Err(Failure::bad_request(format!("view is one of {}", MONITOR_VIEW.join(", "))));
+    }
+    allowed.ask().await?;
+    match view {
+        "users" => users(app, step).await,
+        "log_api" => log_api(app).await,
+        "database" => database(app).await,
+        "memory" => Ok(memory(app)),
+        _ => Ok(server(app)),
+    }
+}
+
+// counts by role and permission; created and last active per `group` step (day, week, month), empty steps included
+async fn users(app: &AppState, (unit, back, step): &(&str, &str, &str)) -> Result<Vec<u8>, Failure> {
+    let (ids, keys): (Vec<i32>, Vec<&str>) = app.api.iter().filter(|(_, entry)| entry.is_permission).map(|(key, entry)| (i32::from(entry.id), key.as_str())).unzip();
+    // UTC, so a step is the same day for every reader
+    let over_time = |column: &str| format!(
+        "(SELECT coalesce(json_agg(json_build_object('bucket', to_char(s.bucket, 'YYYY-MM-DD'), 'users', coalesce(c.users, 0)) ORDER BY s.bucket), '[]') \
+         FROM generate_series(date_trunc($1, now() AT TIME ZONE 'UTC') - $2::text::interval, date_trunc($1, now() AT TIME ZONE 'UTC'), $3::text::interval) AS s(bucket) \
+         LEFT JOIN (SELECT date_trunc($1, {column} AT TIME ZONE 'UTC') AS bucket, count(*) AS users FROM users WHERE {column} >= (date_trunc($1, now() AT TIME ZONE 'UTC') - $2::text::interval) AT TIME ZONE 'UTC' GROUP BY 1) c ON c.bucket = s.bucket)"
+    );
+    let sql = format!(
+        "SELECT json_build_object('unit', $1::text, \
+         'totals', (SELECT json_build_object('users', count(*), 'active', count(*) FILTER (WHERE deactivated_at IS NULL), 'deactivated', count(*) FILTER (WHERE deactivated_at IS NOT NULL), \
+         'new', count(*) FILTER (WHERE created_at >= now() - interval '30 days'), 'seen', count(*) FILTER (WHERE last_active_at >= now() - interval '24 hours')) FROM users), \
+         'roles', (SELECT coalesce(json_agg(r ORDER BY r.role), '[]') FROM (SELECT role, count(*) AS users, count(*) FILTER (WHERE deactivated_at IS NULL) AS active FROM users GROUP BY role) r), \
+         'permissions', (SELECT coalesce(json_agg(json_build_object('id', a.id, 'api', a.key, 'users', coalesce(p.users, 0)) ORDER BY a.id), '[]') FROM unnest($4::integer[], $5::text[]) AS a(id, key) \
+         LEFT JOIN (SELECT held.id, count(*) AS users FROM users u CROSS JOIN LATERAL unnest(u.permissions) AS held(id) WHERE u.deactivated_at IS NULL GROUP BY held.id) p ON p.id = a.id), \
+         'created', {}, 'seen', {})::text",
+        over_time("created_at"),
+        over_time("last_active_at")
+    );
+    Ok(texts(app, &[(&sql, &[unit, back, step, &ids, &keys])]).await?.remove(0).into_bytes())
+}
+
+const COUNTED: &str = "'requests', g.requests, 'errors', g.errors, 'avg_ms', g.avg_ms, 'p95_ms', g.p95_ms, 'max_ms', g.max_ms";
+
+// last MONITOR_LOG_HOUR hours; requests per day over MONITOR_TIMELINE_DAY
+async fn log_api(app: &AppState) -> Result<Vec<u8>, Failure> {
+    let (ids, keys) = routes(app);
+    let by_api = ROUTE_JOIN.replace("l.api_id", "g.api_id");
+    let method = LOG_METHOD.iter().map(|(name, code)| format!("WHEN {code} THEN '{name}'")).collect::<Vec<_>>().join(" ");
+    // read once: total, by route, status, method, route+status
+    let counted = format!(
+        "WITH g AS (SELECT grouping(l.api_id, l.status_code, l.method) AS part, l.api_id, l.status_code, l.method, count(*) AS requests, count(*) FILTER (WHERE l.status_code >= 400) AS errors, \
+         count(*) FILTER (WHERE l.status_code BETWEEN 400 AND 499) AS errors_4xx, count(*) FILTER (WHERE l.status_code >= 500) AS errors_5xx, \
+         round(avg(l.response_time_ms))::integer AS avg_ms, percentile_disc(0.95) WITHIN GROUP (ORDER BY l.response_time_ms) AS p95_ms, max(l.response_time_ms) AS max_ms, max(l.created_at) AS last_at \
+         FROM log_api l WHERE l.created_at >= now() - make_interval(hours => $1) GROUP BY GROUPING SETS ((), (l.api_id), (l.status_code), (l.method), (l.api_id, l.status_code))) \
+         SELECT json_build_object(\
+         'totals', (SELECT json_build_object('requests', g.requests, 'errors_4xx', g.errors_4xx, 'errors_5xx', g.errors_5xx, 'avg_ms', g.avg_ms, 'p95_ms', g.p95_ms) FROM g WHERE g.part = 7), \
+         'statuses', (SELECT coalesce(json_agg(json_build_object('status_code', g.status_code, 'requests', g.requests) ORDER BY g.status_code), '[]') FROM g WHERE g.part = 5), \
+         'methods', (SELECT coalesce(json_agg(json_build_object('method', CASE g.method {method} END, 'requests', g.requests) ORDER BY g.requests DESC), '[]') FROM g WHERE g.part = 6), \
+         'paths', (SELECT coalesce(json_agg(x), '[]') FROM (SELECT json_build_object('api', coalesce(a.key, g.api_id::text), {COUNTED}) AS x FROM g {by_api} WHERE g.part = 3 ORDER BY g.requests DESC, g.api_id LIMIT {MONITOR_ROWS}) top), \
+         'slowest', (SELECT coalesce(json_agg(x), '[]') FROM (SELECT json_build_object('api', coalesce(a.key, g.api_id::text), {COUNTED}) AS x FROM g {by_api} WHERE g.part = 3 ORDER BY g.p95_ms DESC, g.avg_ms DESC, g.api_id LIMIT {MONITOR_ROWS}) top), \
+         'failing', (SELECT coalesce(json_agg(x), '[]') FROM (SELECT json_build_object('api', coalesce(a.key, g.api_id::text), 'status_code', g.status_code, 'requests', g.requests, 'last_at', g.last_at) AS x FROM g {by_api} WHERE g.part = 1 AND g.status_code >= 400 ORDER BY g.requests DESC, g.api_id LIMIT {MONITOR_ROWS}) top))::text"
+    );
+    // user count, top callers with username
+    let callers = format!(
+        "WITH t AS (SELECT created_by_id, count(*) AS requests, count(*) FILTER (WHERE status_code >= 400) AS errors, max(created_at) AS last_at FROM log_api WHERE created_at >= now() - make_interval(hours => $1) AND created_by_id IS NOT NULL GROUP BY created_by_id) \
+         SELECT json_build_object('count', (SELECT count(*) FROM t), 'top', (SELECT coalesce(json_agg(x), '[]') FROM (SELECT json_build_object('user_id', t.created_by_id, 'username', u.username, 'requests', t.requests, 'errors', t.errors, 'last_at', t.last_at) AS x \
+         FROM (SELECT * FROM t ORDER BY requests DESC, created_by_id LIMIT {MONITOR_ROWS}) t LEFT JOIN users u ON u.id = t.created_by_id ORDER BY t.requests DESC, t.created_by_id) top))::text"
+    );
+    const TIMELINE: &str = "SELECT coalesce(json_agg(json_build_object('bucket', to_char(s.bucket, 'YYYY-MM-DD'), 'requests', coalesce(c.requests, 0), 'errors', coalesce(c.errors, 0), 'avg_ms', c.avg_ms) ORDER BY s.bucket), '[]')::text \
+         FROM generate_series(date_trunc('day', now() AT TIME ZONE 'UTC') - make_interval(days => $1 - 1), date_trunc('day', now() AT TIME ZONE 'UTC'), interval '1 day') AS s(bucket) \
+         LEFT JOIN (SELECT date_trunc('day', created_at AT TIME ZONE 'UTC') AS bucket, count(*) AS requests, count(*) FILTER (WHERE status_code >= 400) AS errors, round(avg(response_time_ms))::integer AS avg_ms \
+         FROM log_api WHERE created_at >= (date_trunc('day', now() AT TIME ZONE 'UTC') - make_interval(days => $1 - 1)) AT TIME ZONE 'UTC' GROUP BY 1) c ON c.bucket = s.bucket";
+    let latest = format!(
+        "SELECT coalesce(json_agg(e), '[]')::text FROM (SELECT l.created_at, coalesce(a.key, l.api_id::text) AS api, l.status_code, l.response_time_ms, l.created_by_id AS user_id, u.username, l.error, l.request_id \
+         FROM (SELECT * FROM log_api WHERE created_at >= now() - make_interval(hours => $1) AND status_code >= 400 ORDER BY created_at DESC LIMIT {MONITOR_ROWS}) l {ROUTE_JOIN} LEFT JOIN users u ON u.id = l.created_by_id ORDER BY l.created_at DESC) e"
+    );
+    let mut found = texts(app, &[(&counted, &[&MONITOR_LOG_HOUR, &ids, &keys]), (&callers, &[&MONITOR_LOG_HOUR]), (TIMELINE, &[&MONITOR_TIMELINE_DAY]), (&latest, &[&MONITOR_LOG_HOUR, &ids, &keys])]).await?.into_iter();
+    let mut next = || found.next().unwrap_or_default();
+    Ok(format!(r#"{{"hours":{MONITOR_LOG_HOUR},"unit":"day","counted":{},"callers":{},"timeline":{},"latest":{}}}"#, next(), next(), next(), next()).into_bytes())
+}
+
+// size, connections, cache hits, waits, long queries, biggest tables, costliest statements (where counted)
+async fn database(app: &AppState) -> Result<Vec<u8>, Failure> {
+    const INFO: &str = "SELECT json_build_object('version', current_setting('server_version'), 'database', current_database(), 'size_bytes', pg_database_size(current_database()), \
+         'connections', (SELECT count(*) FROM pg_stat_activity WHERE backend_type = 'client backend'), 'max_connections', current_setting('max_connections')::integer, \
+         'cache_hit_percent', (SELECT round(100.0 * blks_hit / nullif(blks_hit + blks_read, 0), 2)::float FROM pg_stat_database WHERE datname = current_database()), \
+         'deadlocks', (SELECT deadlocks FROM pg_stat_database WHERE datname = current_database()), \
+         'locks_waiting', (SELECT count(*) FROM pg_locks WHERE NOT granted), \
+         'is_statements_counted', to_regclass('pg_stat_statements') IS NOT NULL)::text";
+    const LONG: &str = "SELECT coalesce(json_agg(q), '[]')::text FROM (SELECT usename AS user_name, pid, state, wait_event_type, extract(epoch FROM now() - query_start)::bigint AS running_sec, left(query, 500) AS query \
+         FROM pg_stat_activity WHERE datname = current_database() AND state = 'active' AND pid <> pg_backend_pid() AND query_start < now() - make_interval(secs => $1) ORDER BY query_start LIMIT $2) q";
+    const TABLES: &str = "SELECT coalesce(json_agg(t), '[]')::text FROM (SELECT relname AS name, n_live_tup AS rows, n_dead_tup AS dead_rows, pg_total_relation_size(relid) AS size_bytes, seq_scan, coalesce(idx_scan, 0) AS idx_scan, greatest(last_vacuum, last_autovacuum) AS vacuumed_at \
+         FROM pg_stat_user_tables WHERE schemaname = current_schema() ORDER BY pg_total_relation_size(relid) DESC, relname LIMIT $1) t";
+    const STATEMENTS: &str = "SELECT coalesce(json_agg(s), '[]')::text FROM (SELECT calls, round(total_exec_time)::bigint AS total_ms, round(mean_exec_time::numeric, 1)::float AS mean_ms, \
+         round((100 * total_exec_time / nullif(sum(total_exec_time) OVER (), 0))::numeric, 1)::float AS share_pct, left(query, 500) AS query FROM pg_stat_statements WHERE dbid = (SELECT oid FROM pg_database WHERE datname = current_database()) ORDER BY total_exec_time DESC LIMIT $1) s";
+    let rows = i64::try_from(MONITOR_ROWS).unwrap_or(i64::MAX);
+    let long_sec = MONITOR_LONG_QUERY_SEC as f64;
+    let mut found = texts(app, &[(INFO, &[]), (LONG, &[&long_sec, &rows]), (TABLES, &[&rows])]).await?.into_iter();
+    let (info, long, tables) = (found.next().unwrap_or_default(), found.next().unwrap_or_default(), found.next().unwrap_or_default());
+    // only where the database counts statements (the view exists only then)
+    let is_counted = serde_json::from_str::<Value>(&info).is_ok_and(|info| info["is_statements_counted"] == true);
+    let statements = if is_counted { texts(app, &[(STATEMENTS, &[&rows])]).await.map_or_else(|_| "[]".to_string(), |mut found| found.remove(0)) } else { "[]".to_string() };
+    Ok(format!(r#"{{"info":{info},"pool":{},"long_seconds":{MONITOR_LONG_QUERY_SEC},"long_queries":{long},"tables":{tables},"statements":{statements}}}"#, pool(app)).into_bytes())
+}
+
+fn pool(app: &AppState) -> Value {
+    let pool = app.pool.status();
+    json!({"size": pool.size, "max": pool.max_size, "idle": pool.available, "waiting": pool.waiting})
+}
+
+// size only in /proc (Linux); elsewhere null, no history
+fn memory(app: &AppState) -> Vec<u8> {
+    let (cache_count, cache_bytes) = app.cache.held();
+    let kept: usize = app.openapi.bytes() + app.page.values().chain(app.file.values()).map(crate::router::response::Kept::bytes).sum::<usize>();
+    let (log_rows, log_bytes, log_bytes_max) = app.log.waiting();
+    let history: Vec<(u64, u64)> = app.memory.lock().map(|history| history.iter().copied().collect()).unwrap_or_default();
+    let machine = proc_values("/proc/meminfo", &["MemTotal:", "MemAvailable:"]).map(|found| json!({"total_bytes": found[0], "available_bytes": found[1], "used_percent": (found[1] * 100).checked_div(found[0]).map_or(0, |free| 100 - free.min(100))}));
+    let process = proc_values("/proc/self/status", &["VmRSS:", "VmHWM:"]);
+    json!({
+        "process": {"rss_bytes": process.as_ref().map(|found| found[0]), "peak_rss_bytes": process.as_ref().map(|found| found[1]), "uptime_sec": app.started.elapsed().as_secs(), "cpus": std::thread::available_parallelism().map_or(1, usize::from)},
+        "system": machine,
+        "sample_sec": MEMORY_SAMPLE_SEC,
+        "history": history,
+        "held": [
+            {"name": "cache", "kind": "cache", "what": "answers of the routes with cache in api.json", "entries": cache_count, "bytes": cache_bytes, "bytes_max": crate::constant::CACHE_BYTES_MAX},
+            {"name": "pages", "kind": "cache", "what": "the pages, their files and the API list, plain and compressed", "entries": app.page.len() + app.file.len() + 1, "bytes": kept, "bytes_max": null},
+            {"name": "log", "kind": "buffer", "what": "log lines waiting to be written", "entries": log_rows, "bytes": log_bytes, "bytes_max": log_bytes_max},
+            {"name": "create", "kind": "buffer", "what": "rows of creates written later (mode=buffer) waiting to be written", "entries": app.buffer.waiting(), "bytes": null, "bytes_max": null},
+            {"name": "rate_limit", "kind": "other", "what": "callers counted in their current window", "entries": app.rate_limit_counters.len(), "bytes": null, "bytes_max": null},
+        ],
+    })
+    .to_string()
+    .into_bytes()
+}
+
+// kB lines as bytes, in order asked; None if file or line is missing
+fn proc_values(path: &str, names: &[&str]) -> Option<Vec<u64>> {
+    let text = std::fs::read_to_string(path).ok()?;
+    names.iter().map(|name| text.lines().find_map(|line| line.strip_prefix(name))?.trim().strip_suffix("kB")?.trim().parse::<u64>().ok().map(|kilobytes| kilobytes * 1024)).collect()
+}
+
+// every MEMORY_SAMPLE_SEC, last MEMORY_HISTORY_MAX
+pub type MemoryHistory = Mutex<VecDeque<(u64, u64)>>;
+
+pub fn memory_sample_start(app: App) {
+    // no /proc: nothing to record
+    if proc_values("/proc/self/status", &["VmRSS:"]).is_none() {
+        return;
+    }
+    tokio::spawn(async move {
+        let mut timer = tokio::time::interval(Duration::from_secs(MEMORY_SAMPLE_SEC));
+        loop {
+            timer.tick().await;
+            let Some(found) = proc_values("/proc/self/status", &["VmRSS:"]) else { continue };
+            let now = SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |since| since.as_secs());
+            if let Ok(mut history) = app.memory.lock() {
+                if history.len() >= MEMORY_HISTORY_MAX {
+                    history.pop_front();
+                }
+                history.push_back((now, found[0]));
+            }
+        }
+    });
+}
+
+// version, background work, routes as `api.json` sets them, settings (secrets only as set or not)
+fn server(app: &AppState) -> Vec<u8> {
+    let is_logging = !app.config.is_read_only && app.api.values().any(|entry| !entry.is_unlogged);
+    let status = |is_running: bool| if is_running { "running" } else { "off" };
+    let routes: Vec<Value> = app.api.iter().map(|(key, entry)| json!({"id": entry.id, "api": key, "is_public": entry.is_public, "is_off": entry.is_off, "role": entry.role, "is_permission": entry.is_permission, "rate_limit": entry.rate_limit, "is_unlogged": entry.is_unlogged, "cache": entry.cache})).collect();
+    let set = |value: &str| if value.is_empty() { "not set" } else { "set" };
+    let (cache_count, cache_bytes) = app.cache.held();
+    let mut tasks = vec![
+        json!({"name": "Log write", "status": status(is_logging)}),
+        json!({"name": "Rate limit and cache cleanup", "status": status(true)}),
+        json!({"name": "Memory history", "status": status(proc_values("/proc/self/status", &["VmRSS:"]).is_some())}),
+    ];
+    // jobs run only on a writable database
+    tasks.extend(app.job.job.iter().map(|registered| json!({"name": format!("Job {} ({})", registered.name, registered.schedule_text), "status": status(!app.config.is_read_only && registered.schedule != crate::function::job::Schedule::Off)})));
+    json!({
+        "server": {"version": env!("CARGO_PKG_VERSION"), "uptime_sec": app.started.elapsed().as_secs(), "is_read_only": app.config.is_read_only, "routes": app.api.len(), "routes_active": app.api.values().filter(|entry| !entry.is_off).count()},
+        "pool": pool(app),
+        "cache": {"entries": cache_count, "bytes": cache_bytes, "bytes_max": crate::constant::CACHE_BYTES_MAX},
+        "tasks": tasks,
+        "routes": routes,
+        "config": [
+            {"name": "config_postgres_url", "value": set(&app.config.config_postgres_url)},
+            {"name": "config_token_secret_key", "value": set(&app.config.config_token_secret_key)},
+            {"name": "config_root_user_password", "value": set(&app.config.config_root_user_password)},
+            {"name": "server.is_read_only", "value": app.config.is_read_only},
+            {"name": "user.signup_role", "value": app.config.signup_role},
+            {"name": "server.is_behind_proxy", "value": app.config.is_behind_proxy},
+            {"name": "server.cors_origin", "value": app.config.cors_origin},
+        ],
+    })
+    .to_string()
+    .into_bytes()
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn sizes_in_proc_are_read_as_bytes() {
+        let path = std::env::temp_dir().join(format!("electron_proc_{}", std::process::id()));
+        std::fs::write(&path, "Name:\telectron\nVmHWM:\t    2048 kB\nVmRSS:\t    1024 kB\nThreads:\t4\n").unwrap();
+        let read = |names: &[&str]| super::proc_values(path.to_str().unwrap(), names);
+        assert_eq!((read(&["VmRSS:", "VmHWM:"]), read(&["VmRSS:", "VmSwap:"]), super::proc_values("/nothing/here", &["VmRSS:"])), (Some(vec![1024 * 1024, 2048 * 1024]), None, None));
+        std::fs::remove_file(path).unwrap();
+    }
+}

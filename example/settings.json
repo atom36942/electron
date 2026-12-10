@@ -1,0 +1,10 @@
+{
+  "job": {
+    "note_count": {"schedule": "every 15m", "sql": "note_count", "stat_name": "note_count"},
+    "note_backup": {"schedule": "daily 01:00", "folder": "backup", "retry": 3}
+  },
+  "note": {
+    "source": "example",
+    "webhook_url": ""
+  }
+}

@@ -1,0 +1,27 @@
+{
+  "user": {
+    "ravi": {"role": 2},
+    "mira": {"role": 3}
+  },
+  "test": {
+    "a note is written, titled, detailed and downloaded": [
+      {"as": "ravi", "call": "POST /note", "body": {"title": "Shopping"}, "status": 200, "answer": {"status": 1, "message": {"title": "Shopping"}}, "keep": {"note_id": "message.id"}},
+      {"as": "ravi", "call": "PUT /note/{note_id}/title", "body": {"title": "Groceries"}, "status": 200, "answer": {"message": {"id": "{note_id}", "title": "Groceries"}}},
+      {"as": "ravi", "call": "PUT /note/{note_id}/title", "body": {"title": "Groceries"}, "status": 409, "answer": {"status": 0, "message": "the note already has this title"}},
+      {"as": "ravi", "call": "PUT /note/{note_id}/detail", "body": {"shop": "corner"}, "status": 200, "answer": {"message": {"detail": {"shop": "corner"}}}},
+      {"as": "ravi", "call": "PUT /note/{note_id}/detail", "query": {"is_merged": true}, "body": {"day": 2}, "status": 200, "answer": {"message": {"detail": {"shop": "corner", "day": 2}}}},
+      {"as": "ravi", "call": "GET /note/download", "status": 200, "answer": "Groceries\n"}
+    ],
+    "another user's note looks missing": [
+      {"as": "ravi", "call": "POST /note", "body": {"title": "Mine"}, "status": 200, "keep": {"note_id": "message.id"}},
+      {"as": "admin", "call": "PUT /note/{note_id}/title", "body": {"title": "Theirs"}, "status": 404, "answer": {"message": "note not found"}},
+      {"as": "admin", "call": "PUT /note/{note_id}/detail", "body": {"x": 1}, "status": 404, "answer": {"message": "note not found"}}
+    ],
+    "who may write a note": [
+      {"call": "POST /note", "body": {"title": "Nobody"}, "status": 401, "answer": {"message": "token missing"}},
+      {"as": "mira", "call": "POST /note", "body": {"title": "Role 3"}, "status": 403, "answer": {"message": "role not allowed"}},
+      {"as": "ravi", "call": "POST /note", "status": 400, "answer": {"message": "'title' is required"}},
+      {"as": "ravi", "call": "PUT /note/1/detail", "status": 400, "answer": {"message": "send 1 to 20 keys to keep with the note"}}
+    ]
+  }
+}

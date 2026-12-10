@@ -1,0 +1,31 @@
+{
+  "server": {
+    "is_behind_proxy": false,
+    "cors_origin": [],
+    "is_read_only": false,
+    "root_page": "api",
+    "is_pgweb": true,
+    "timezone": "UTC",
+    "postgres_pool_size_max": 32,
+    "object_buffer_flush_sec": 5
+  },
+  "user": {
+    "signup_role": [],
+    "access_token_expire_sec": 3600,
+    "refresh_token_expire_sec": 2592000
+  },
+  "limit": {
+    "read_limit_default": 100,
+    "read_limit_max": 1000,
+    "read_answer_mb": 16,
+    "export_row_max": 1000000,
+    "static_mb_max": 64,
+    "route_file_mb_max": 10
+  },
+  "label": {},
+  "job": {
+    "log_api_cleanup": {"schedule": "daily 02:00", "retention_day": 30},
+    "job_run_cleanup": {"schedule": "daily 02:00", "sql": "job_run_cleanup", "retention_day": 90}
+  },
+  "public": {}
+}

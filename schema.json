@@ -1,0 +1,184 @@
+{
+  "extension": [],
+  "table": {
+    "users": {
+      "column": [
+        "id",
+        "created_at",
+        {"name": "created_by_id", "datatype": "bigint"},
+        "updated_at",
+        "updated_by_id",
+        "deactivated_at",
+        "deactivated_by_id",
+        {"name": "deactivated_reason", "datatype": "text"},
+        {"name": "username", "datatype": "text", "is_not_null": true},
+        {"name": "password", "datatype": "text", "is_not_null": true},
+        {"name": "password_changed_at", "datatype": "timestamptz"},
+        {"name": "session", "datatype": "integer", "is_not_null": true, "default": "0"},
+        {"name": "role", "datatype": "smallint", "is_not_null": true},
+        {"name": "permissions", "datatype": "integer[]", "is_not_null": true, "default": "'{}'"},
+        {"name": "last_active_at", "datatype": "timestamptz"},
+        {"name": "name", "datatype": "text"},
+        {"name": "email", "datatype": "text"},
+        {"name": "mobile", "datatype": "text"},
+        {"name": "parent_id", "datatype": "bigint"}
+      ],
+      "unique": [
+        {"column": ["username", "role"]}
+      ],
+      "index": [
+        {"method": "btree", "on": "created_at"},
+        {"method": "btree", "on": "email"},
+        {"method": "btree", "on": "mobile"},
+        {"method": "btree", "on": "parent_id"}
+      ],
+      "check": {
+        "users_username_length": "length(username) between 3 and 100",
+        "users_username_lowercase": "username = lower(username)",
+        "users_role_min": "role >= 1",
+        "users_name_length": "length(name) <= 200",
+        "users_email_length": "length(email) <= 200",
+        "users_email_format": "email ~ '^[^[:space:]@]+@[^[:space:]@]+\\.[^[:space:]@]+$'",
+        "users_mobile_format": "mobile ~ '^\\+?[0-9][0-9 -]{5,19}$'",
+        "users_deactivated_reason_length": "length(deactivated_reason) <= 500"
+      },
+      "is_delete_disabled": true
+    },
+    "log_api": {
+      "column": [
+        "id",
+        "created_at",
+        {"name": "created_by_id", "datatype": "bigint"},
+        {"name": "api_id", "datatype": "smallint", "is_not_null": true},
+        {"name": "method", "datatype": "smallint", "is_not_null": true},
+        {"name": "status_code", "datatype": "smallint", "is_not_null": true},
+        {"name": "response_time_ms", "datatype": "integer", "is_not_null": true},
+        {"name": "ip_address", "datatype": "text"},
+        {"name": "error", "datatype": "text"},
+        {"name": "request_id", "datatype": "text"}
+      ],
+      "index": [
+        {"method": "btree", "on": "created_at"},
+        {"method": "btree", "on": "created_by_id, created_at"}
+      ],
+      "check": {
+        "log_api_method_code": "method between 1 and 5"
+      },
+      "is_update_disabled": true,
+      "is_system": true
+    },
+    "job_run": {
+      "column": [
+        "id",
+        "created_at",
+        {"name": "created_by_id", "datatype": "bigint"},
+        {"name": "job", "datatype": "text", "is_not_null": true},
+        {"name": "slot", "datatype": "timestamptz"},
+        {"name": "started_by", "datatype": "smallint", "is_not_null": true},
+        {"name": "server", "datatype": "text"},
+        {"name": "status", "datatype": "smallint", "is_not_null": true},
+        {"name": "message", "datatype": "text"},
+        {"name": "finished_at", "datatype": "timestamptz"}
+      ],
+      "unique": [
+        {"column": ["job", "slot"]}
+      ],
+      "index": [
+        {"method": "btree", "on": "created_at"},
+        {"method": "btree", "on": "job, created_at"}
+      ],
+      "check": {
+        "job_run_started_by_code": "started_by between 1 and 2",
+        "job_run_status_code": "status between 1 and 3"
+      },
+      "is_system": true
+    },
+    "log_change": {
+      "column": [
+        "id",
+        "created_at",
+        {"name": "created_by_id", "datatype": "bigint"},
+        {"name": "table_name", "datatype": "text", "is_not_null": true},
+        {"name": "row_id", "datatype": "bigint", "is_not_null": true},
+        {"name": "action", "datatype": "smallint", "is_not_null": true},
+        {"name": "old", "datatype": "jsonb", "is_not_null": true}
+      ],
+      "index": [
+        {"method": "btree", "on": "created_at"},
+        {"method": "btree", "on": "table_name, row_id"}
+      ],
+      "check": {
+        "log_change_action_code": "action between 1 and 2"
+      },
+      "is_update_disabled": true,
+      "is_system": true
+    },
+    "message": {
+      "column": [
+        "id",
+        "created_at",
+        "created_by_id",
+        {"name": "receiver_id", "datatype": "bigint", "is_not_null": true},
+        {"name": "body", "datatype": "text", "is_not_null": true},
+        {"name": "read_at", "datatype": "timestamptz"},
+        {"name": "is_creator_deleted", "datatype": "boolean", "is_not_null": true, "default": "false"},
+        {"name": "is_receiver_deleted", "datatype": "boolean", "is_not_null": true, "default": "false"}
+      ],
+      "index": [
+        {"method": "btree", "on": "created_by_id, receiver_id, id"},
+        {"method": "btree", "on": "receiver_id, created_by_id, id"},
+        {"method": "btree", "on": "receiver_id, created_by_id", "where": "read_at IS NULL AND NOT is_receiver_deleted"}
+      ],
+      "check": {
+        "message_body_length": "length(body) <= 5000"
+      },
+      "is_system": true
+    },
+    "test": {
+      "column": [
+        "id",
+        "created_at",
+        {"name": "created_by_id", "datatype": "bigint"},
+        "updated_at",
+        "updated_by_id",
+        "deactivated_at",
+        "deactivated_by_id",
+        {"name": "type", "datatype": "smallint"},
+        {"name": "title", "datatype": "text", "is_not_null": true},
+        {"name": "description", "datatype": "text"},
+        {"name": "slug", "datatype": "text"},
+        {"name": "code", "datatype": "text"},
+        {"name": "email", "datatype": "text"},
+        {"name": "tags", "datatype": "text[]"},
+        {"name": "tags_int", "datatype": "integer[]"},
+        {"name": "tags_bigint", "datatype": "bigint[]"},
+        {"name": "rating", "datatype": "numeric"},
+        {"name": "status", "datatype": "smallint", "default": "1"},
+        {"name": "address", "datatype": "text"},
+        {"name": "metadata", "datatype": "jsonb"}
+      ],
+      "unique": [
+        {"column": ["code", "type"]},
+        {"column": ["code", "slug"]}
+      ],
+      "index": [
+        {"method": "btree", "on": "created_at"},
+        {"method": "btree", "on": "created_by_id, id"},
+        {"method": "btree", "on": "type"},
+        {"method": "btree", "on": "status, type"},
+        {"method": "btree", "on": "slug"},
+        {"method": "btree", "on": "email"},
+        {"method": "gin", "on": "tags"},
+        {"method": "gin", "on": "tags_int"},
+        {"method": "gin", "on": "tags_bigint"},
+        {"method": "gin", "on": "metadata"}
+      ],
+      "check": {
+        "test_email_format": "email ~ '^[a-zA-Z0-9+_.-]+@[a-zA-Z0-9.-]+$'",
+        "test_rating_range": "rating between 0 and 10"
+      }
+    }
+  },
+  "sql": {},
+  "message": {}
+}

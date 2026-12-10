@@ -1,0 +1,31 @@
+{
+  "extension": [],
+  "table": {
+    "example_note": {
+      "column": [
+        "id",
+        "created_at",
+        "created_by_id",
+        {"name": "title", "datatype": "text", "is_not_null": true},
+        {"name": "source", "datatype": "text", "is_not_null": true},
+        {"name": "detail", "datatype": "jsonb"}
+      ],
+      "index": [
+        {"method": "btree", "on": "created_by_id, id"}
+      ],
+      "check": {
+        "example_note_title_length": "char_length(title) between 1 and 200"
+      }
+    },
+    "example_stat": {
+      "column": [
+        {"name": "name", "datatype": "text", "is_not_null": true},
+        {"name": "value", "datatype": "bigint", "is_not_null": true},
+        {"name": "updated_at", "datatype": "timestamptz", "is_not_null": true, "default": "now()"}
+      ],
+      "primary_key": ["name"]
+    }
+  },
+  "sql": {},
+  "message": {}
+}

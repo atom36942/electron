@@ -1,0 +1,32 @@
+# Changelog
+
+Every version of Electron, the newest first: what is new, what a project must change, and what a caller sees differently. `GUIDE.md` and `docs/guide/` (`electron guide`) and `README.md` describe only the present version.
+
+## 1.0.0 (2026-12-10)
+The first release. Electron is a Postgres-first HTTP server in Rust: one Postgres database and one server are a project's whole backend. A project is files, read at start; anything wrong stops the start, every problem named. Its rules: `electron guide` (index), `electron guide <topic>`.
+
+**Install**
+- Files only: `cargo install --locked --git https://github.com/atom36942/electron --tag v1.0.0 electron`, then `electron new <folder>`.
+- With code: Electron as a library in the project's `Cargo.toml` (`electron guide code`).
+
+**A project's files**
+- `.env`: secrets only (`config_postgres_url`, `config_token_secret_key`, `config_root_user_password`; optional `config_redis_url`, `app_<name>` secrets).
+- `settings.json`: every other setting, only where it differs from Electron's default (`server`, `user`, `limit`, `label`, `job`, `public`, the project's own groups); `GET /info` sends `limit`, `label`, `public`.
+- `/` shows the API page (`server.root_page`: another page, or `null` to answer `ok`). PgWeb, the database tool for any Postgres URL, is `electron pgweb` and `/page/pgweb` of a server for callers on this machine only (`server.is_pgweb`; never behind a proxy).
+- `schema.json`: tables, columns, unique rules, checks, indexes, `parent` links, `is_log_change`, extensions and own SQL; the database is made to match at start (`electron schema-plan` shows the changes first).
+- `api.json`: one entry per route, Electron's and the project's: `id`, `is_public`, `is_off`, `role`, `is_permission`, `user_check_mode`, `rate_limit`, `is_unlogged`, `cache`, `body_mb`, `sql`, `code`, `input`, `is_one_row`, `check_sql`, `core`, `access`; a key written only where it says something.
+- `sql/`: routes and jobs in SQL (`:name` values, `:caller`, `:role`, `electron_refuse`); `static/`: pages and files; `tests.json`: tests run by `electron test`; `Cargo.toml`, `src/`: routes, jobs and settings in Rust, only where Postgres cannot.
+
+**Built in**
+- Users: signup, login, access and refresh tokens (JWT), logout, roles, permissions by route id, password and username changes, deactivation; the root user (`admin`, role 1) from `.env`.
+- Object routes on any table, four tiers (`/public`, `/private`, `/my` by owner column or owner path, `/admin`): read (columns, filters, order, keyset pages, relations), group, CSV export, create, update, deactivate, activate, delete, CSV import, buffered create; what each reaches is its `access`.
+- Messages between users (`/my/message-*`, off as shipped); an API log, a change log, jobs on schedules (SQL or Rust) with their runs; rate limits and an answer cache in memory or Redis; `GET /health`, `GET /info`, `GET /openapi.json`.
+- Pages: `/page/api` (every route, a runner), `/page/monitor` (users, API log, database, memory).
+- Commands: `schema-plan`, `guide`, `core` (Electron's own tables, routes, access, jobs), `format` (`--check`), `test`, `new`, `pgweb` (the database in the browser, this machine only); `--json` for machine-read answers.
+
+**Versions from here**
+- Major: a project must change its files, or the public Rust surface changes. Minor: something new. Patch: a fix.
+- Each release's entry here says what a project must change. Upgrading: `electron guide upgrade`.
+
+**What a project must change**
+- Nothing: the first version.

@@ -1,0 +1,1695 @@
+<!doctype html>
+<html lang="en" data-storage-key="monitor">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width,initial-scale=1" />
+<title>Monitor</title>
+<script>
+// The look before the page draws, so it never flashes another one.
+// Saved in the page's own localStorage key (<html data-storage-key>, the key it keeps its login in) under "settings": theme = "dark", "light" or "system"
+// (the computer's mode, followed as it changes); density = "comfortable" (the default) or "compact". So each page keeps its own; logout removes the whole key (back on the defaults).
+// Chosen in Settings (account menu), followed by every tab of the page; the result is <html data-theme data-density>. window.pageSettings: get, set, apply.
+(() => {
+  const root = document.documentElement, key = root.dataset.storageKey, media = matchMedia("(prefers-color-scheme: dark)");
+  const stored = () => { try { const data = JSON.parse(localStorage.getItem(key) || "{}"); return data && typeof data === "object" && !Array.isArray(data) ? data : {} } catch { return {} } };
+  // the default when nothing is saved: <html data-default-theme="light">, or the first option (dark); the same for density
+  const get = (name, options) => {
+    const value = stored().settings?.[name], fallback = root.dataset["default" + name[0].toUpperCase() + name.slice(1)];
+    return options.includes(value) ? value : options.includes(fallback) ? fallback : options[0]
+  };
+  const apply = () => {
+    const theme = get("theme", ["dark", "light", "system"]);
+    root.dataset.theme = theme === "system" ? (media.matches ? "dark" : "light") : theme;
+    root.dataset.density = get("density", ["comfortable", "compact"]);
+  };
+  const set = (name, value) => { const data = stored(); try { localStorage.setItem(key, JSON.stringify({ ...data, settings: { ...data.settings, [name]: value } })) } catch {} apply() };
+  apply();
+  media.addEventListener("change", apply);
+  addEventListener("storage", e => { if (e.key === key || e.key === null) apply() });
+  window.pageSettings = { get, set, apply };
+})();
+</script>
+<style>
+/* The base look: colours, fields, buttons, dialogs, the toast, the account menu. The page's own layout comes after this block. */
+:root{
+  --bg:#0b0d10;
+  --card:#0f1114;
+  --panel:#1a1d23;
+  --field:#14171c;
+  --line:rgba(var(--hl),.08);
+  --line-strong:rgba(var(--hl),.14);
+  --text:#e6eef3;
+  --muted:#9aa0a6;
+  --primary:#38a169;
+  --accent:#4299e1;
+  --brand:#2b6cb0;
+  --brand-soft:#c3dafe;
+  --brand-ink:#90cdf4;
+  --hl:255,255,255;
+  --warn:#ed8936;
+  --danger:#f87171;
+  --font:Inter,system-ui,-apple-system,"Segoe UI",sans-serif;
+  --mono:"SF Mono",Menlo,Consolas,monospace;
+  --fs:13px;
+  --fs-small:12px;
+  --fs-title:15px;
+  --radius-sm:4px;
+  --radius:6px;
+  --radius-lg:12px;
+  --control-h:34px;
+  --cell-y:8px;
+  color-scheme:dark;
+  --dlg-head-bg:var(--panel);
+  --dlg-head-ink:var(--text);
+  --dlg-head-sub:var(--muted);
+  --dlg-head-line:var(--line-strong)
+}
+/* light: <html data-theme="light"> (Settings > Theme, or the computer when Theme is System); --hl is the overlay colour (white on dark, ink on light) */
+/* compact: <html data-density="compact"> (Settings > Density): smaller fields, buttons and table rows */
+:root[data-density="compact"]{--control-h:28px;--cell-y:4px}
+:root[data-theme="light"]{
+  --bg:#f5f7fa;
+  --card:#fff;
+  --panel:#eef1f5;
+  --field:#fff;
+  --text:#1c2430;
+  --muted:#5f6b7a;
+  --primary:#2f855a;
+  --accent:#2b6cb0;
+  --brand-soft:#dbe8fb;
+  --brand-ink:#2b6cb0;
+  --warn:#c05621;
+  --danger:#c53030;
+  --hl:15,23,42;
+  --dlg-head-bg:var(--brand);
+  --dlg-head-ink:#fff;
+  --dlg-head-sub:var(--brand-soft);
+  --dlg-head-line:transparent;
+  color-scheme:light
+}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--text);font-family:var(--font);font-size:14px;line-height:1.5}
+[hidden]{display:none!important}
+h1,h2,h3{font-family:var(--font)}
+:where(button,input){
+  font-family:var(--font);
+  font-size:var(--fs);
+  color:var(--text);
+  background:var(--field);
+  border:1px solid var(--line);
+  border-radius:var(--radius);
+  height:var(--control-h);
+  padding:0 12px
+}
+:where(button){cursor:pointer;white-space:nowrap;font-weight:500;transition:border-color .15s,background .15s}
+:where(button:hover:not(:disabled)){border-color:rgba(66,153,225,.5);background:var(--panel)}
+:where(button:disabled){opacity:.5;cursor:default}
+button.primary{background:rgba(56,161,105,.12);border-color:rgba(56,161,105,.35);color:var(--primary)}
+button.primary:hover:not(:disabled){background:rgba(56,161,105,.2);border-color:rgba(56,161,105,.55)}
+:where(input:focus){outline:none;border-color:var(--accent)}
+.muted{color:var(--muted)}
+.error-box{padding:10px 12px;border-radius:var(--radius);font-size:var(--fs);background:rgba(248,113,113,.08);border:1px solid rgba(248,113,113,.25);color:var(--danger);white-space:pre-wrap}
+/* dialogs: a header in its own colour, a padded body, actions on their own band; every dialog of the page uses them */
+dialog.dlg{
+  width:min(460px,calc(100vw - 32px));
+  max-height:calc(100vh - 32px);
+  padding:0;
+  border:1px solid var(--line-strong);
+  border-radius:var(--radius-lg);
+  background:var(--card);
+  color:var(--text);
+  font-size:var(--fs);
+  box-shadow:0 20px 50px rgba(0,0,0,.55);
+  overflow:hidden
+}
+dialog.dlg[open]{display:flex;flex-direction:column}
+dialog.dlg::backdrop{background:rgba(0,0,0,.6)}
+#permissionsDialog{max-height:min(520px,calc(100vh - 32px))}
+/* My profile (its groups are cards): a fixed height, the cards scroll inside */
+/* the list scrolls inside; never the full screen */
+dialog.dlg:has(.kv-group){max-height:min(640px,calc(100vh - 32px))}
+/* dark: a raised dark header (the accent is kept for actions); light: the brand blue */
+.dlg-head{
+  display:flex;
+  align-items:flex-start;
+  justify-content:space-between;
+  gap:12px;
+  padding:14px 18px;
+  background:var(--dlg-head-bg);
+  color:var(--dlg-head-ink);
+  border-bottom:1px solid var(--dlg-head-line)
+}
+.dlg-head h3{margin:0;font-size:var(--fs-title);font-weight:600;line-height:1.3;color:var(--dlg-head-ink)}
+.dlg-sub{margin:3px 0 0;color:var(--dlg-head-sub);font-size:var(--fs-small);font-weight:400}
+.dlg-body{padding:18px;overflow-y:auto;display:grid;gap:14px}
+.dlg-body:empty{display:none}
+/* inside the shared dialogs, fields and buttons look the same on every page, whatever the page's own rules */
+dialog.dlg input{
+  width:100%;
+  height:var(--control-h);
+  margin:0;
+  padding:0 12px;
+  font-family:var(--font);
+  font-size:var(--fs);
+  color:var(--text);
+  background:var(--field);
+  border:1px solid var(--line);
+  border-radius:var(--radius);
+  box-shadow:none
+}
+dialog.dlg input:focus{outline:none;border-color:var(--accent)}
+dialog.dlg input:disabled{color:var(--muted);background:rgba(var(--hl),.02)}
+/* the × in every editable text field (inputClears): on the right, only while the field has text; the text colour, so dark on light and light on dark */
+.input-clear-wrap{position:relative;display:flex;width:100%;min-width:0}    /* the field's own width: the wrap takes it, the field fills it (flex: no line gap under it) */
+.input-clear-wrap:has(>.kv-input){max-width:260px}
+.input-clear-wrap>input{flex:1 1 auto;width:100%;min-width:0;padding-right:34px}
+dialog.dlg .input-clear-wrap>input{max-width:none;padding-right:36px}
+input[type="search"]::-webkit-search-cancel-button{display:none}
+/* a password field: the eye left of the ×, the × last like every field's, so the ×s line up */
+/* the browser's own ×: this page's × replaces it */
+.pw-wrap .input-clear-wrap>input,dialog.dlg .pw-wrap .input-clear-wrap>input{padding-right:66px}
+button.input-clear{
+  position:absolute;
+  top:50%;
+  right:6px;
+  transform:translateY(-50%);
+  display:grid;
+  place-items:center;
+  width:24px;
+  height:24px;
+  margin:0;
+  padding:0;
+  border:0;
+  border-radius:var(--radius-sm);
+  background:transparent;
+  color:var(--text);
+  opacity:.75;
+  cursor:pointer
+}
+button.input-clear:hover{opacity:1;background:rgba(var(--hl),.1)}
+button.input-clear.search,button.input-clear.search:hover:not(:disabled){color:var(--danger);opacity:1;background:none}    /* a search box's ×: red in both themes, no fill on hover */
+button.input-clear[hidden]{display:none}
+button.input-clear svg{width:14px;height:14px;fill:none;stroke:currentColor;stroke-width:2.2;stroke-linecap:round}
+dialog.dlg .pw-wrap input{padding-right:66px}
+dialog.dlg .dlg-actions button:not(.kv-btn){height:var(--control-h);padding:0 14px;font-size:var(--fs);font-weight:500;border-radius:var(--radius)}
+.dlg-actions{display:flex;justify-content:flex-end;gap:8px;padding:12px 18px;background:var(--panel);border-top:1px solid var(--line-strong)}
+.dlg-x{width:30px;height:30px;margin:-4px -6px 0 0;padding:0;border:none;background:none;color:var(--dlg-head-ink);opacity:.8;display:inline-flex;align-items:center;justify-content:center;flex:none}
+.dlg-x:hover:not(:disabled){background:rgba(var(--hl),.1);color:var(--dlg-head-ink);opacity:1}
+:root[data-theme="light"] .dlg-x:hover:not(:disabled){background:rgba(255,255,255,.14)}
+.dlg-x svg,.kv-btn svg{width:16px;height:16px;fill:none;stroke:currentColor;stroke-width:2;stroke-linecap:round;stroke-linejoin:round}
+.confirm-text{margin:0}
+:where(input:disabled){color:var(--muted);background:rgba(var(--hl),.02);cursor:not-allowed}
+.field{display:grid;gap:6px}
+.field label{color:var(--muted);font-size:var(--fs-small);font-weight:600}
+.field input{width:100%}
+.kv .kv-input{width:100%;max-width:260px;height:calc(var(--control-h) - 4px);text-align:left}
+.field-help{margin:0;color:var(--muted);font-size:var(--fs-small)}
+.pw-wrap{position:relative;display:flex}
+.pw-wrap input{flex:1;padding-right:66px}
+.pw-eye{
+  position:absolute;
+  right:32px;
+  z-index:1;
+  top:50%;
+  transform:translateY(-50%);
+  width:30px;
+  height:30px;
+  padding:0;
+  border:none;
+  background:none;
+  color:var(--muted);
+  display:inline-flex;
+  align-items:center;
+  justify-content:center
+}
+.pw-eye:hover:not(:disabled){background:none;color:var(--text)}
+.pw-wrap:has(button.input-clear[hidden]) .pw-eye{display:none}    /* the eye shows only while the field has text, like its × */
+.pw-eye svg{width:16px;height:16px;fill:none;stroke:currentColor;stroke-width:2;stroke-linecap:round;stroke-linejoin:round}
+.kv-btn{width:28px;height:28px;padding:0;display:inline-flex;align-items:center;justify-content:center;flex:none}
+/* key-value rows: My profile, Sync and any page's record view */
+.kv{border:1px solid var(--line);border-radius:var(--radius-lg);background:var(--panel);font-size:var(--fs)}
+.kv-row{display:flex;align-items:center;justify-content:space-between;gap:16px;min-height:42px;padding:6px 12px;border-top:1px solid var(--line)}
+.kv-row:first-child{border-top:0}
+.kv-label{display:flex;flex:none;align-items:center;gap:8px;color:var(--muted);font-size:var(--fs-small);font-weight:600}
+.kv-label svg{flex:none;width:16px;height:16px;fill:none;stroke:currentColor;stroke-width:1.8;stroke-linecap:round;stroke-linejoin:round}
+.kv-value{display:flex;align-items:center;justify-content:flex-end;gap:8px;min-width:0;text-align:right;overflow-wrap:anywhere}
+.kv-value:has(.kv-input){flex:1 1 auto}
+.kv .cell{display:flex;align-items:center;justify-content:flex-end;gap:8px}
+.permissions-table{width:100%;border-collapse:collapse;font-size:var(--fs-small)}
+.permissions-table th,.permissions-table td{padding:8px 10px;border-bottom:1px solid var(--line);text-align:left;background:none}
+.permissions-table th{color:var(--muted);font-weight:600}
+.permissions-table th:first-child,.permissions-table td:first-child{width:72px}
+.permissions-table tr:last-child td{border-bottom:none}
+.kv-group{margin:14px 2px 6px;color:var(--muted);font-size:var(--fs-small);font-weight:600}
+/* My profile's sections: each one card, its header (the title, and the pencil on the right when the card can change) over its rows */
+/* no overflow:hidden: in the dialog's grid body it would let a card shrink below its rows instead of the body scrolling */
+.kv-section{border:1px solid var(--line);border-radius:var(--radius-lg);background:var(--panel)}
+.kv-group-head{
+  display:flex;
+  align-items:center;
+  justify-content:space-between;
+  gap:8px;
+  min-height:40px;
+  padding:4px 8px 4px 12px;
+  border-bottom:1px solid var(--line);
+  border-radius:var(--radius-lg) var(--radius-lg) 0 0;
+  background:rgba(var(--hl),.04)
+}
+.kv-group-head>.kv-group{margin:0;color:var(--text);font-size:var(--fs);font-weight:600}
+/* a group's caption right over its card; the dialog's gap separates the groups */
+/* a small caption over a group of rows (My profile: Account, Access, Profile) */
+.kv-section>.kv{border:0;border-radius:0;background:transparent}
+.kv-group:first-child{margin-top:0}
+/* My profile's tabs, just below the dialog's header, centred, only the chosen one underlined; one pane shows at a time */
+.pf-tabs{display:flex;justify-content:center;gap:4px;margin:-6px 0 -2px}    /* 12px above the first card (the body's 14px gap less 2) */
+.pf-tabs button{height:34px;padding:0 12px;margin-bottom:-1px;border:0;border-bottom:2px solid transparent;border-radius:0;background:none;color:var(--muted);font-weight:600}
+.pf-tabs button[aria-selected="true"]{color:var(--text);border-bottom-color:var(--primary)}
+.pf-tabs button:hover:not(:disabled){background:none;color:var(--text)}
+.pf-pane{display:grid;gap:14px}
+.pf-pane[hidden]{display:none}
+.sync-progress{height:6px;border-radius:3px;background:var(--line);overflow:hidden}
+.sync-fill{height:100%;width:0;background:var(--accent);border-radius:3px;transition:width .3s ease}
+.sync-status{margin:0;color:var(--muted)}
+.sync-status:empty{display:none}    /* shown only while syncing or after an error, so the dialog has no empty space under its rows */
+.sync-status.error{color:var(--danger)}
+/* toast: bottom right (centred on a phone), a green check or a red !, the message, a ×; 6 s, kept while the mouse is over it; a popover, so it shows above an open dialog */
+.toast{
+  position:fixed;
+  inset:auto 24px 24px auto;
+  margin:0;
+  max-width:min(440px,calc(100vw - 32px));
+  padding:8px 8px 8px 12px;
+  border:1px solid var(--line-strong);
+  border-radius:var(--radius-lg);
+  background:var(--panel);
+  color:var(--text);
+  font-size:var(--fs);
+  box-shadow:0 8px 24px rgba(0,0,0,.4);
+  overflow:visible
+}
+.toast:popover-open{display:flex;align-items:center;gap:10px}
+.toast-icon{flex:none;display:grid;place-items:center;width:20px;height:20px;border-radius:50%;background:var(--primary);color:#fff;font-size:12px;font-weight:700;line-height:1}
+.toast.error .toast-icon{background:var(--danger)}
+.toast-text{flex:1;min-width:0}
+.toast-close{flex:none;display:grid;place-items:center;width:26px;height:26px;padding:0;border:0;border-radius:var(--radius);background:transparent;color:var(--muted);font-size:16px;line-height:1}
+.toast-close:hover{color:var(--text);background:rgba(var(--hl),.08)}
+@media (max-width:600px){.toast{inset:auto 16px 16px 16px;max-width:none}}
+/* header account area: the avatar and its menu (My profile, Sync, Settings, Logout), or Login when logged out */
+.page-account{display:flex;align-items:center;gap:8px}
+.account{position:relative;display:flex;margin-left:8px}    /* the avatar 16px from the header's last button (its 8px gap + 8px) */
+.avatar{
+  width:26px;
+  height:26px;
+  border-radius:50%;
+  border:none;
+  padding:0;
+  background:var(--accent);
+  color:#fff;
+  font-size:10px;
+  font-weight:700;
+  letter-spacing:.5px;
+  display:inline-flex;
+  align-items:center;
+  justify-content:center
+}
+.avatar:hover:not(:disabled),.avatar[aria-expanded="true"]{background:var(--accent);border:none;box-shadow:0 0 0 3px rgba(66,153,225,.35)}
+.account-menu{
+  position:absolute;
+  right:0;
+  top:calc(100% + 8px);
+  z-index:60;
+  min-width:150px;
+  padding:6px;
+  border-radius:var(--radius-lg);
+  background:var(--panel);
+  border:1px solid var(--line-strong);
+  box-shadow:0 12px 32px rgba(0,0,0,.45)
+}
+.account-item{
+  display:flex;
+  align-items:center;
+  gap:9px;
+  width:100%;
+  height:36px;
+  padding:0 12px 0 11px;
+  border:none;
+  border-radius:var(--radius);
+  background:none;
+  color:var(--text);
+  font-size:var(--fs);
+  font-weight:400;
+  text-align:left
+}
+.account-item:hover:not(:disabled){background:rgba(var(--hl),.06);border:none}
+.account-item svg{flex:none;width:17px;height:17px;fill:none;stroke:currentColor;stroke-width:2;stroke-linecap:round;stroke-linejoin:round}
+.account-item.danger-item{color:var(--danger)}
+.account-item.danger-item:hover:not(:disabled){background:rgba(248,113,113,.12)}
+/* Settings: one row per setting, each a choice of a few options (Theme: Dark, Light, System; Density: Comfortable, Compact) */
+.setting-row{display:grid;gap:10px;padding:14px;border:1px solid var(--line);border-radius:var(--radius-lg)}
+.setting-row strong{display:block;font-weight:600}
+.choices{display:grid;grid-auto-columns:1fr;grid-auto-flow:column;gap:4px;padding:4px;border-radius:calc(var(--radius) + 4px);background:var(--panel)}
+dialog.dlg .choices button{
+  display:inline-flex;
+  align-items:center;
+  justify-content:center;
+  gap:6px;
+  height:32px;
+  padding:0 10px;
+  border:1px solid transparent;
+  border-radius:var(--radius);
+  background:transparent;
+  color:var(--muted);
+  font-weight:600
+}
+dialog.dlg .choices button:hover:not(:disabled){background:transparent;color:var(--text);border-color:transparent}
+dialog.dlg .choices button[aria-checked="true"]{background:var(--card);border-color:var(--line-strong);color:var(--brand-ink)}
+.choices svg{width:16px;height:16px;fill:none;stroke:currentColor;stroke-width:2;stroke-linecap:round;stroke-linejoin:round}
+/* scrollbars: slim and always there, so a list that scrolls says so; faint at rest, clearer under the pointer, darkest while dragged
+   (WebKit/Blink styles only: scrollbar-width / scrollbar-color would bring back the hidden overlay bar) */
+::-webkit-scrollbar{width:6px;height:6px}
+::-webkit-scrollbar-track,::-webkit-scrollbar-corner{background:transparent}
+::-webkit-scrollbar-thumb{background:rgba(var(--hl),.1);border-radius:3px}
+:hover::-webkit-scrollbar-thumb{background:rgba(var(--hl),.28)}
+::-webkit-scrollbar-thumb:active{background:rgba(var(--hl),.4)}
+/* ==== the login page: the page's intro on the left, the login card on the right ==== */
+.login-page{position:fixed;inset:0;z-index:50;overflow-y:auto;background:radial-gradient(circle at 15% 10%,rgba(43,108,176,.18),transparent 45%),var(--bg);display:flex;flex-direction:column}
+.login-wordmark{display:flex;align-items:center;gap:10px;padding:20px 28px;font-weight:700;font-size:16px}
+.login-mark{display:grid;place-items:center;width:30px;height:30px;border-radius:var(--radius);background:var(--brand);color:#fff;font-size:15px}
+/* the login layout: a fixed distance under the wordmark (never centred in a tall window), the text and a 370px card */
+.login-wrap{display:grid;grid-template-columns:minmax(0,1fr) 370px;gap:48px;align-items:center;width:min(1100px,100%);margin:48px auto 0;padding:24px 28px 56px}
+.login-badge{
+  display:inline-block;
+  padding:4px 10px;
+  border-radius:999px;
+  background:rgba(43,108,176,.18);
+  color:var(--brand-ink);
+  font-size:11px;
+  font-weight:700;
+  letter-spacing:1px;
+  text-transform:uppercase
+}
+.login-intro h1{margin:16px 0;font-family:Georgia,"Times New Roman",serif;font-size:38px;font-weight:600;line-height:1.15}
+.login-intro>p{margin:0 0 28px;color:var(--muted);font-size:15px;max-width:520px}
+.login-features{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px}
+.login-feature{display:flex;align-items:flex-start;gap:12px;padding:14px 16px;border:1px solid var(--line);border-radius:var(--radius-lg);background:var(--card)}
+.login-feature strong{display:block;font-size:14px;font-weight:600}
+.login-feature p{margin:3px 0 0;color:var(--muted);font-size:13px;line-height:1.5}
+.feature-icon{flex:none;display:grid;place-items:center;width:34px;height:34px;border-radius:var(--radius);background:rgba(43,108,176,.18);color:var(--brand-ink)}
+.feature-icon svg,.login-input>svg{width:17px;height:17px;fill:none;stroke:currentColor;stroke-width:2;stroke-linecap:round;stroke-linejoin:round}
+.login-card{border:1px solid var(--line-strong);border-radius:var(--radius-lg);background:var(--card);box-shadow:0 20px 50px rgba(0,0,0,.45);overflow:hidden}
+.login-body{display:grid;gap:16px;padding:20px 26px 26px}
+.login-body .field{grid-template-columns:none;padding:0;border:0}
+.login-input{position:relative;display:flex;align-items:center}
+.login-input>svg{position:absolute;left:11px;z-index:1;color:var(--muted);pointer-events:none}    /* above the field's × wrap */
+.login-input input{width:100%;padding-left:36px}
+.login-input.pw-wrap input{padding-right:66px}
+.login-btn{width:100%;height:45px;margin-top:6px;border-radius:var(--radius);font-size:14px;border:none;background:var(--brand);color:#fff;font-weight:600}
+/* the login card: 45px fields and button with the 8px corners, 14px text; label 8px over its field, 16px between fields, 22px to the button */
+.login-card input{height:45px;border-radius:var(--radius);font-size:14px}
+.login-card .field{gap:8px}
+.login-card .field label{font-size:13px}
+.login-card .login-input>label{
+  position:absolute;
+  left:36px;
+  top:50%;
+  z-index:1;
+  transform:translateY(-50%);
+  font-size:14px;
+  font-weight:400;
+  color:var(--muted);
+  pointer-events:none;
+  transition:top .15s,font-size .15s
+}
+.login-card .login-input:has(input:focus,input:not(:placeholder-shown))>label{top:13px;font-size:11px;font-weight:600}
+.login-card .login-input input{height:50px;padding-top:16px}
+.login-card .login-input input::placeholder{color:transparent}
+.login-card .dlg-head{padding:16px 20px}
+.login-card .dlg-head h3{font-size:17px}
+.login-btn:hover:not(:disabled){background:#2c5282;border:none}
+@media (max-width:860px){
+.login-wrap{grid-template-columns:1fr;align-content:start;gap:24px;margin-top:16px;padding:8px 16px 32px}
+.login-features{display:none}
+.login-intro h1{font-size:28px}
+.login-wordmark{padding:16px}
+}
+/* ==== the page ==== */
+.wrap{max-width:1100px;margin:0 auto;padding:32px 20px 48px}
+header{display:flex;align-items:center;justify-content:space-between;gap:16px;flex-wrap:wrap;margin-bottom:18px}
+header>div:first-child{flex:1 1 auto;min-width:0}
+h1{margin:0;font-size:22px;font-weight:700}
+.actions{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+.page-ver{display:block;margin-top:2px;font-size:11px;font-weight:400;line-height:1.4;letter-spacing:0;color:var(--muted);opacity:.7}    /* the version, under the page name */
+.message{margin-bottom:18px;padding:12px 16px;border-radius:var(--radius);font-size:13px;background:rgba(248,113,113,.08);border:1px solid rgba(248,113,113,.25);color:var(--danger)}
+.loading{padding:18px 2px;color:var(--muted);font-size:13px}
+/* ==== tabs: one per topic, over a bottom line; the time range on the right for Requests and Errors ==== */
+.toolbar{display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap;margin-bottom:18px;border-bottom:1px solid var(--line)}
+.tabs{display:flex;gap:4px;overflow-x:auto;scrollbar-width:none}
+.tab{height:38px;padding:0 14px;border:none;border-bottom:2px solid transparent;border-radius:0;background:none;color:var(--muted);font-weight:600;white-space:nowrap}
+.tab:hover:not(:disabled){background:none;border-color:transparent;border-bottom-color:var(--line);color:var(--text)}
+.tab.active,.tab.active:hover:not(:disabled){color:var(--text);border-bottom-color:var(--accent)}
+/* ==== cards and tables: one look everywhere; the title in a grey band, plain column heads, thin row lines, a grey hover; an empty table keeps its heads and says "None" ==== */
+.card{background:var(--card);border:1px solid var(--line);border-radius:var(--radius-lg);overflow:hidden;margin-bottom:18px;min-width:0}
+.card-head{display:flex;align-items:center;justify-content:space-between;gap:12px;min-height:42px;padding:6px 16px;background:var(--panel);border-bottom:1px solid var(--line)}
+.card-head h2{margin:0;font-size:11px;font-weight:700;letter-spacing:1px;text-transform:uppercase;color:var(--muted)}
+.card-head .side{display:flex;align-items:center;gap:8px;color:var(--muted);font-size:12px}
+.card-scroll{overflow:auto;max-height:440px}
+.card-scroll th{position:sticky;top:0;z-index:1;background:var(--card)}    /* column heads stay while the rows scroll, in every table card */
+table{width:100%;border-collapse:separate;border-spacing:0;font-size:13px}
+th{
+  position:sticky;
+  top:0;
+  z-index:1;
+  padding:calc(var(--cell-y) + 1px) 16px;
+  text-align:left;
+  font-size:12px;
+  font-weight:600;
+  color:var(--text);
+  background:var(--card);
+  border-bottom:1px solid var(--line-strong);
+  white-space:nowrap
+}
+td{padding:var(--cell-y) 16px;border-bottom:1px solid var(--line);white-space:nowrap;max-width:420px;overflow:hidden;text-overflow:ellipsis}
+tbody tr:last-child td{border-bottom:none}
+tbody tr:hover{background:rgba(var(--hl),.03)}
+tbody td:first-child:not(.num):not(.key){font-weight:600}    /* the row's name, a little bolder; a number or an ID stays plain */
+tbody td.none,tbody td.none:first-child{max-width:none;white-space:normal;color:var(--muted);font-weight:400}
+th.key,td.key{width:1%;padding-right:28px;font-variant-numeric:tabular-nums}    /* a short ID before its name */
+.num{text-align:right;font-variant-numeric:tabular-nums}
+.mono{font-family:var(--mono);font-size:12px}
+.muted{color:var(--muted)}
+.bad{color:var(--danger)}
+.wrap-text{white-space:normal;overflow-wrap:anywhere;min-width:240px}
+.share{width:22%;min-width:110px}
+.bar{height:6px;border-radius:3px;background:rgba(var(--hl),.06);overflow:hidden}
+.bar span{display:block;height:100%;background:var(--accent)}
+.pill{display:inline-block;padding:1px 8px;border-radius:999px;font-size:11px;font-weight:600;background:rgba(var(--hl),.06);color:var(--muted)}
+.pill.ok{background:rgba(56,161,105,.15);color:var(--primary)}
+.pill.bad{background:rgba(248,113,113,.15);color:var(--danger)}
+.pill.warn{background:rgba(237,137,54,.15);color:var(--warn)}
+/* a value that opens its rows: the text colour, underlined */
+.link{color:var(--text);text-decoration:underline;text-decoration-thickness:1px;text-underline-offset:3px}
+tr[data-go]{cursor:pointer}
+tr[data-go]:hover .link,.tile[data-go]:hover .link{text-decoration-thickness:2px}
+.search{height:28px;width:200px}
+/* ==== key metrics: compact cards of one size, the label top left, the status top right, one line of value and one of detail (… and a hover title when long) ==== */
+.tiles{display:grid;grid-template-columns:repeat(var(--cols,4),minmax(0,1fr));gap:10px;padding:12px}    /* --cols: all in one row up to 6, else two even rows */
+.tile{display:flex;flex-direction:column;gap:2px;min-width:0;padding:10px 12px;border:1px solid var(--line);border-left:3px solid var(--line);border-radius:var(--radius-lg);background:var(--card)}
+.tile[data-go]{cursor:pointer}
+.tile .top{display:flex;align-items:center;justify-content:space-between;gap:6px}
+.tile .l,.tile .n,.tile .d{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.tile .l{font-size:12px;color:var(--muted)}
+.tile .n{margin-top:2px;font-size:18px;font-weight:700;line-height:1.2;font-variant-numeric:tabular-nums}
+.tile .d{min-height:16px;font-size:11px;color:var(--muted)}
+.st{flex:none;font-size:10.5px;font-weight:700;letter-spacing:.04em;text-transform:uppercase}
+.st.ok{color:var(--primary)}.st.watch{color:var(--warn)}.st.bad{color:var(--danger)}.st.info{color:var(--muted)}
+.tile.ok{border-left-color:var(--primary)}.tile.watch{border-left-color:var(--warn)}.tile.bad{border-left-color:var(--danger)}
+.scale{display:inline-flex;flex:none;border:1px solid var(--line-strong);border-radius:var(--radius);overflow:hidden;font-size:10px;font-weight:600;line-height:14px}
+.scale span{padding:0 5px;color:var(--muted);border-left:1px solid var(--line-strong)}.scale span:first-child{border-left:0}
+.scale span.on{color:#fff}.scale span.on.ok{background:var(--primary)}.scale span.on.watch{background:var(--warn)}.scale span.on.bad{background:var(--danger)}
+/* ==== layout: two balanced columns (one on a phone) ==== */
+.two{display:grid;grid-template-columns:1fr 1fr;gap:18px;margin-bottom:18px;align-items:start}
+/* a pair kept one height (Users created beside Roles): the chart grows into it, a long table scrolls inside under its fixed title */
+.two.even>.card{height:260px;display:flex;flex-direction:column}
+.two.even>.card>.card-head{flex:none}
+.two.even>.card>.card-scroll{flex:1;min-height:0;overflow-y:auto}
+.two.even>.card>.chart{flex:1;height:auto}
+.two>*{min-width:0}
+.two>.card{margin-bottom:0}
+@media (max-width:900px){.tiles{grid-template-columns:repeat(auto-fill,minmax(160px,1fr))}}
+@media (max-width:760px){.two{grid-template-columns:1fr}.share{display:none}.wrap{padding:20px 16px 40px}}
+/* ==== charts: a bar per time slot, its number always on top (upright when there is room, else turned), all its numbers in a tip by the pointer ==== */
+.chart{display:flex;align-items:flex-end;gap:2px;height:120px;padding:16px 16px 0}
+.chart .col{flex:1;min-width:2px;height:100%;display:flex;flex-direction:column;justify-content:flex-end}
+.chart .col:hover{background:rgba(var(--hl),.04)}
+.chart .ok{background:var(--accent);border-radius:2px 2px 0 0}
+.chart .err{background:var(--danger)}
+.seg{display:inline-flex;border:1px solid var(--line);border-radius:var(--radius);overflow:hidden}    /* a chart's Day / Week / Month: small tabs in its header */
+.seg button{height:24px;padding:0 9px;border:0;border-left:1px solid var(--line);border-radius:0;background:none;color:var(--muted);font-size:11px;font-weight:600}
+.seg button:first-child{border-left:0}
+.seg button[aria-pressed="true"]{background:rgba(var(--hl),.08);color:var(--text)}
+.seg button:hover:not(:disabled){background:rgba(var(--hl),.05);color:var(--text)}
+.chart{overflow-x:auto;overflow-y:hidden}    /* more bars than fit: scroll sideways, the card keeps its width (opens at the latest) */
+.chart .col{flex:1 0 26px}
+.chart.dense .col{flex-basis:12px}
+.chart .v{flex:none;margin-bottom:2px;font-size:10px;line-height:12px;color:var(--muted);text-align:center;white-space:nowrap;font-variant-numeric:tabular-nums;overflow:visible}
+.chart.dense .v{writing-mode:vertical-rl;transform:rotate(180deg);align-self:center;line-height:10px}
+.chart.dense{height:150px}
+.chart-tip{
+  position:fixed;
+  z-index:30;
+  pointer-events:none;
+  max-width:min(320px,calc(100vw - 16px));
+  padding:6px 9px;
+  border:1px solid var(--line-strong);
+  border-radius:var(--radius);
+  background:var(--panel);
+  color:var(--text);
+  font-size:12px;
+  line-height:1.4;
+  box-shadow:0 6px 20px rgba(0,0,0,.35)
+}
+.chart-tip strong{display:block;font-weight:600}
+.axis{display:flex;justify-content:space-between;padding:6px 16px 12px;color:var(--muted);font-size:11px}
+.chart-empty{padding:18px 16px;color:var(--muted);font-size:13px}
+.legend{display:flex;gap:14px;color:var(--muted);font-size:12px}
+.legend i{display:inline-block;width:8px;height:8px;border-radius:2px;margin-right:6px;vertical-align:middle}
+/* ==== users list: the rows behind a figure, in the dialog, a page at a time ==== */
+dialog.dlg:has(.list-box){width:min(900px,calc(100vw - 32px))}
+.list-box{display:grid;gap:10px;min-width:0}
+.list-scroll{overflow:auto;height:min(58vh,420px);border:1px solid var(--line);border-radius:var(--radius-lg)}
+.list-pager{display:flex;align-items:center;justify-content:space-between;gap:10px;color:var(--muted);font-size:12px}
+.list-pager .actions button{height:30px;padding:0 12px}
+</style>
+</head>
+<body>
+<div class="wrap">
+  <div id="appView" hidden>
+    <header>
+      <div>
+        <h1>Monitor<span class="page-ver"></span></h1>
+      </div>
+      <div class="actions">
+        <button type="button" id="refreshBtn" title="Read this view again from the server">Refresh</button>
+<div class="page-account">
+  <button type="button" class="primary" id="loginOpenBtn" hidden>Log in</button>
+  <div class="account" id="accountWrap" hidden>
+    <button type="button" class="avatar" id="accountBtn" data-tip="Account" aria-haspopup="true" aria-expanded="false" aria-label="Account menu"><span id="avatarText">?</span></button>
+    <div class="account-menu" id="accountMenu" role="menu" hidden>
+      <button type="button" class="account-item" id="profileBtn" role="menuitem">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="8" r="4"/><path d="M4 21a8 8 0 0 1 16 0"/></svg>My profile</button>
+      <button type="button" class="account-item" id="syncBtn" role="menuitem">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M20 7v5h-5M4 17v-5h5"/><path d="M6.1 7a7 7 0 0 1 11.6-1L20 9M4 15l2.3 3A7 7 0 0 0 17.9 17"/></svg>Sync</button>
+      <button type="button" class="account-item" id="settingsBtn" role="menuitem">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="3"/>
+          <path d="M19.4 15a1.7 1.7 0 0 0 .3 1.8l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.7 1.7 0 0 0-1.8-.3 1.7 1.7 0 0 0-1 1.5V21a2 2 0 1 1-4 0v-.1a1.7 1.7 0 0 0-1.1-1.5 1.7 1.7 0 0 0-1.8.3l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1a1.7 1.7 0 0 0 .3-1.8 1.7 1.7 0 0 0-1.5-1H3a2 2 0 1 1 0-4h.1a1.7 1.7 0 0 0 1.5-1.1 1.7 1.7 0 0 0-.3-1.8l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1a1.7 1.7 0 0 0 1.8.3H9a1.7 1.7 0 0 0 1-1.5V3a2 2 0 1 1 4 0v.1a1.7 1.7 0 0 0 1 1.5 1.7 1.7 0 0 0 1.8-.3l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.7 1.7 0 0 0-.3 1.8V9a1.7 1.7 0 0 0 1.5 1H21a2 2 0 1 1 0 4h-.1a1.7 1.7 0 0 0-1.5 1z"/></svg>Settings</button>
+      <button type="button" class="account-item danger-item" id="logoutBtn" role="menuitem">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M10 17l5-5-5-5"/><path d="M15 12H3"/><path d="M15 4h5v16h-5"/></svg>Logout</button>
+    </div>
+  </div>
+</div>
+      </div>
+    </header>
+    <div class="toolbar">
+      <nav class="tabs" id="tabs">
+        <button type="button" class="tab" data-tab="users">Users</button>
+        <button type="button" class="tab" data-tab="log_api">Log API</button>
+        <button type="button" class="tab" data-tab="database">Database</button>
+        <button type="button" class="tab" data-tab="memory">Memory</button>
+        <button type="button" class="tab" data-tab="app">App</button>
+      </nav>
+    </div>
+    <div class="message" id="error" hidden></div>
+    <div id="view"></div>
+  </div>
+</div>
+<!-- ==== the login page ==== -->
+<section class="login-page" id="loginPage" aria-labelledby="loginTitle" hidden>
+  <div class="login-wordmark"><span class="login-mark">E</span><span>Electron</span></div>
+  <div class="login-wrap">
+    <div class="login-intro">
+      <span class="login-badge">Monitor</span>
+      <h1>See how your server is doing</h1>
+      <p>Users, the API log, the database and the server itself, live.</p>
+      <div class="login-features" id="loginFeatures"></div>
+    </div>
+    <form class="login-card" id="loginForm" novalidate>
+      <div class="dlg-head"><div><h3 id="loginTitle">Login</h3><p class="dlg-sub" id="loginRole">For role 1 accounts</p></div></div>
+      <div class="login-body">
+        <div class="field">
+          <span class="login-input">
+            <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="7" r="4"/><path d="M4 21v-3a5 5 0 0 1 5-5h6a5 5 0 0 1 5 5v3"/></svg>
+            <input id="loginUsername" autocomplete="username" maxlength="120" placeholder=" ">
+            <label for="loginUsername">Username</label>
+          </span>
+        </div>
+        <div class="field">
+          <span class="login-input pw-wrap">
+            <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="4" y="10" width="16" height="11" rx="2"/><path d="M8 10V6a4 4 0 0 1 8 0v4"/></svg>
+            <input id="loginPassword" type="password" autocomplete="current-password" maxlength="200" placeholder=" ">
+            <label for="loginPassword">Password</label>
+            <button type="button" class="pw-eye" id="loginEye" aria-label="Show password" data-tip="Show password"></button>
+          </span>
+        </div>
+        <div class="error-box" id="loginError" hidden></div>
+        <button type="submit" class="login-btn" id="loginBtn">Login</button>
+      </div>
+    </form>
+  </div>
+</section>
+
+<dialog class="dlg" id="blockedDialog" aria-labelledby="blockedTitle">
+  <div class="dlg-head">
+    <div><h3 id="blockedTitle"></h3></div>
+    <button type="button" class="dlg-x" id="blockedClose" aria-label="Close" data-tip="Close"></button>
+  </div>
+  <div class="dlg-body"><p class="confirm-text" id="blockedText"></p></div>
+</dialog>
+<dialog class="dlg" id="pageDialog" aria-labelledby="pageTitle">
+  <div class="dlg-head">
+    <div><h3 id="pageTitle"></h3><p class="dlg-sub" id="pageSub" hidden></p></div>
+    <button type="button" class="dlg-x" id="pageClose" aria-label="Close" data-tip="Close"></button>
+  </div>
+  <div class="dlg-body" id="pageBody"></div>
+  <div class="dlg-actions" id="pageActions" hidden></div>
+</dialog>
+<dialog class="dlg" id="permissionsDialog" aria-labelledby="permissionsTitle">
+  <div class="dlg-head">
+    <div><h3 id="permissionsTitle">Permissions</h3><p class="dlg-sub" id="permissionsSub"></p></div>
+    <button type="button" class="dlg-x" id="permissionsClose" aria-label="Close" data-tip="Close"></button>
+  </div>
+  <div class="dlg-body" id="permissionsBody"></div>
+</dialog>
+<div class="toast" id="toast" role="status" aria-live="polite" popover="manual">
+  <span class="toast-icon" aria-hidden="true"></span>
+  <span class="toast-text"></span>
+  <button class="toast-close" id="toastClose" type="button" aria-label="Close" data-tip="Close">×</button>
+</div>
+<script>
+/* ==== page settings and the account block ==== */
+// Monitor needs a login of the root role and keeps no reference data (IndexedDB not used); Sync renews the login and the user.
+// The account block below stands alone (once copied from the API page); the login page is this page's own (PAGE.login).
+const ROOT_ROLE = 1;
+let SPEC = null;    // /openapi.json: the version, the profile's columns and the routes' names
+const specRoutes = () => Object.entries(SPEC?.paths || {})
+  .flatMap(([path, methods]) => Object.entries(methods)
+    .map(([method, operation]) => ({ id: operation["x-id"], key: `${method.toUpperCase()} ${path}`, operation })));
+const PAGE = { key: "monitor", hasLogin: true, idb: false,
+  permissionNames: () => Object.fromEntries(specRoutes().filter(route => route.id != null).map(route => [route.id, route.key])),
+  profileColumns: () => Object.keys(specRoutes().find(route => route.key === "PUT /my/profile-update")?.operation.requestBody?.content?.["application/json"]?.schema?.properties || {}),
+  login: () => loginShow(), onIn: () => { loginHide(); pageOpen() }, onOut: () => { $("appView").hidden = true; loginShow() } };
+// The account part of the page: the page sets PAGE just above this block and calls Page.start() last.
+// localStorage[PAGE.key] = {v, token, user, synced_at, tab, settings}; IndexedDB database PAGE.key, store "cache", records {name, user_id, saved_at, data}.
+// Logged in means a valid token object; the user comes from GET /my/profile and is checked on every sync;
+// Sync runs every 3 hours and from the account menu; logout ends the user's sessions on the server (POST /my/logout) and clears everything in every tab.
+// Without a login the page still works (the routes that need no token); PAGE.login opens its login (the runner of the login route).
+const Page = (() => {
+  const STORAGE_KEY = PAGE.key, STORAGE_VERSION = 1, IDB_STORE = "cache", IDB_VERSION = 2, SYNC_EVERY_MS = 3 * 3600 * 1000, LOGOUT_WAIT_MS = 5000;
+  const EXPIRED = "Your session has expired. Please log in again.";
+  const el = id => document.getElementById(id);
+  const esc = v => String(v ?? "").replace(/[&<>"']/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c]);
+  const dash = v => v == null || v === "" ? "-" : esc(v);
+  const nowSec = () => Math.floor(Date.now() / 1000);
+  const ICON = {
+    x: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="m6 6 12 12M18 6 6 18"/></svg>',
+    copy: '<svg viewBox="0 0 24 24" aria-hidden="true"><rect x="9" y="9" width="12" height="12" rx="2"/><path d="M5 15V5a2 2 0 0 1 2-2h10"/></svg>',
+    pencil: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 20h9"/><path d="M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4z"/></svg>',
+    eye: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7S2 12 2 12z"/><circle cx="12" cy="12" r="3"/></svg>',
+    eyeOff: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 3l18 18"/>'
+      + '<path d="M10.6 5.1A10.4 10.4 0 0 1 12 5c6.5 0 10 7 10 7a17.6 17.6 0 0 1-3.2 4.2M6.6 6.6C3.9 8.4 2 12 2 12s3.5 7 10 7a9.7 9.7 0 0 0 5.4-1.6"/><path d="M9.9 9.9a3 3 0 0 0 4.2 4.2"/></svg>',
+  };
+
+  /* -- storage -- */
+  const read = () => { try { const s = JSON.parse(localStorage.getItem(STORAGE_KEY) || "{}"); return s && s.v === STORAGE_VERSION ? s : {} } catch { return {} } };
+  // settings (the theme block's) are kept, even when chosen before login
+  const save = changes => {
+    try { localStorage.setItem(STORAGE_KEY, JSON.stringify({ ...read(), settings: JSON.parse(localStorage.getItem(STORAGE_KEY) || "{}")?.settings, ...changes, v: STORAGE_VERSION })) } catch {}
+  };
+  // the whole token object, valid, or logged out
+  const loginValid = token => !!token && typeof token.access_token === "string" && token.access_token !== ""
+    && typeof token.refresh_token === "string" && token.refresh_token !== ""
+    && Number.isFinite(token.access_token_expires_at) && Number.isFinite(token.refresh_token_expires_at)
+    && token.refresh_token_expires_at > nowSec();
+  // a deactivated account: Electron answers 403 "account deactivated" at login, at token refresh and on a write to the user's own row; the page logs out and says so
+  const ACCOUNT_REFUSED = { "account deactivated": "Your account is deactivated. Please contact your admin." };
+  const BLOCKED_TITLE = { [ACCOUNT_REFUSED["account deactivated"]]: "Account deactivated" };
+  let accountRefused = "";    // set by a refused request: every logout until the next login shows it, never "session expired"
+  const userBlock = user => !user ? "Your account could not be loaded." : user.deactivated_at ? ACCOUNT_REFUSED["account deactivated"] : "";
+
+  /* -- IndexedDB cache: big or slow reference data; a record saved for another user is ignored -- */
+  const idbOpen = () => new Promise((resolve, reject) => {
+    const q = indexedDB.open(STORAGE_KEY, IDB_VERSION);
+    q.onupgradeneeded = () => { const db = q.result; if (db.objectStoreNames.contains(IDB_STORE)) db.deleteObjectStore(IDB_STORE); db.createObjectStore(IDB_STORE, { keyPath: "name" }) };
+    q.onsuccess = () => resolve(q.result);
+    q.onerror = () => reject(q.error);
+  });
+  const idbRun = async (mode, work) => {
+    const db = await idbOpen();
+    try { return await new Promise((resolve, reject) => {
+      const q = work(db.transaction(IDB_STORE, mode).objectStore(IDB_STORE));
+      q.onsuccess = () => resolve(q.result);
+      q.onerror = () => reject(q.error)
+    }) }
+    finally { db.close() }
+  };
+  const cacheCount = async () => { if (!PAGE.idb) return 0; try { return await idbRun("readonly", s => s.count()) } catch { return 0 } };
+  const cacheClear = () => new Promise(resolve => { if (!PAGE.idb) return resolve(); const q = indexedDB.deleteDatabase(STORAGE_KEY); q.onsuccess = q.onerror = q.onblocked = () => resolve() });
+
+  /* -- toast and the one dialog every part of the page uses -- */
+  let toastTimer = null;
+  const toastClose = () => { clearTimeout(toastTimer); if (el("toast").matches(":popover-open")) el("toast").hidePopover() };
+  const toastWait = () => { clearTimeout(toastTimer); toastTimer = setTimeout(toastClose, 6000) };
+  // shown again each time, so it is the newest thing in the top layer (above a dialog opened since)
+  const toast = (text, isError = false) => {
+    const t = el("toast");
+    t.querySelector(".toast-text").textContent = text;
+    t.querySelector(".toast-icon").textContent = isError ? "!" : "✓";
+    t.classList.toggle("error", !!isError);
+    if (t.matches(":popover-open")) t.hidePopover();
+    t.showPopover();
+    toastWait()
+  };
+  el("toast").querySelector(".toast-close").addEventListener("click", toastClose);
+  el("toast").addEventListener("mouseenter", () => clearTimeout(toastTimer));
+  el("toast").addEventListener("mouseleave", () => { if (el("toast").matches(":popover-open")) toastWait() });
+  let dialogOn = {}, dialogLocked = false, formResolve = null;
+  // dialog({title, sub, body, actions, on: {buttonId: handler}}): a title, an optional subtitle, a body and actions only when there is something to do
+  // a × on the right of every editable text field on the page (login, dialogs, search, the page's own fields, added later too), shown while it has text: it empties
+  // the field and keeps the focus (always the field's last icon, a password field's eye just left of it; locked fields and text areas get none)
+  const inputClears = root => {
+    for (const input of root.querySelectorAll('input:not([type]),input[type="text"],input[type="email"],input[type="tel"],'
+      + 'input[type="url"],input[type="search"],input[type="number"],input[type="password"]')) {
+      // already has its own × (the API page's parameter rows)
+      if (input.disabled || input.readOnly || input.closest(".input-clear-wrap") || input.parentElement?.querySelector(":scope > .clear-input-btn")) continue;
+      const wrap = document.createElement("span"), button = document.createElement("button");
+      wrap.className = "input-clear-wrap";
+      input.replaceWith(wrap);
+      button.type = "button";
+      // a search box's × is red, the same on every page
+      button.className = input.type === "search" || /search|filter/i.test(`${input.placeholder} ${input.getAttribute("aria-label") || ""}`) ? "input-clear search" : "input-clear";
+      button.ariaLabel = "Clear";
+      button.innerHTML = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6l12 12M18 6 6 18"/></svg>';
+      wrap.append(input, button);
+      const show = () => { button.hidden = !input.value };
+      button.addEventListener("click", () => { input.value = ""; input.dispatchEvent(new Event("input", { bubbles: true })); input.focus() });
+      input.addEventListener("input", show);
+      input.addEventListener("focus", show);    // a value set by the page's code shows its × once the field is used
+      show();
+    }
+  };
+  inputClears(document.body);
+  new MutationObserver(changes => {
+    for (const change of changes) for (const node of change.addedNodes)
+      if (node.nodeType === 1 && !node.matches(".input-clear-wrap")) inputClears(node.matches("input") ? node.parentNode : node)
+  }).observe(document.body, { childList: true, subtree: true });
+  const dialog = ({ title, sub = "", body = "", actions = "", on = {} }) => {
+    formResolve?.(false);    // a form still waiting is answered "no" when the dialog shows something else
+    formResolve = null;
+    el("pageDialog").style.height = "";    // only My profile keeps a fixed height
+    el("pageTitle").textContent = title;
+    el("pageSub").textContent = sub;
+    el("pageSub").hidden = !sub;
+    el("pageBody").innerHTML = body + '<div class="error-box" id="pageError" hidden></div>';
+    inputClears(el("pageBody"));
+    el("pageActions").innerHTML = actions;
+    el("pageActions").hidden = !actions;
+    dialogOn = on;
+    if (!el("pageDialog").open) el("pageDialog").showModal();
+  };
+  const dialogClose = () => { if (el("pageDialog").open) el("pageDialog").close() };
+  const dialogError = text => { const e = el("pageError"); if (e) { e.textContent = text || ""; e.hidden = !text } };
+  const dialogLock = on => { dialogLocked = on; for (const b of el("pageDialog").querySelectorAll("button")) b.disabled = on };
+  // the row list of My profile, Sync and any record view: icon and label left, value right, one line between rows
+  const KV_ICONS = {
+    Gender: '<circle cx="12" cy="9" r="5"/><path d="M12 14v7M9 18h6"/>',
+    "Date of birth": '<rect x="3" y="5" width="18" height="16" rx="2"/><path d="M3 10h18M8 3v4M16 3v4"/>',
+    "Profile pic": '<rect x="3" y="3" width="18" height="18" rx="2"/><circle cx="9" cy="9" r="2"/><path d="m21 15-5-5L5 21"/>',
+    Website: '<circle cx="12" cy="12" r="9"/><path d="M3 12h18M12 3a14 14 0 0 1 0 18M12 3a14 14 0 0 0 0 18"/>',
+    Address: '<path d="M12 21s-7-6.2-7-11a7 7 0 0 1 14 0c0 4.8-7 11-7 11Z"/><circle cx="12" cy="10" r="2.5"/>',
+    State: '<path d="m3 6 6-3 6 3 6-3v15l-6 3-6-3-6 3z"/><path d="M9 3v15M15 6v15"/>',
+    "Postal code": '<path d="M4 7h16v12H4z"/><path d="M8 11h8M8 15h5"/>',
+    Language: '<path d="M4 5h8M8 3v2M6 5c0 4 3 7 6 8M10 5c-1 4-4 7-6 8"/><path d="m13 21 4-9 4 9M14.5 18h5"/>',
+    "Time zone": '<circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/>',
+    Currency: '<circle cx="12" cy="12" r="9"/><path d="M15 9.5a3 3 0 0 0-3-1.5c-1.7 0-3 .9-3 2s1.3 1.8 3 2 3 .9 3 2-1.3 2-3 2a3 3 0 0 1-3-1.5M12 6v2M12 16v2"/>',
+    X: '<path d="M10 14a5 5 0 0 0 7 0l3-3a5 5 0 0 0-7-7l-1 1"/><path d="M14 10a5 5 0 0 0-7 0l-3 3a5 5 0 0 0 7 7l1-1"/>',
+    LinkedIn: '<path d="M10 14a5 5 0 0 0 7 0l3-3a5 5 0 0 0-7-7l-1 1"/><path d="M14 10a5 5 0 0 0-7 0l-3 3a5 5 0 0 0 7 7l1-1"/>',
+    Facebook: '<path d="M10 14a5 5 0 0 0 7 0l3-3a5 5 0 0 0-7-7l-1 1"/><path d="M14 10a5 5 0 0 0-7 0l-3 3a5 5 0 0 0 7 7l1-1"/>',
+    Instagram: '<path d="M10 14a5 5 0 0 0 7 0l3-3a5 5 0 0 0-7-7l-1 1"/><path d="M14 10a5 5 0 0 0-7 0l-3 3a5 5 0 0 0 7 7l1-1"/>',
+    GitHub: '<path d="M10 14a5 5 0 0 0 7 0l3-3a5 5 0 0 0-7-7l-1 1"/><path d="M14 10a5 5 0 0 0-7 0l-3 3a5 5 0 0 0 7 7l1-1"/>',
+    YouTube: '<path d="M10 14a5 5 0 0 0 7 0l3-3a5 5 0 0 0-7-7l-1 1"/><path d="M14 10a5 5 0 0 0-7 0l-3 3a5 5 0 0 0 7 7l1-1"/>',
+    Behance: '<path d="M10 14a5 5 0 0 0 7 0l3-3a5 5 0 0 0-7-7l-1 1"/><path d="M14 10a5 5 0 0 0-7 0l-3 3a5 5 0 0 0 7 7l1-1"/>',
+    Name: '<circle cx="12" cy="8" r="4"/><path d="M4 21a8 8 0 0 1 16 0"/>',
+    Username: '<circle cx="12" cy="12" r="4"/><path d="M16 12v1.5a2.5 2.5 0 0 0 5 0V12a9 9 0 1 0-3.5 7.1"/>',
+    Email: '<rect x="3" y="5" width="18" height="14" rx="2"/><path d="m3 7 9 6 9-6"/>',
+    Mobile: '<rect x="7" y="2" width="10" height="20" rx="2"/><path d="M11 18h2"/>',
+    Created: '<rect x="3" y="5" width="18" height="16" rx="2"/><path d="M16 3v4M8 3v4M3 11h18"/>',
+    "Job title": '<rect x="3" y="7" width="18" height="13" rx="2"/><path d="M9 7V5a2 2 0 0 1 2-2h2a2 2 0 0 1 2 2v2M3 13h18"/>',
+    City: '<path d="M12 21s-7-6.2-7-11a7 7 0 0 1 14 0c0 4.8-7 11-7 11Z"/><circle cx="12" cy="10" r="2.5"/>',
+    Country: '<circle cx="12" cy="12" r="9"/><path d="M3 12h18M12 3a14 14 0 0 1 0 18M12 3a14 14 0 0 0 0 18"/>',
+    About: '<path d="M4 6h16M4 11h16M4 16h10"/>',
+    Role: '<path d="M12 3 5 6v5c0 4.5 3 8.3 7 10 4-1.7 7-5.5 7-10V6l-7-3Z"/>',
+    Permissions: '<circle cx="8" cy="15" r="4"/><path d="m11 12 9-9M17 6l3 3M14 9l2 2"/>',
+    ID: '<path d="M5 9h14M5 15h14M10 4 8 20M16 4l-2 16"/>',
+    Password: '<rect x="4" y="11" width="16" height="10" rx="2"/><path d="M8 11V7a4 4 0 0 1 8 0v4"/>',
+    "Local storage": '<rect x="3" y="13" width="18" height="7" rx="2"/><path d="M5 13 7.5 5h9L19 13"/><path d="M7 16.5h.01"/>',
+    IndexedDB: '<ellipse cx="12" cy="5.5" rx="7" ry="2.5"/><path d="M5 5.5v13c0 1.4 3.1 2.5 7 2.5s7-1.1 7-2.5v-13"/><path d="M5 12c0 1.4 3.1 2.5 7 2.5s7-1.1 7-2.5"/>'
+  };
+  const kv = rows => `<div class="kv">${rows.map(([label, html]) => `<div class="kv-row">`
+    + `<span class="kv-label">${KV_ICONS[label] ? `<svg viewBox="0 0 24 24" aria-hidden="true">${KV_ICONS[label]}</svg>` : ""}${esc(label)}</span>`
+    + `<span class="kv-value">${html}</span></div>`).join("")}</div>`;
+  const eyeToggle = (input, button) => {
+    const draw = () => { const shown = input.type === "text"; button.innerHTML = shown ? ICON.eyeOff : ICON.eye; button.ariaLabel = shown ? "Hide password" : "Show password" };
+    button.addEventListener("click", () => { input.type = input.type === "password" ? "text" : "password"; draw(); input.focus() });
+    draw();
+  };
+
+  /* -- requests: the token as Bearer; a 401 renews the token once and retries -- */
+  let refreshing = null;
+  // true: a valid new token is saved; false: the refresh token expired or was refused (log out); null: the server could not be reached (keep the token, try later)
+  const tokenRefresh = () => refreshing ||= (async () => {
+    const token = read().token;
+    if (!loginValid(token)) return false;
+    try {
+      const response = await fetch("/token-refresh", { method: "POST", headers: { Authorization: `Bearer ${token.refresh_token}` } });
+      const body = await response.json().catch(() => ({}));
+      if (response.ok && body.status === 1) { if (!loginValid(body.message)) return false; save({ token: body.message }); return true }
+      if (response.status === 403) accountRefused = ACCOUNT_REFUSED[body.message] || accountRefused;
+      return response.status === 401 || response.status === 403 ? false : null;
+    } catch { return null }
+  })().finally(() => { refreshing = null });
+  const request = async (path, options = {}, retry = true) => {
+    let token = read().token;
+    if (loginValid(token) && token.access_token_expires_at - nowSec() <= 30) {
+      if (await tokenRefresh() === false) { logOut(EXPIRED); throw Object.assign(new Error(EXPIRED), { status: 401 }) }
+      token = read().token
+    }
+    const json = typeof options.body === "string";
+    const headers = { ...(json ? { "Content-Type": "application/json" } : {}), ...(options.headers || {}), ...(loginValid(token) ? { Authorization: `Bearer ${token.access_token}` } : {}) };
+    const response = await fetch(path, { ...options, headers });
+    if (response.status === 403 && loginValid(token)) {
+      const refused = ACCOUNT_REFUSED[(await response.clone().json().catch(() => ({}))).message];
+      if (refused) { accountRefused = refused; logOut(); throw Object.assign(new Error(refused), { status: 403 }) }
+    }
+    if (response.status === 401 && retry && loginValid(token)) {
+      const renewed = await tokenRefresh();
+      if (renewed) return request(path, options, false);
+      if (renewed === false) logOut(EXPIRED);
+    }
+    return response;
+  };
+  // Electron's answer {status: 1, message}: the message, or an Error with the server's text and .status
+  const api = async (path, options = {}) => {
+    const response = await request(path, options);
+    const body = await response.json().catch(() => ({}));
+    if (!response.ok || body.status !== 1) throw Object.assign(new Error(typeof body.message === "string" ? body.message : `HTTP ${response.status}`), { status: response.status });
+    return body.message;
+  };
+
+  /* -- session -- */
+  const loggedIn = () => !el("accountWrap").hidden;
+  // the user (GET /my/profile) into "user": on login, when missing and on every sync; false when the user may not use the page (logged out)
+  const profileLoad = async (force = false) => {
+    if (!loginValid(read().token)) return false;
+    if (force || !read().user) {
+      try { save({ user: await api("/my/profile") }) }
+      catch (error) { if (error.status === 401 || error.status === 403) { logOut(EXPIRED); return false } }    // offline: keep the saved user
+    }
+    const block = userBlock(read().user);
+    if (block) { if (BLOCKED_TITLE[block]) accountRefused = block; logOut(block); return false }
+    renderAccount();
+    return true;
+  };
+  // sync: new token, the user, then the page's data (PAGE.refresh); synced_at when it finishes. step(i) names the step for the Sync dialog
+  const syncSteps = () => ["Renewing login…", "Loading your profile…", ...(PAGE.refresh ? ["Downloading data…"] : [])];
+  // the page's data, one download at a time (a page with no cache yet calls it too): PAGE.refresh, then synced_at, then PAGE.onSynced
+  // sessionId changes at every logout, so a download that finishes after one saves nothing
+  let dataSyncing = null, sessionId = 0;
+  const syncData = (step = () => {}) => dataSyncing ||= (async () => {
+    const session = sessionId;
+    if (PAGE.refresh) { step(2); await PAGE.refresh() }
+    if (session !== sessionId) return;
+    save({ synced_at: Date.now() });
+    PAGE.onSynced?.()
+  })().finally(() => { dataSyncing = null });
+  const syncRun = async (step = () => {}) => {
+    step(0);
+    if (await tokenRefresh() === false) { logOut(EXPIRED); return false }
+    step(1);
+    if (!await profileLoad(true)) return false;
+    await syncData(step);
+    return true;
+  };
+  // 5 minutes or less left on the access token: renew it now (refused → logged out); false when logged out
+  const tokenFresh = async () => {
+    const token = read().token;
+    if (!loginValid(token)) { if (token) logOut(EXPIRED); return false }
+    if (token.access_token_expires_at - nowSec() <= 300 && await tokenRefresh() === false) { logOut(EXPIRED); return false }
+    return true;
+  };
+  // on open, every minute and when the tab comes back: a valid, fresh token; then the user, then a sync when synced_at is 3 hours old
+  const sessionCheck = async () => {
+    if (!read().token || !loggedIn()) return;
+    if (!await tokenFresh()) return;
+    if (!await profileLoad()) return;
+    if (Date.now() - (read().synced_at || 0) > SYNC_EVERY_MS) syncRun().catch(() => {});
+  };
+  // a token object from a login: check it, then the user, then the first sync, then the page
+  const signIn = async token => {
+    if (!loginValid(token)) throw new Error("The server sent an incomplete login. Please try again.");
+    accountRefused = "";
+    save({ token, user: null, synced_at: 0 });
+    let user;
+    try { user = await api("/my/profile") } catch (error) { forgetAll(); throw error }
+    const block = userBlock(user);
+    if (block) { forgetAll(); throw new Error(block) }
+    save({ user });
+    showIn();
+  };
+  const forgetAll = () => { try { localStorage.removeItem(STORAGE_KEY) } catch {} window.pageSettings?.apply(); cacheClear() };    // the settings go too: back on the defaults
+  // logout and every forced logout: forget the key and the cache, close dialogs, show the login with a plain sentence
+  // a blocked account (refused by Electron, or its profile deactivated): logged out, then the "Account deactivated" dialog until OK
+  const logOut = (message = "") => { sessionId++; forgetAll(); const refused = accountRefused; showOut(refused ? "" : message); if (refused) blockedShow(refused) };
+  const blockedShow = text => {
+    el("blockedTitle").textContent = BLOCKED_TITLE[text] || "Account blocked";
+    el("blockedText").textContent = text;
+    if (!el("blockedDialog").open) el("blockedDialog").showModal();
+    el("blockedClose").focus()
+  };
+  const initials = name => {
+    const words = String(name || "").split("@")[0].split(/[\s._-]+/).filter(Boolean);
+    return (words.length > 1 ? words[0][0] + words[1][0] : (words[0] || "?").slice(0, 2)).toUpperCase();
+  };
+  const renderAccount = () => { const u = read().user || {}; el("avatarText").textContent = initials(u.username || u.email) };
+  const showIn = () => {
+    el("loginOpenBtn").hidden = true;
+    el("accountWrap").hidden = false;
+    renderAccount();
+    PAGE.onIn?.(read().user);
+    if (!read().synced_at) syncData().catch(() => {});    // the first sync after a login: the token is new, so only the page's data
+  };
+  const showOut = message => {
+    menuToggle(false);
+    for (const d of document.querySelectorAll("dialog[open]")) d.close();
+    el("accountWrap").hidden = true;
+    el("loginOpenBtn").hidden = !PAGE.hasLogin;
+    PAGE.onOut?.(message);
+    if (message) loginOpen(message);
+  };
+
+  /* -- login: the page's own (API: the runner of the login route), with the reason when the page logged the user out -- */
+  const loginOpen = (message = "") => {
+    if (message) toast(message, true);
+    PAGE.login();
+  };
+
+  /* -- account menu: My profile, Sync, Settings, Logout -- */
+  const menuToggle = open => { const isOpen = open ?? el("accountMenu").hidden; el("accountMenu").hidden = !isOpen; el("accountBtn").setAttribute("aria-expanded", String(isOpen)) };
+  const roleText = role => role == null ? "-" : esc(String(role));    // the role's number, as users.role stores it
+  // the route ids as stored, comma separated ("136, 137"); "None" when there are none: a user tells the developer the numbers, the labels are in the backend
+  // Permissions: users.permissions as it is stored, for every user alike: how many, and an eye that lists them
+  // (ID and Name, the name being the route with that id from PAGE.permissionNames, "-" without one; "No permissions." when the list is empty)
+  const permissionsCell = u => {
+    const ids = Array.isArray(u.permissions) ? u.permissions : [];
+    return `<span class="cell"><span>${ids.length}</span>`
+      + `<button type="button" class="kv-btn permissions-open" data-user="${esc(String(u.id))}" data-permissions="${esc(ids.join(","))}"`
+        + ` aria-label="Show permissions" data-tip="Show permissions">${ICON.eye}</button></span>`
+  };
+  const permissionsOpen = button => {
+    const names = PAGE.permissionNames?.() || {}, ids = button.dataset.permissions.split(",").filter(Boolean).map(Number).sort((x, y) => x - y);
+    el("permissionsSub").textContent = `ID ${button.dataset.user}`;
+    el("permissionsBody").innerHTML = !ids.length ? '<p class="confirm-text">No permissions.</p>'
+      : `<table class="permissions-table"><thead><tr><th>ID</th><th>Name</th></tr></thead><tbody>`
+        + `${ids.map(id => `<tr><td>${id}</td><td>${esc(names[id] ?? "-")}</td></tr>`).join("")}</tbody></table>`;
+    el("permissionsDialog").showModal();
+  };
+  const usernameCell = (u, more = "") => u.username
+    ? `<span class="cell"><span>${esc(u.username)}</span>`
+      + `<button type="button" class="kv-btn" data-copy="${esc(u.username)}" aria-label="Copy username">${ICON.copy}</button>${more}</span>`
+    : "-";
+  // the users id: a user tells an admin this one
+  const idCell = u => u.id != null
+    ? `<span class="cell"><span>${esc(String(u.id))}</span>`
+      + `<button type="button" class="kv-btn" data-copy="${esc(String(u.id))}" data-copy-label="ID" aria-label="Copy ID">${ICON.copy}</button></span>`
+    : "-";
+  // My profile is the whole user, in the users row's order, in four cards: Account (ID, Created: fixed), Login details (Username, Password), Access (Role, Permissions: set by
+  // an admin) and Profile (the columns below). Only two things change, each from the pencil in its own card: the password (Update password) and the Profile columns (Edit profile).
+  // a caption (and its card's pencil) over its own card
+  const profileGroup = (title, rows, action = "") => `<div class="kv-section"><div class="kv-group-head"><p class="kv-group">${title}</p>${action}</div>${kv(rows)}</div>`;
+  const profileHead = u => profileGroup("Identity", [["ID", idCell(u)], ["Created", createdCell(u.created_at)]])
+    + profileGroup("Access", [["Role", roleText(u.role)], ["Permissions", permissionsCell(u)]])
+    + '</div><div class="pf-pane" id="pfLogin">'    // the Login tab
+    + profileGroup("Login details", [
+      ["Username", usernameCell(u, `<button type="button" class="kv-btn" id="usernameEdit" aria-label="Change username" data-tip="Change username">${ICON.pencil}</button>`)],
+      ["Password", `<span class="cell"><span>••••••••</span>`
+        + `<button type="button" class="kv-btn" id="passwordEdit" aria-label="Change password" data-tip="Change password">${ICON.pencil}</button></span>`]]);
+  // Profile: the users columns a user changes, as the server lists them (the fields of PUT /my/profile-update, from PAGE.profileColumns): [card, [[column, label, max length]]].
+  // The card has its own pencil; Save sends only what changed, and the route answers the row as it is now.
+  const PROFILE_LENGTH_MAX = 200;
+  const profileCards = () => [["Profile", (PAGE.profileColumns?.() || []).map(key => [key, key[0].toUpperCase() + key.slice(1).replace(/_/g, " "), PROFILE_LENGTH_MAX])]];
+  const PROFILE_CHECK = {
+    email: [/^[^\s@]+@[^\s@]+\.[^\s@]+$/, "Email must look like name@example.com"],
+    mobile: [/^\+?[0-9][0-9 -]{5,19}$/, "Mobile must be 6-20 digits (spaces, dashes and a leading + allowed)"]
+  };
+  const profileValue = (key, kind, u) => dash(u[key]);
+  const createdCell = iso => {
+    if (!iso) return "-";
+    const days = Math.floor((new Date().setHours(0, 0, 0, 0) - new Date(iso).setHours(0, 0, 0, 0)) / 864e5);
+    return `<span title="${esc(new Date(iso).toLocaleString())}">${days <= 0 ? "Today" : days === 1 ? "Yesterday" : `${days} days ago`}</span>`
+  };
+  // My profile in three tabs: Login (Login details), Account (Identity, Access) and Profile (the editable cards, which a project may add to).
+  // The dialog keeps the Account tab's height on all, so switching never resizes it; a long Profile scrolls inside.
+  const profileOpen = (tab = "login") => {
+    const u = read().user || {}, on = {
+      usernameEdit: usernameOpen, passwordEdit: passwordOpen,
+      pfTabAccount: () => profileTab("account"), pfTabLogin: () => profileTab("login"), pfTabProfile: () => profileTab("profile")
+    };
+    const cards = profileCards().map(([card, fields], i) => {
+      on[`profileEdit${i}`] = () => profileEditOpen(i);
+      return profileGroup(card, fields.map(([key, label, kind]) => [label, profileValue(key, kind, u)]),
+        `<button type="button" class="kv-btn" id="profileEdit${i}" aria-label="Edit ${card.toLowerCase()}" data-tip="Edit ${card.toLowerCase()}">${ICON.pencil}</button>`)
+    }).join("");
+    dialog({ title: "My profile",
+      body: `<div class="pf-tabs" role="tablist">`
+        + `<button type="button" role="tab" id="pfTabLogin">Login</button>`
+        + `<button type="button" role="tab" id="pfTabAccount">Account</button>`
+        + `<button type="button" role="tab" id="pfTabProfile">Profile</button></div>`
+        + `<div class="pf-pane" id="pfAccount">${profileHead(u)}</div>`
+        + `<div class="pf-pane" id="pfProfile">${cards}</div>`,
+      on });
+    profileTab("account"); el("pageDialog").style.height = `${el("pageDialog").offsetHeight}px`;    // the Account tab's height, for all
+    profileTab(tab);
+  };
+  const profileTab = tab => {
+    for (const [name, pane, button] of [["account", "pfAccount", "pfTabAccount"], ["login", "pfLogin", "pfTabLogin"], ["profile", "pfProfile", "pfTabProfile"]]) {
+      el(pane).hidden = name !== tab; el(button).setAttribute("aria-selected", String(name === tab));
+    }
+  };
+  // one card's fields in their own dialog, each value an input (the label stays on the left); Cancel and Save return to the Profile tab
+  const profileField = (key, label, kind, value) => `<input class="kv-input" id="pf-${key}" aria-label="${label}" maxlength="${kind}"`
+    + ` value="${esc(value ?? "")}"${key === "email" ? ' type="email"' : key === "mobile" ? ' type="tel"' : ""}>`;
+  const profileEditOpen = i => {
+    const u = read().user || {}, [card, fields] = profileCards()[i];
+    dialog({ title: `Edit ${card.toLowerCase()}`,
+      body: kv(fields.map(([key, label, kind]) => [label, profileField(key, label, kind, u[key])])),
+      actions: '<button type="button" id="profileCancel">Cancel</button><button type="button" class="primary" id="profileSave">Save</button>',
+      on: { profileCancel: () => profileOpen("profile"), profileSave: () => profileSaveRun(i) } });
+    el(`pf-${fields[0][0]}`).focus();
+  };
+  const profileSaveRun = async i => {
+    const u = read().user || {}, changes = {};
+    for (const [key] of profileCards()[i][1]) { const raw = el(`pf-${key}`).value.trim(), value = raw === "" ? null : raw; if (value !== (u[key] ?? null)) changes[key] = value }
+    const failed = Object.entries(changes).find(([key, value]) => value && PROFILE_CHECK[key] && !PROFILE_CHECK[key][0].test(value));
+    if (failed) return dialogError(PROFILE_CHECK[failed[0]][1]);
+    if (!Object.keys(changes).length) { profileOpen("profile"); return toast("No changes") }
+    el("profileSave").disabled = true;
+    try { save({ user: await api("/my/profile-update", { method: "PUT", body: JSON.stringify(changes) }) }); showIn(); profileOpen("profile"); toast("Profile updated") }
+    catch (failure) { dialogError(failure.message); if (el("profileSave")) el("profileSave").disabled = false }
+  };
+  // Update username: the login name, its own action (PUT /my/username-update, which answers the row as it is now); the server's rules decide (lowercase, not taken in the role)
+  const usernameOpen = () => {
+    dialog({ title: "Update username",
+      body: `<div class="field"><label for="unNew">New username</label>`
+        + `<input id="unNew" type="text" autocomplete="username" maxlength="${PROFILE_LENGTH_MAX}" value="${esc((read().user || {}).username || "")}"></div>`
+        + `<p class="field-help">You log in with it from now on.</p>`,
+      actions: '<button type="button" id="unCancel">Cancel</button><button type="button" class="primary" id="unSave">Update username</button>',
+      on: { unCancel: () => profileOpen("login"), unSave: usernameSave } });
+    el("unNew").focus();
+  };
+  const usernameSave = async () => {
+    const value = el("unNew").value.trim();
+    if (!value) return dialogError("Enter a username");
+    if (value === (read().user || {}).username) return profileOpen("login");
+    el("unSave").disabled = true;
+    try { save({ user: await api("/my/username-update", { method: "PUT", body: JSON.stringify({ username: value }) }) }); showIn(); profileOpen("login"); toast("Username updated") }
+    catch (failure) { dialogError(failure.message); if (el("unSave")) el("unSave").disabled = false }
+  };
+  // Update password: the new one twice, 8-200 characters (PUT /my/password-update, which answers a new token pair: every older refresh token stops working)
+  const passwordOpen = () => {
+    dialog({ title: "Update password",
+      body: '<div class="field"><label for="pwNew">New password</label>'
+        + '<span class="pw-wrap"><input id="pwNew" type="password" autocomplete="new-password" maxlength="200">'
+          + '<button type="button" class="pw-eye" id="pwNewEye" aria-label="Show password" data-tip="Show password"></button></span></div>'
+        + '<div class="field"><label for="pwConfirm">Confirm new password</label>'
+        + '<span class="pw-wrap"><input id="pwConfirm" type="password" autocomplete="new-password" maxlength="200">'
+          + '<button type="button" class="pw-eye" id="pwConfirmEye" aria-label="Show password" data-tip="Show password"></button></span></div>'
+        + '<p class="field-help">8–200 characters.</p>',
+      actions: '<button type="button" id="pwCancel">Cancel</button><button type="button" class="primary" id="pwSave">Update password</button>',
+      on: { pwCancel: () => profileOpen("login"), pwSave: passwordSave } });
+    eyeToggle(el("pwNew"), el("pwNewEye")); eyeToggle(el("pwConfirm"), el("pwConfirmEye"));
+    el("pwNew").focus();
+  };
+  const passwordSave = async () => {
+    const value = el("pwNew").value, error = value.length < 8 || value.length > 200 ? "Use 8–200 characters" : value !== el("pwConfirm").value ? "Passwords don't match" : "";
+    if (error) return dialogError(error);
+    el("pwSave").disabled = true;
+    try {
+      const token = await api("/my/password-update", { method: "PUT", body: JSON.stringify({ password: value }) });
+      if (loginValid(token)) save({ token });
+      profileOpen("login");
+      toast("Password updated")
+    }
+    catch (failure) { dialogError(failure.message); if (el("pwSave")) el("pwSave").disabled = false }
+  };
+  const logoutOpen = () => dialog({ title: "Logout?",
+    body: '<p class="confirm-text">Are you sure you want to logout?</p>',
+    actions: '<button type="button" id="logoutCancel">Cancel</button><button type="button" class="primary" id="logoutConfirm">Logout</button>',
+    on: { logoutCancel: dialogClose, logoutConfirm: logoutRun }
+  });
+  // the user's own logout: the server is told first (POST /my/logout ends every token made before, so a copied token stops too), then the page forgets its own.
+  // An answer that does not come within LOGOUT_WAIT_MS, or a refusal, never keeps the user logged in here
+  const logoutRun = async () => {
+    const token = read().token;
+    dialogLock(true);
+    if (loginValid(token)) await fetch("/my/logout", { method: "POST", headers: { Authorization: `Bearer ${token.access_token}` }, signal: AbortSignal.timeout(LOGOUT_WAIT_MS) }).catch(() => {});
+    dialogLock(false);
+    logOut("");
+  };
+
+  /* -- Settings: one row per setting, each a choice of a few options, applied at once and saved in this page's localStorage key ("settings", removed at logout) -- */
+  // Theme: Dark (the default), Light, or System (the computer's mode); Density: Comfortable (the default) or Compact. The theme block applies them.
+  const SETTINGS = [
+    { key: "theme", label: "Theme", options: [
+      ["dark", "Dark", '<path d="M21 12.8A9 9 0 1 1 11.2 3a7 7 0 0 0 9.8 9.8z"/>'],
+      ["light", "Light", '<circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.9 4.9l1.4 1.4M17.7 17.7l1.4 1.4M2 12h2M20 12h2M4.9 19.1l1.4-1.4M17.7 6.3l1.4-1.4"/>'],
+      ["system", "System", '<rect x="3" y="4" width="18" height="12" rx="2"/><path d="M8 20h8M12 16v4"/>']
+    ] },
+    { key: "density", label: "Density", options: [["comfortable", "Comfortable", '<path d="M4 6h16M4 12h16M4 18h16"/>'], ["compact", "Compact", '<path d="M4 5h16M4 9h16M4 13h16M4 17h16"/>']] },
+  ];
+  const settingValue = setting => window.pageSettings.get(setting.key, setting.options.map(([option]) => option));
+  const settingsDraw = () => {
+    for (const b of el("pageDialog").querySelectorAll("[data-option]"))
+      b.setAttribute("aria-checked", String(settingValue(SETTINGS[b.dataset.setting]) === b.dataset.option))
+  };
+  const settingChoose = (setting, option) => { window.pageSettings.set(setting.key, option); settingsDraw() };
+  const settingsOpen = () => {
+    dialog({ title: "Settings",
+      body: SETTINGS.map((setting, index) => `<div class="setting-row"><div><strong id="setting-${setting.key}">${setting.label}</strong></div>`
+        + `<div class="choices" role="radiogroup" aria-labelledby="setting-${setting.key}">`
+        + `${setting.options.map(([option, label, icon]) => `<button type="button" role="radio" data-setting="${index}" data-option="${option}">`
+          + `<svg viewBox="0 0 24 24" aria-hidden="true">${icon}</svg>${label}</button>`).join("")}`
+        + `</div></div>`).join(""),
+    });
+    settingsDraw();
+    el("pageDialog").querySelector('[aria-checked="true"]')?.focus();
+  };
+
+  /* -- Sync dialog: what this page keeps and when it last downloaded; Sync now runs the whole sync -- */
+  const agoText = ms => {
+    const s = Math.max(0, Math.round((Date.now() - ms) / 1000));
+    if (s < 60) return "just now";
+    for (const [size, unit] of [[31536000, "yr"], [2592000, "mo"], [86400, "day"], [3600, "hr"], [60, "min"]]) if (s >= size) {
+      const n = Math.floor(s / size);
+      return `${n} ${unit === "day" && n !== 1 ? "days" : unit} ago`
+    }
+  };
+  const usedText = n => n ? `Used, ${n} item${n === 1 ? "" : "s"}` : "Not used";
+  const syncOpen = async () => {
+    const store = read(), local = Object.keys(store).length, records = await cacheCount();
+    dialog({ title: "Sync", sub: `${store.synced_at ? `Last synced ${agoText(store.synced_at)}` : "Never synced"}`,
+      body: kv([["Local storage", usedText(local)], ["IndexedDB", usedText(records)]])
+      + '<div class="sync-progress" id="syncProgress" hidden><div class="sync-fill" id="syncFill"></div></div>'
+        + '<p class="sync-status" id="syncStatus" role="status"></p>',
+      actions: '<button type="button" class="primary" id="syncNow">Sync now</button>',
+      on: { syncNow } });
+  };
+  const syncNow = async () => {
+    const steps = syncSteps();
+    const step = i => {
+      if (!el("syncStatus")) return;
+      el("syncStatus").textContent = `${steps[i]} (${i + 1} of ${steps.length})`;
+      el("syncFill").style.width = `${Math.round(i / steps.length * 100)}%`
+    };
+    el("syncStatus").classList.remove("error");
+    el("syncProgress").hidden = false;
+    dialogLock(true);
+    let ok = false;
+    try { ok = await syncRun(step) } catch { ok = false }
+    dialogLock(false);
+    if (!el("pageDialog").open || el("pageTitle").textContent !== "Sync") return;
+    await syncOpen();
+    el("syncStatus").textContent = ok ? "Everything is up to date." : "Sync failed. Please try again.";
+    el("syncStatus").classList.toggle("error", !ok);
+  };
+
+  /* -- start: wire the parts, then open logged in (a valid token) or logged out -- */
+  const start = () => {
+    el("accountBtn").addEventListener("click", e => { e.stopPropagation(); menuToggle() });
+    el("accountMenu").addEventListener("click", e => e.stopPropagation());
+    document.addEventListener("click", () => menuToggle(false));
+    document.addEventListener("keydown", e => { if (e.key === "Escape" && !el("accountMenu").hidden) { menuToggle(false); el("accountBtn").focus() } });
+    el("profileBtn").addEventListener("click", () => { menuToggle(false); profileOpen() });
+    el("logoutBtn").addEventListener("click", () => { menuToggle(false); logoutOpen() });
+    el("settingsBtn").addEventListener("click", () => { menuToggle(false); settingsOpen() });
+    el("syncBtn").addEventListener("click", () => { menuToggle(false); syncOpen() });
+    el("loginOpenBtn").addEventListener("click", () => loginOpen());
+    el("blockedClose").innerHTML = ICON.x;
+    el("blockedClose").addEventListener("click", () => el("blockedDialog").close());
+    el("blockedDialog").addEventListener("cancel", e => e.preventDefault());    // only the × closes it
+    el("pageClose").innerHTML = ICON.x;
+    el("pageClose").addEventListener("click", dialogClose);
+    el("permissionsClose").innerHTML = ICON.x;
+    el("permissionsClose").addEventListener("click", () => el("permissionsDialog").close());
+    document.addEventListener("click", event => { const button = event.target.closest(".permissions-open"); if (button) permissionsOpen(button) });
+    el("pageDialog").addEventListener("cancel", e => { if (dialogLocked) e.preventDefault() });
+    // a setting's choice moves with the arrow keys, as in any radio group
+    el("pageDialog").addEventListener("keydown", e => {
+      const step = { ArrowRight: 1, ArrowDown: 1, ArrowLeft: -1, ArrowUp: -1 }[e.key], button = e.target.closest?.("[data-option]");
+      if (!step || !button) return;
+      e.preventDefault();
+      const setting = SETTINGS[button.dataset.setting], options = setting.options.map(([option]) => option),
+        next = options[(options.indexOf(settingValue(setting)) + step + options.length) % options.length];
+      settingChoose(setting, next);
+      el("pageDialog").querySelector(`[data-setting="${button.dataset.setting}"][data-option="${next}"]`).focus();
+    });    // Escape does nothing while Sync runs
+    el("pageDialog").addEventListener("close", () => { formResolve?.(false); formResolve = null; dialogOn = {} });
+    el("pageDialog").addEventListener("click", e => {
+      const choice = e.target.closest("[data-option]");
+      if (choice) return settingChoose(SETTINGS[choice.dataset.setting], choice.dataset.option);
+      const copy = e.target.closest("[data-copy]");
+      if (copy) {
+        const what = copy.dataset.copyLabel || "Username";
+        return navigator.clipboard.writeText(copy.dataset.copy)
+          .then(() => toast(`${what} copied`),
+            () => toast(`Could not copy ${what === "ID" ? what : what.toLowerCase()}`, true))
+      }
+      const button = e.target.closest("button[id]");
+      if (button && dialogOn[button.id]) dialogOn[button.id](e);
+    });
+    // logout in another tab removes the key: this tab finds no valid token and logs out too
+    window.addEventListener("storage", e => { if (e.key === STORAGE_KEY && loggedIn() && !loginValid(read().token)) showOut("You logged out in another tab.") });
+    document.addEventListener("visibilitychange", () => { if (!document.hidden) sessionCheck() });
+    setInterval(sessionCheck, 60000);
+    const token = read().token;
+    if (loginValid(token)) { showIn(); sessionCheck() }
+    else { if (token) forgetAll(); showOut(token ? EXPIRED : "") }
+  };
+
+  return { start, esc, dash, toast, dialog, dialogClose, dialogError, dialogLock, kv, eyeToggle, api, request, read, save, loggedIn,
+    signIn, logOut, loginOpen, loginValid, tokenRefresh, tokenFresh, syncData, syncOpen, initials, agoText, EXPIRED };
+})();
+
+/* ==== page state and helpers ==== */
+// this page keeps its own login, user and choices under the "monitor" key, so it works without any other page
+// localStorage "monitor" = {v, token, user, synced_at} (the account block) plus this page's choice: tab
+const TABS = ["users", "log_api", "database", "memory", "app"];
+const $ = id => document.getElementById(id);
+const esc = v => Page.esc(v);
+const readStore = () => Page.read();
+const writeStore = changes => Page.save(changes);
+const api = (path, options) => Page.api(path, options);
+const showError = (el, text) => { el.textContent = text || ""; el.hidden = !text };
+const qs = params => new URLSearchParams(Object.entries(params).filter(([, v]) => v != null && v !== "")).toString();
+// one rule for sizes: a database in GB, a table in MB, whatever their size; memory in the next unit from 1024 up
+const formatGB = n => n == null ? "—" : `${(Number(n) / 1024 ** 3).toFixed(2)} GB`;
+const formatMB = n => {
+  if (n == null) return "—";
+  const v = Number(n) / 1024 ** 2;
+  return `${v.toLocaleString(undefined, { minimumFractionDigits: v < 10 ? 2 : 1, maximumFractionDigits: v < 10 ? 2 : 1 })} MB`
+};
+const formatBytes = n => {
+  if (n == null) return "—";
+  const units = ["B", "KB", "MB", "GB", "TB"];
+  let i = 0;
+  n = Number(n);
+  while (Math.abs(n) >= 1024 && i < units.length - 1) { n /= 1024; i++ }
+  return `${n.toFixed(i && n < 10 ? 1 : 0)} ${units[i]}`;
+};
+const formatDuration = sec => {
+  const d = Math.floor(sec / 86400), h = Math.floor(sec % 86400 / 3600), m = Math.floor(sec % 3600 / 60);
+  return d ? `${d}d ${h}h` : h ? `${h}h ${m}m` : m ? `${m}m ${sec % 60}s` : `${sec}s`;
+};
+const formatNumber = n => n == null ? "—" : Number(n).toLocaleString();
+const formatMs = n => n == null ? "—" : `${Number(n).toLocaleString()} ms`;
+const formatTime = value => value
+  ? new Date(typeof value === "number" ? value * 1000 : value).toLocaleString([], { month: "short", day: "numeric", hour: "2-digit", minute: "2-digit", second: "2-digit" })
+  : "—";
+const formatClock = sec => new Date(sec * 1000).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });    // a Unix time as 14:05
+const formatPct = (part, total) => total ? `${(part / total * 100).toFixed(1)}%` : "—";
+
+/* ==== the login page: this page's own; a login that works goes to the account block (Page.signIn) ==== */
+const FEATURES = [
+  ['<circle cx="9" cy="8" r="4"/><path d="M2 21a7 7 0 0 1 14 0M17 4a4 4 0 0 1 0 8M22 21a7 7 0 0 0-4-6.3"/>', "Users", "Who signed up, who is active, by role."],
+  ['<path d="M4 19V10M10 19V5M16 19v-7M22 19V8"/>', "Requests", "Every call: how many, how fast, what failed."],
+  ['<ellipse cx="12" cy="5" rx="8" ry="3"/><path d="M4 5v14c0 1.7 3.6 3 8 3s8-1.3 8-3V5M4 12c0 1.7 3.6 3 8 3s8-1.3 8-3"/>', "Database", "Size, tables, connections, slow queries."],
+  ['<rect x="3" y="4" width="18" height="7" rx="2"/><rect x="3" y="13" width="18" height="7" rx="2"/><path d="M7 7.5h.01M7 16.5h.01"/>', "Server", "Memory, uptime, settings, versions."]
+];
+$("loginFeatures").innerHTML = FEATURES.map(([icon, title, line]) => `<div class="login-feature">`
+  + `<span class="feature-icon"><svg viewBox="0 0 24 24" aria-hidden="true">${icon}</svg></span>`
+  + `<div><strong>${esc(title)}</strong><p>${esc(line)}</p></div></div>`).join("");
+Page.eyeToggle($("loginPassword"), $("loginEye"));
+const loginShow = () => {
+  for (const node of document.body.children) node.inert = !(node === $("loginPage") || node.tagName === "DIALOG" || node.tagName === "SCRIPT" || node.id === "toast");
+  $("loginPage").hidden = false;
+  $("loginUsername").focus()
+};
+const loginHide = () => { $("loginPage").hidden = true; for (const node of document.body.children) node.inert = false };
+$("loginForm").addEventListener("submit", async event => {
+  event.preventDefault();
+  const username = $("loginUsername").value.trim(), password = $("loginPassword").value;
+  showError($("loginError"), !username || !password ? "Enter your username and password." : "");
+  if (!username || !password) return;
+  $("loginBtn").disabled = true;
+  try {
+    const response = await fetch("/login", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ username, password, role: ROOT_ROLE }) });
+    const body = await response.json().catch(() => ({}));
+    if (!response.ok || body.status !== 1) throw new Error(typeof body.message === "string" ? body.message : `HTTP ${response.status}`);
+    await Page.signIn(body.message);
+    $("loginPassword").value = "";
+  } catch (failure) { showError($("loginError"), failure.message) } finally { $("loginBtn").disabled = false }
+});
+
+/* ==== building blocks ==== */
+// a card: its title in the grey band, anything on the band's right (side), then its body
+const card = (title, body, side = "") => `<section class="card"><div class="card-head"><h2>${esc(title)}</h2>${side ? `<div class="side">${side}</div>` : ""}</div>${body}</section>`;
+// a key metric: label, value, one line of detail; status (ok, watch, bad, info) colours its edge and names it top right (word, or scale: the three states with this one filled); go: the users it opens
+const STATUS_WORD = { ok: "OK", watch: "Watch", bad: "High", info: "Info" };
+const tile = ({ label, value, detail = "", status = "", word = "", scale = "", go = "" }) =>
+  `<div class="tile${status ? ` ${status}` : ""}"${go ? ` data-go="${esc(go)}" role="button" tabindex="0"` : ""}>`
+  + `<div class="top"><span class="l">${esc(label)}</span>${scale || (status ? `<span class="st ${status}">${esc(word || STATUS_WORD[status])}</span>` : "")}</div>`
+  + `<span class="n" title="${esc(value)}">${go ? `<span class="link">${esc(value)}</span>` : esc(value)}</span><span class="d" title="${esc(detail)}">${esc(detail)}</span></div>`;
+const metrics = (list, after = "", title = "Key metrics") => card(title,
+  `<div class="tiles" style="--cols:${list.length <= 6 ? list.length : Math.ceil(list.length / 2)}">${list.join("")}</div>${after}`);
+// the one table: cols [label, cell(row) → html (the cell escapes server values with esc()), class]; go(row): what a click on the row opens (its first value underlined);
+// row(row): extra attributes; an empty table keeps its heads and one dim row
+const table = (title, cols, list, { empty = "None", go = null, row = null, side = "" } = {}) => card(title,
+  `<div class="card-scroll"><table><thead><tr>${cols.map(([label, , cls]) => `<th${cls ? ` class="${cls}"` : ""}>${esc(label)}</th>`).join("")}</tr></thead><tbody>`
+  + (list.length ? list.map(x => {
+    const target = go?.(x);
+    return `<tr${target ? ` data-go="${esc(target)}"` : ""}${row ? ` ${row(x)}` : ""}>`
+      + `${cols.map(([, cell, cls], i) => `<td${cls ? ` class="${cls}"` : ""}>${target && i === 0 ? `<span class="link">${cell(x)}</span>` : cell(x)}</td>`).join("")}</tr>`
+  }).join("")
+  : `<tr><td colspan="${cols.length}" class="none">${esc(empty)}</td></tr>`)
+  + `</tbody></table></div>`, side);
+const shareBar = (part, total) => `<div class="bar"><span style="width:${total ? Math.min(100, part / total * 100) : 0}%"></span></div>`;
+const statusPill = code => `<span class="pill ${code >= 500 ? "bad" : code >= 400 ? "warn" : "ok"}">${esc(code)}</span>`;
+const flag = (on, yes = "yes", no = "no") => `<span class="pill ${on ? "ok" : ""}">${on ? yes : no}</span>`;
+// a route by its api.json key ("GET /health"): the method muted, then the path
+const apiPath = api => {
+  const [method, path] = api.includes(" /") ? [api.slice(0, api.indexOf(" /")), api.slice(api.indexOf(" /") + 1)] : ["", api];
+  return `${method ? `<span class="muted">${esc(method)}</span> ` : ""}<span class="mono">${esc(path)}</span>`
+};
+// a user by their login name, the id on hover; the server sends both
+const userCell = x => x.user_id == null ? "—" : `<span title="ID ${esc(x.user_id)}">${esc(x.username || x.user_id)}</span>`;
+// chart hover: the bar under the pointer (mouse, pen or a tap) shows its time and numbers in a tip by the pointer; each bar keeps them in data-label and data-value
+(() => {
+  const tip = document.createElement("div");
+  tip.className = "chart-tip"; tip.hidden = true; tip.setAttribute("role", "tooltip");
+  document.body.append(tip);
+  const show = e => {
+    const col = e.target.closest?.(".chart .col");
+    if (!col) { if (!e.target.closest?.(".chart")) tip.hidden = true; return }    // the gaps between bars keep the last bar's tip
+    tip.replaceChildren(Object.assign(document.createElement("strong"), { textContent: col.dataset.label }), col.dataset.value);
+    tip.hidden = false;
+    const box = tip.getBoundingClientRect(), x = Math.max(8, Math.min(e.clientX + 12, innerWidth - box.width - 8)), y = e.clientY - box.height - 12;
+    tip.style.left = `${x}px`; tip.style.top = `${y < 8 ? e.clientY + 18 : y}px`;
+  };
+  document.addEventListener("pointermove", show);
+  document.addEventListener("pointerdown", show);
+  document.addEventListener("pointerleave", () => { tip.hidden = true });
+  addEventListener("scroll", () => { tip.hidden = true }, true);
+})();
+const shortNumber = n => n >= 1e6 ? `${+(n / 1e6).toFixed(1)}M` : n >= 1e3 ? `${+(n / 1e3).toFixed(1)}k` : String(n);    // a bar's own label: 1.2k, 3M
+const BAR = 0.8;    // the tallest bar takes 80% of the chart, leaving room for its number on top
+const chartCol = (label, value) => `class="col" data-label="${esc(label)}" data-value="${esc(value)}" aria-label="${esc(`${label}: ${value}`)}"`;
+const chartCard = (title, bars, axis, side = "") => card(title, bars
+  ? `<div class="chart${(bars.match(/class="col"/g) || []).length > 40 ? " dense" : ""}">${bars}</div>`
+    + `<div class="axis">${axis.map(a => `<span>${esc(a)}</span>`).join("")}</div>`
+  : `<div class="chart-empty">No data yet</div>`, side);
+const GROUPS = [["day", "Day"], ["week", "Week"], ["month", "Month"]];    // the users timelines' grouping: the last 7 days, 12 weeks or 24 months
+let usersGroup = "day";    // Day on every page load, never saved
+const groupTabs = current => `<span class="seg" role="group" aria-label="Group by">`
+  + `${GROUPS.map(([v, l]) => `<button type="button" data-group="${v}" aria-pressed="${v === current}">${l}</button>`).join("")}</span>`;
+// a step of a timeline is a UTC date ("2026-12-04"): the day, the week's first day or the month's
+const bucketLabel = (unit, bucket) => {
+  const d = new Date(bucket);
+  return unit === "month"
+    ? d.toLocaleDateString([], { month: "short", year: "numeric", timeZone: "UTC" })
+    : d.toLocaleDateString([], { month: "short", day: "numeric", timeZone: "UTC" })
+};
+const bucketName = (unit, bucket) => unit === "week" ? `Week of ${bucketLabel(unit, bucket)}` : bucketLabel(unit, bucket);
+
+/* ==== view: users ==== */
+// users by role and by permission; every figure opens its users
+const renderUsers = r => {
+  const t = r.totals;
+  return metrics([
+    tile({ label: "Users", value: formatNumber(t.users), detail: `${r.roles.length} ${r.roles.length === 1 ? "role" : "roles"}`, go: "users:all" }),
+    tile({ label: "Active", value: formatNumber(t.active), detail: `${formatPct(t.active, t.users)} of users`, go: "users:active" }),
+    tile({ label: "Deactivated", value: formatNumber(t.deactivated), go: "users:deactivated" }),
+    tile({ label: "New", value: formatNumber(t.new), detail: "last 30 days", go: "users:new" }),
+    tile({ label: "Last active", value: formatNumber(t.seen), detail: "within 24 hours", go: "users:seen" }),
+  ])
+  + `<div class="two even">${table("Roles", [["Role", x => esc(x.role), "key"], ["Users", x => formatNumber(x.users), "num"],
+    ["Active", x => formatNumber(x.active), "num"]], r.roles, { go: x => `role:${x.role}` })}`
+    + `${table("API permissions", [["ID", x => esc(x.id), "key"], ["API", x => x.api ? apiPath(x.api) : "—"], ["Users", x => formatNumber(x.users), "num"]],
+      r.permissions, { go: x => x.users ? `permission:${x.id}` : "" })}</div>`
+  + `<div class="two even">${timelineChart(r, r.created, "Users created", "created", groupTabs(r.unit))}${timelineChart(r, r.seen, "Users last active", "last active")}</div>`;
+};
+// users per day, week or month (created, last active): one chart look; the Day / Week / Month tabs sit on Users created and drive both
+const timelineChart = (r, rows, title, verb, side = "") => {
+  rows = rows || [];
+  const peak = Math.max(1, ...rows.map(b => b.users)), first = rows[0], last = rows[rows.length - 1];
+  const bars = rows.map(b => `<div ${chartCol(bucketName(r.unit, b.bucket), `${formatNumber(b.users)} users ${verb}`)}>`
+    + `<span class="v">${shortNumber(b.users)}</span>`
+    + `<div class="ok" style="height:${b.users / peak * 100 * BAR}%"></div></div>`).join("");
+  return chartCard(title, rows.length ? bars : "", [first ? bucketLabel(r.unit, first.bucket) : "", "", last ? bucketLabel(r.unit, last.bucket) : ""], side);
+};
+// the users behind a figure, in the dialog, 20 at a time after a cursor (no total count), read by GET /admin/user-read with the filter said under the title
+const LIST_PAGE = 20;
+const sinceIso = hours => new Date(Date.now() - hours * 3600e3).toISOString();
+const sinceDay = hours => new Date(Date.now() - hours * 3600e3).toLocaleDateString([], { day: "numeric", month: "short", year: "numeric" });
+const USER_LISTS = {
+  all: ["Users", () => [], () => "users: all rows"],
+  active: ["Active users", () => [["deactivated_at", "is null"]], () => "users.deactivated_at is null"],
+  deactivated: ["Deactivated users", () => [["deactivated_at", "is not null"]], () => "users.deactivated_at is not null"],
+  new: ["New users, last 30 days", () => [["created_at", ">=", sinceIso(720)]], () => `users.created_at ≥ ${sinceDay(720)}`],
+  seen: ["Users last active within 24 hours", () => [["last_active_at", ">=", sinceIso(24)]], () => `users.last_active_at ≥ ${sinceDay(24)}`],
+};
+const listFor = go => {
+  const [kind, value] = String(go).split(":"), n = Number(value);
+  if (kind === "users" && USER_LISTS[value]) { const [title, filter, sub] = USER_LISTS[value]; return { title, filter: filter(), sub: sub() } }
+  if (kind === "role" && Number.isInteger(n)) return { title: `Users with role ${n}`, filter: [["role", "=", n]], sub: `users.role = ${n}` };
+  if (kind === "permission" && Number.isInteger(n)) {
+    const name = PAGE.permissionNames()[n];
+    return { title: `Users with permission ${n}`, filter: [["permissions", "contains", [n]], ["deactivated_at", "is null"]],
+      sub: `users.permissions has ${n}${name ? ` (${name})` : ""} and users.deactivated_at is null` }
+  }
+  return null;
+};
+const usersTable = rows => {
+  const permissions = u => {
+    const ids = Array.isArray(u.permissions) ? u.permissions : [];
+    return ids.length
+      ? `<button type="button" class="permissions-open" data-user="${esc(u.id)}" data-permissions="${esc(ids.join(","))}" aria-label="Show permissions" data-tip="Show permissions">✓</button>`
+      : '<span class="permissions-none" data-tip="No permissions">✗</span>'
+  };
+  const cols = [["ID", u => esc(u.id), "key"], ["Username", u => esc(u.username || "—")], ["Role", u => esc(u.role)], ["Permissions", permissions],
+    ["Created", u => esc(formatTime(u.created_at))], ["Last active", u => esc(formatTime(u.last_active_at))]];
+  return `<table><thead><tr>${cols.map(([label, , cls]) => `<th${cls ? ` class="${cls}"` : ""}>${label}</th>`).join("")}</tr></thead>`
+    + `<tbody>${rows.length
+      ? rows.map(u => `<tr>${cols.map(([, cell, cls]) => `<td${cls ? ` class="${cls}"` : ""}>${cell(u)}</td>`).join("")}</tr>`).join("")
+      : `<tr><td colspan="${cols.length}" class="none">None</td></tr>`}</tbody></table>`;
+};
+let listToken = 0;
+const listOpen = go => {
+  const list = listFor(go), token = ++listToken, cursors = [null];    // cursors[i]: what page i reads after (null for the first)
+  if (!list) return;
+  let index = 0;
+  const show = async () => {
+    Page.dialogLock(true);
+    try {
+      const res = await api(`/admin/user-read?${qs({
+        column: "id,username,role,permissions,created_at,last_active_at", order: "id desc", limit: LIST_PAGE,
+        filter: list.filter.length ? JSON.stringify(list.filter) : "", after: cursors[index]
+      })}`);
+      if (token !== listToken) return;
+      cursors[index + 1] = res.after ?? null;
+      $("listRows").innerHTML = usersTable(res.rows);
+      $("listRows").scrollTop = 0;
+      $("listInfo").textContent = res.rows.length ? `${formatNumber(index * LIST_PAGE + 1)}–${formatNumber(index * LIST_PAGE + res.rows.length)}` : "";
+      Page.dialogLock(false);
+      $("listPrev").disabled = index === 0;
+      $("listNext").disabled = cursors[index + 1] == null;
+    } catch (error) { if (token === listToken) { Page.dialogLock(false); Page.dialogError(error.message) } }
+  };
+  Page.dialog({ title: list.title, sub: list.sub,
+    body: `<div class="list-box"><div class="list-scroll" id="listRows">${usersTable([])}</div>`
+      + `<div class="list-pager"><span id="listInfo"></span>`
+      + `<span class="actions"><button type="button" id="listPrev" disabled>‹ Previous</button><button type="button" id="listNext" disabled>Next ›</button></span></div></div>`,
+    on: { listPrev: () => { if (index > 0) { index--; show() } }, listNext: () => { if (cursors[index + 1] != null) { index++; show() } } } });
+  show();
+};
+
+/* ==== view: log_api: traffic and failed requests from the log_api table over the last 24 hours; the timeline is the last 7 days by day ==== */
+const API_COLS = [["API", x => apiPath(x.api)], ["Requests", x => formatNumber(x.requests), "num"]];
+const renderLogApi = r => {
+  const c = r.counted, t = c.totals, failed = t.errors_4xx + t.errors_5xx, peak = Math.max(1, ...r.timeline.map(b => b.requests)), statusTotal = c.statuses.reduce((sum, s) => sum + s.requests, 0);
+  const label = b => bucketLabel(r.unit, b.bucket);
+  const bars = r.timeline.map(b => `<div ${chartCol(bucketName(r.unit, b.bucket),
+    `${formatNumber(b.requests)} requests, ${formatNumber(b.errors)} failed${b.avg_ms == null ? "" : `, avg ${formatMs(b.avg_ms)}`}`)}>`
+    + `<span class="v">${shortNumber(b.requests)}</span>`
+    + `<div class="err" style="height:${b.errors / peak * 100 * BAR}%"></div>`
+    + `<div class="ok" style="height:${(b.requests - b.errors) / peak * 100 * BAR}%"></div></div>`).join("");
+  return metrics([
+    tile({ label: "Requests", value: formatNumber(t.requests), detail: `${(t.requests / r.hours).toFixed(1)} per hour` }),
+    tile({ label: "Error rate", value: formatPct(failed, t.requests),
+      detail: `${formatNumber(t.errors_5xx)} server · ${formatNumber(t.errors_4xx)} client`, status: t.errors_5xx ? "bad" : "", word: "5xx" }),
+    tile({ label: "Avg response", value: formatMs(t.avg_ms) }),
+    tile({ label: "p95 response", value: formatMs(t.p95_ms) }),
+    tile({ label: "Users", value: formatNumber(r.callers.count), detail: "signed in" }),
+  ], "", `Key metrics · last ${r.hours} hours`)
+  // every card is the last 24 hours, the timeline the last 7 days by day;
+  // two cards per row: the timeline beside the status codes, methods beside the most active users, busiest beside slowest; failing APIs and the latest failures take the full width
+  + `<div class="two">${chartCard("Requests over time", bars,
+    [r.timeline.length ? label(r.timeline[0]) : "", "", r.timeline.length ? label(r.timeline[r.timeline.length - 1]) : ""],
+    '<span class="legend"><span><i style="background:var(--accent)"></i>Answered</span>'
+      + '<span><i style="background:var(--danger)"></i>Failed</span></span>')}`
+  + `${table("Status codes", [["Status", s => statusPill(s.status_code)], ["Requests", s => formatNumber(s.requests), "num"],
+    ["Share", s => shareBar(s.requests, statusTotal), "share"]], c.statuses)}</div>`
+  + `<div class="two">${table("Methods", [["Method", m => esc(m.method || "—")], ["Requests", m => formatNumber(m.requests), "num"],
+    ["Share", m => shareBar(m.requests, statusTotal), "share"]], c.methods)}`
+  + `${table("Most active users", [["User", userCell], ["Requests", u => formatNumber(u.requests), "num"],
+    ["Failed", u => formatNumber(u.errors), "num"], ["Last seen", u => esc(formatTime(u.last_at))]], r.callers.top)}</div>`
+  + `<div class="two">${table("Busiest APIs", [...API_COLS, ["Failed", x => formatNumber(x.errors), "num"],
+    ["Avg", x => formatMs(x.avg_ms), "num"], ["p95", x => formatMs(x.p95_ms), "num"]], c.paths)}`
+  + `${table("Slowest APIs", [...API_COLS, ["Avg", x => formatMs(x.avg_ms), "num"], ["p95", x => formatMs(x.p95_ms), "num"], ["Max", x => formatMs(x.max_ms), "num"]], c.slowest)}</div>`
+  + table("Failing APIs", [["API", g => apiPath(g.api)], ["Status", g => statusPill(g.status_code)],
+    ["Count", g => formatNumber(g.requests), "num"], ["Last seen", g => esc(formatTime(g.last_at))]], c.failing)
+  + table("Latest failed requests", [["Time", x => esc(formatTime(x.created_at))], ["API", x => apiPath(x.api)], ["Status", x => statusPill(x.status_code)], ["User", userCell],
+    ["Time taken", x => formatMs(x.response_time_ms), "num"], ["Error", x => esc(x.error || "—"), "wrap-text muted"],
+    ["Request", x => `<span class="mono">${esc(x.request_id || "—")}</span>`]], r.latest);
+};
+
+/* ==== view: database ==== */
+// the server's database: how much it answers from memory first (with the three states), its size, connections and locks, then live queries, tables and statements
+const renderDatabase = r => {
+  const i = r.info, pool = r.pool, hit = i.cache_hit_percent, state = hit == null ? "info" : hit >= 99 ? "ok" : hit >= 95 ? "watch" : "bad", used = i.connections / i.max_connections;
+  const scale = `<span class="scale">${[["ok", "OK"], ["watch", "Watch"], ["bad", "Low"]].map(([k, word]) => `<span class="${k}${k === state ? " on" : ""}">${word}</span>`).join("")}</span>`;
+  return metrics([
+    tile({ label: "Memory", value: hit == null ? "—" : `${hit}%`, detail: "from RAM, aim 99%", status: state, scale: hit == null ? "" : scale }),
+    tile({ label: "Data size", value: formatGB(i.size_bytes), }),
+    tile({ label: "Connections", value: `${formatNumber(i.connections)} of ${formatNumber(i.max_connections)}`,
+      detail: `app pool ${formatNumber(pool.size - pool.idle)} of ${formatNumber(pool.max)}`,
+      status: used >= 0.9 ? "bad" : used >= 0.75 ? "watch" : "ok" }),
+    tile({ label: "Waiting locks", value: formatNumber(i.locks_waiting), status: i.locks_waiting ? "watch" : "ok" }),
+    tile({ label: "Deadlocks", value: formatNumber(i.deadlocks), detail: "since stats reset" }),
+  ], "", `Key metrics · ${i.database} · PostgreSQL ${i.version}`)
+  + table(`Queries over ${r.long_seconds} s`, [["User", q => esc(q.user_name)], ["PID", q => esc(q.pid), "num"], ["State", q => esc(q.state)],
+    ["Waiting on", q => esc(q.wait_event_type || "—")], ["Running", q => formatDuration(q.running_sec), "num"], ["Query", q => esc(q.query), "mono wrap-text"]], r.long_queries)
+  + table("Biggest tables", [["Table", t => esc(t.name)], ["Rows", t => formatNumber(t.rows), "num"],
+    ["Dead rows", t => `<span${t.dead_rows > t.rows * 0.2 && t.dead_rows > 1000 ? ' class="bad"' : ""}>${formatNumber(t.dead_rows)}</span>`, "num"], ["Size", t => formatMB(t.size_bytes), "num"],
+    ["Seq scans", t => formatNumber(t.seq_scan), "num"], ["Index scans", t => formatNumber(t.idx_scan), "num"], ["Vacuumed", t => esc(formatTime(t.vacuumed_at))]], r.tables)
+  + table("Most expensive statements", [["Calls", q => formatNumber(q.calls), "num"], ["Total", q => formatMs(q.total_ms), "num"],
+    ["Mean", q => formatMs(q.mean_ms), "num"], ["Share", q => `${esc(q.share_pct)}%`, "num"],
+    ["Query", q => esc(q.query), "mono wrap-text"]], r.statements,
+    { empty: i.is_statements_counted ? "None" : "pg_stat_statements is not enabled" });
+};
+
+/* ==== view: memory ==== */
+// the memory the server holds and what it keeps in it; the system says how much only on Linux
+const KIND_CLASS = { cache: "ok", buffer: "warn", other: "" };
+// RAM over time: up to 96 bars (each the highest reading in its slot), scaled between the lowest and highest reading so a rise of a few MB shows
+const ramChart = history => {
+  if (history.length < 2) return chartCard("RAM over time", "", []);
+  const size = Math.ceil(history.length / 96), bars = [];
+  for (let i = 0; i < history.length; i += size) { const slot = history.slice(i, i + size); bars.push([slot[0][0], Math.max(...slot.map(p => p[1]))]) }
+  const peak = Math.max(...bars.map(b => b[1])), low = Math.min(...bars.map(b => b[1]));
+  const base = Math.max(0, low - (peak - low) * 0.25 - 1), height = rss => (rss - base) / (peak - base) * 100;    // the lowest bar stays visible
+  return chartCard("RAM over time",
+    bars.map(([t, rss]) => `<div ${chartCol(formatClock(t), formatBytes(rss))}>`
+      + `<span class="v">${formatBytes(rss)}</span>`
+      + `<div class="ok" style="height:${height(rss) * BAR}%"></div></div>`).join(""),
+    [formatClock(history[0][0]), "", formatClock(history[history.length - 1][0])]);
+};
+const renderMemory = r => {
+  const p = r.process, sys = r.system, cache = r.held.find(x => x.name === "cache"), known = r.held.reduce((sum, x) => sum + (x.bytes || 0), 0);
+  return metrics([
+    tile({ label: "Process RAM", value: formatBytes(p.rss_bytes), detail: p.rss_bytes == null ? "not reported by this system" : `peak ${formatBytes(p.peak_rss_bytes)}` }),
+    sys
+      ? tile({ label: "Machine memory", value: `${sys.used_percent}%`, detail: `${formatBytes(sys.available_bytes)} free of ${formatBytes(sys.total_bytes)}`,
+        status: sys.used_percent >= 90 ? "bad" : sys.used_percent >= 75 ? "watch" : "ok" })
+      : tile({ label: "Machine memory", value: "—", detail: "not reported by this system" }),
+    tile({ label: "Uptime", value: formatDuration(p.uptime_sec), detail: `${p.cpus} CPUs` }),
+    tile({ label: "Cache", value: formatBytes(cache.bytes), detail: `of ${formatBytes(cache.bytes_max)} · ${formatNumber(cache.entries)} answers`,
+      status: cache.bytes >= cache.bytes_max * 0.9 ? "watch" : "ok",
+      word: cache.bytes >= cache.bytes_max * 0.9 ? "Full" : "OK" }),
+  ])
+  + ramChart(r.history || [])
+  + table("In-memory data", [["Name", x => `<span class="mono">${esc(x.name)}</span>`], ["Kind", x => `<span class="pill ${KIND_CLASS[x.kind] ?? ""}">${esc(x.kind)}</span>`],
+    ["Holds", x => esc(x.what), "muted"], ["Entries", x => formatNumber(x.entries), "num"], ["Size", x => formatBytes(x.bytes), "num"],
+    ["Limit", x => x.bytes_max ? formatBytes(x.bytes_max) : "—", "num"], ["Share", x => x.bytes == null ? "" : shareBar(x.bytes, known), "share"]], r.held);
+};
+
+/* ==== view: app ==== */
+// what this server runs, the work it does outside requests, its settings and its routes as api.json sets them
+const renderApp = r => {
+  const s = r.server, pool = r.pool, statusClass = { running: "ok", off: "" };
+  const showValue = v => typeof v === "boolean" ? `<span class="pill ${v ? "ok" : ""}">${v}</span>`
+    : v === "set" ? `<span class="pill ok">set</span>`
+    : v === "not set" ? `<span class="pill">not set</span>`
+    : `<span class="mono">${esc(v)}</span>`;
+  return metrics([
+    tile({ label: "Electron", value: s.version }),
+    tile({ label: "Mode", value: s.is_read_only ? "Read only" : "Read-write" }),
+    tile({ label: "Routes", value: formatNumber(s.routes), detail: `${formatNumber(s.routes_active)} on` }),
+    tile({ label: "Uptime", value: formatDuration(s.uptime_sec) }),
+    tile({ label: "Connection pool", value: `${formatNumber(pool.size)} of ${formatNumber(pool.max)}`,
+      detail: `${formatNumber(pool.size - pool.idle)} in use · ${formatNumber(pool.waiting)} waiting`, status: pool.waiting ? "watch" : "ok" }),
+    tile({ label: "Cache", value: formatBytes(r.cache.bytes), detail: `${formatNumber(r.cache.entries)} answers` }),
+  ])
+  + `<div class="two">${table("Background tasks", [["Task", t => esc(t.name)], ["Status", t => `<span class="pill ${statusClass[t.status] ?? ""}">${esc(t.status)}</span>`]], r.tasks)}`
+  + `${table("Settings", [["Name", c => `<span class="mono">${esc(c.name)}</span>`], ["Value", c => showValue(c.value), "wrap-text"]], r.config)}</div>`
+  + table("Routes", [["ID", x => esc(x.id), "key"], ["API", x => apiPath(x.api)], ["On", x => flag(!x.is_off, "on", "off")],
+    ["Token", x => flag(!x.is_public)], ["Role", x => esc(x.role ? x.role.join(", ") : "—")], ["Permission", x => flag(x.is_permission)],
+    ["Rate limit", x => x.rate_limit ? `${formatNumber(x.rate_limit.limit)} / ${formatNumber(x.rate_limit.window_sec)} s` : "—", "num"],
+    ["Log", x => flag(!x.is_unlogged)], ["Cache", x => x.cache ? `${formatNumber(x.cache.ttl_sec)} s${x.cache.is_per_user ? " per user" : ""}` : "—", "num"]],
+    [...r.routes].sort((a, b) => a.id - b.id), { row: x => `data-name="${esc(`${x.id} ${x.api}`)}"`,
+      side: `<span>Filter</span><input class="search" type="search" aria-label="Filter routes" data-filter>` });
+};
+
+/* ==== loading and boot ==== */
+// one route, /admin/monitor?view=<tab>, read when its tab opens or Refresh is pressed
+const RENDER = { users: renderUsers, log_api: renderLogApi, database: renderDatabase, memory: renderMemory, app: renderApp };
+// each load has a run number: a newer one (another tab, Refresh, a chart's Day / Week / Month) wins, and an older answer, error or finish is dropped
+let current = "users", loadRun = 0;
+const load = async () => {
+  if (!Page.loggedIn()) return;
+  const run = ++loadRun, tab = current, params = new URLSearchParams({ view: tab });
+  $("refreshBtn").disabled = true;
+  if (tab === "users") params.set("group", usersGroup);
+  try {
+    const report = await api(`/admin/monitor?${params}`);
+    if (run !== loadRun) return;
+    $("view").innerHTML = RENDER[tab](report);
+    $("view").querySelectorAll(".chart").forEach(chart => { chart.scrollLeft = chart.scrollWidth });    // a long timeline opens at its latest bars
+    showError($("error"), "");
+  } catch (error) {
+    if (error.status === 401 || run !== loadRun) return;    // 401: the account block logged out
+    showError($("error"), error.status === 403 ? "This account may not open the monitor (the root role, 1)." : `Could not load ${tab}: ${error.message}`);
+  } finally {
+    if (run === loadRun) $("refreshBtn").disabled = false;
+  }
+};
+const openTab = tab => {
+  current = TABS.includes(tab) ? tab : "users";
+  writeStore({ tab: current });
+  document.querySelectorAll("#tabs .tab").forEach(button => button.classList.toggle("active", button.dataset.tab === current));
+  $("view").innerHTML = '<div class="loading">Loading...</div>';
+  load();
+};
+$("tabs").addEventListener("click", e => { const button = e.target.closest("[data-tab]"); if (button) openTab(button.dataset.tab) });
+$("refreshBtn").addEventListener("click", () => load());
+$("view").addEventListener("click", e => {
+  const group = e.target.closest("[data-group]");
+  if (group) { if (group.getAttribute("aria-pressed") !== "true") { usersGroup = group.dataset.group; load() } return }    // the charts' Day / Week / Month
+  const go = e.target.closest("[data-go]");
+  if (go) listOpen(go.dataset.go);
+});
+$("view").addEventListener("keydown", e => { if ((e.key === "Enter" || e.key === " ") && e.target.matches(".tile[data-go]")) { e.preventDefault(); listOpen(e.target.dataset.go) } });
+$("view").addEventListener("input", e => {
+  if (!e.target.matches("[data-filter]")) return;
+  const text = e.target.value.trim().toLowerCase();
+  e.target.closest(".card").querySelectorAll("tbody tr[data-name]").forEach(row => { row.hidden = !row.dataset.name.toLowerCase().includes(text) });
+});
+// logged in (PAGE.onIn): the page with the saved tab
+const pageOpen = () => {
+  $("appView").hidden = false;
+  openTab(readStore().tab);
+};
+Page.start();
+
+/* who the login is for: the role's number, which is what is stored, then its word from /info in brackets (the number alone until it is read) */
+fetch("/info").then(r => r.json()).then(info => {
+  const word = info?.message?.label?.users?.role?.[ROOT_ROLE];
+  if (word) document.getElementById("loginRole").textContent = `For role ${ROOT_ROLE} (${word}) accounts`
+}).catch(() => {});
+
+/* the API list, read once: Electron's version small after the page title, and the names the account block shows (the profile's columns, the routes behind the permissions) */
+fetch("/openapi.json").then(r => r.json()).then(spec => {
+  SPEC = spec;
+  const v = spec?.info?.version;
+  if (v) document.querySelectorAll(".page-ver").forEach(e => { e.textContent = "v" + v })
+}).catch(() => {});
+
+</script>
+</body>
+</html>

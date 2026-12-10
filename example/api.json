@@ -1,0 +1,7 @@
+{
+  "PUT /note/{id}/title":  {"id": 1000, "sql": "note_title", "is_one_row": true, "input": {"id": {"datatype": "bigint"}, "title": {"datatype": "text", "is_required": true}}},
+  "POST /note":            {"id": 1001, "role": [2], "rate_limit": {"limit": 5, "window_sec": 60}, "code": "note_create", "input": {"title": {"datatype": "text", "is_required": true}}},
+  "POST /note/import":     {"id": 1002, "role": [2], "code": "note_import", "input": {"file": {"datatype": "file", "is_required": true}, "prefix": {"datatype": "text", "in": "query"}}},
+  "PUT /note/{id}/detail": {"id": 1003, "code": "note_detail", "input": {"id": {"datatype": "bigint"}, "is_merged": {"datatype": "boolean", "in": "query"}, "*": {"datatype": "jsonb"}}},
+  "GET /note/download":    {"id": 1004, "code": "note_download"}
+}

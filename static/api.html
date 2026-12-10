@@ -1,0 +1,3179 @@
+<!doctype html>
+<html lang="en" data-storage-key="api">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width,initial-scale=1" />
+<title>API</title>
+<script>
+// The look before the page draws, so it never flashes another one.
+// Saved in the page's own localStorage key (<html data-storage-key>, the key it keeps its login in) under "settings": theme = "dark", "light" or "system"
+// (the computer's mode, followed as it changes); density = "comfortable" (the default) or "compact". So each page keeps its own; logout removes the whole key (back on the defaults).
+// Chosen in Settings (account menu), followed by every tab of the page; the result is <html data-theme data-density>. window.pageSettings: get, set, apply.
+(() => {
+  const root = document.documentElement, key = root.dataset.storageKey, media = matchMedia("(prefers-color-scheme: dark)");
+  const stored = () => { try { const data = JSON.parse(localStorage.getItem(key) || "{}"); return data && typeof data === "object" && !Array.isArray(data) ? data : {} } catch { return {} } };
+  // the default when nothing is saved: <html data-default-theme="light">, or the first option (dark); the same for density
+  const get = (name, options) => {
+    const value = stored().settings?.[name], fallback = root.dataset["default" + name[0].toUpperCase() + name.slice(1)];
+    return options.includes(value) ? value : options.includes(fallback) ? fallback : options[0]
+  };
+  const apply = () => {
+    const theme = get("theme", ["dark", "light", "system"]);
+    root.dataset.theme = theme === "system" ? (media.matches ? "dark" : "light") : theme;
+    root.dataset.density = get("density", ["comfortable", "compact"]);
+  };
+  const set = (name, value) => { const data = stored(); try { localStorage.setItem(key, JSON.stringify({ ...data, settings: { ...data.settings, [name]: value } })) } catch {} apply() };
+  apply();
+  media.addEventListener("change", apply);
+  addEventListener("storage", e => { if (e.key === key || e.key === null) apply() });
+  window.pageSettings = { get, set, apply };
+})();
+</script>
+<style>
+/* The base look: colours, fields, buttons, dialogs, the toast, the account menu. The page's own layout comes after this block. */
+:root{
+  --bg:#0b0d10;
+  --card:#0f1114;
+  --panel:#1a1d23;
+  --field:#14171c;
+  --line:rgba(var(--hl),.08);
+  --line-strong:rgba(var(--hl),.14);
+  --text:#e6eef3;
+  --muted:#9aa0a6;
+  --primary:#38a169;
+  --accent:#4299e1;
+  --brand:#2b6cb0;
+  --brand-soft:#c3dafe;
+  --brand-ink:#90cdf4;
+  --hl:255,255,255;
+  --warn:#ed8936;
+  --danger:#f87171;
+  --font:Inter,system-ui,-apple-system,"Segoe UI",sans-serif;
+  --mono:"SF Mono",Menlo,Consolas,monospace;
+  --fs:13px;
+  --fs-small:12px;
+  --fs-title:15px;
+  --radius-sm:4px;
+  --radius:6px;
+  --radius-lg:12px;
+  --control-h:34px;
+  --cell-y:8px;
+  color-scheme:dark;
+  --dlg-head-bg:var(--panel);
+  --dlg-head-ink:var(--text);
+  --dlg-head-sub:var(--muted);
+  --dlg-head-line:var(--line-strong)
+}
+/* light: <html data-theme="light"> (Settings > Theme, or the computer when Theme is System); --hl is the overlay colour (white on dark, ink on light) */
+/* compact: <html data-density="compact"> (Settings > Density): smaller fields, buttons and table rows */
+:root[data-density="compact"]{--control-h:28px;--cell-y:4px}
+:root[data-theme="light"]{
+  --bg:#f5f7fa;
+  --card:#fff;
+  --panel:#eef1f5;
+  --field:#fff;
+  --text:#1c2430;
+  --muted:#5f6b7a;
+  --primary:#2f855a;
+  --accent:#2b6cb0;
+  --brand-soft:#dbe8fb;
+  --brand-ink:#2b6cb0;
+  --warn:#c05621;
+  --danger:#c53030;
+  --hl:15,23,42;
+  --dlg-head-bg:var(--brand);
+  --dlg-head-ink:#fff;
+  --dlg-head-sub:var(--brand-soft);
+  --dlg-head-line:transparent;
+  color-scheme:light
+}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--text);font-family:var(--font);font-size:14px;line-height:1.5}
+[hidden]{display:none!important}
+h3{font-family:var(--font)}
+:where(button,select,input,textarea){
+  font-family:var(--font);
+  font-size:var(--fs);
+  color:var(--text);
+  background:var(--field);
+  border:1px solid var(--line);
+  border-radius:var(--radius);
+  height:var(--control-h);
+  padding:0 12px
+}
+/* every dropdown draws its arrow 12px in from the right edge, the text kept clear of it */
+select:not([multiple]):not([size]){
+  appearance:none;
+  -webkit-appearance:none;
+  background-image:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='14' height='14' viewBox='0 0 14 14'%3E%3Cpath d='M3 5l4 4 4-4' fill='none' stroke='%239aa0a6' stroke-width='1.7' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E");
+  background-repeat:no-repeat;
+  background-position:right 12px center;
+  background-size:14px;
+  padding-right:36px
+}
+:root[data-theme="light"] select:not([multiple]):not([size]){
+  background-image:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='14' height='14' viewBox='0 0 14 14'%3E%3Cpath d='M3 5l4 4 4-4' fill='none' stroke='%235f6b7a' stroke-width='1.7' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E")
+}
+:where(textarea){height:auto;min-height:80px;padding:8px 12px;resize:vertical;font-family:var(--mono);font-size:var(--fs-small)}
+:where(button){cursor:pointer;white-space:nowrap;font-weight:500;transition:border-color .15s,background .15s}
+:where(button:hover:not(:disabled)){border-color:rgba(66,153,225,.5);background:var(--panel)}
+:where(button:disabled){opacity:.5;cursor:default}
+button.primary{background:rgba(56,161,105,.12);border-color:rgba(56,161,105,.35);color:var(--primary)}
+button.primary:hover:not(:disabled){background:rgba(56,161,105,.2);border-color:rgba(56,161,105,.55)}
+:where(select){padding-right:8px;cursor:pointer}
+:where(input:focus,select:focus,textarea:focus){outline:none;border-color:var(--accent)}
+.muted{color:var(--muted)}
+.error-box{padding:10px 12px;border-radius:var(--radius);font-size:var(--fs);background:rgba(248,113,113,.08);border:1px solid rgba(248,113,113,.25);color:var(--danger);white-space:pre-wrap}
+/* dialogs: a header in its own colour, a padded body, actions on their own band; every dialog of the page uses them */
+dialog.dlg{
+  width:min(460px,calc(100vw - 32px));
+  max-height:calc(100vh - 32px);
+  padding:0;
+  border:1px solid var(--line-strong);
+  border-radius:var(--radius-lg);
+  background:var(--card);
+  color:var(--text);
+  font-size:var(--fs);
+  box-shadow:0 20px 50px rgba(0,0,0,.55);
+  overflow:hidden
+}
+dialog.dlg[open]{display:flex;flex-direction:column}
+dialog.dlg::backdrop{background:rgba(0,0,0,.6)}
+/* the list scrolls inside; never the full screen */
+#permissionsDialog{max-height:min(520px,calc(100vh - 32px))}
+/* My profile (its groups are cards): a fixed height, the cards scroll inside */
+dialog.dlg:has(.kv-group){max-height:min(640px,calc(100vh - 32px))}
+/* dark: a raised dark header (the accent is kept for actions); light: the brand blue */
+.dlg-head{
+  display:flex;
+  align-items:flex-start;
+  justify-content:space-between;
+  gap:12px;
+  padding:14px 18px;
+  background:var(--dlg-head-bg);
+  color:var(--dlg-head-ink);
+  border-bottom:1px solid var(--dlg-head-line)
+}
+.dlg-head h3{margin:0;font-size:var(--fs-title);font-weight:600;line-height:1.3;color:var(--dlg-head-ink)}
+.dlg-sub{margin:3px 0 0;color:var(--dlg-head-sub);font-size:var(--fs-small);font-weight:400}
+.dlg-body{padding:18px;overflow-y:auto;display:grid;gap:14px}
+.dlg-body:empty{display:none}
+/* inside the shared dialogs, fields and buttons look the same on every page, whatever the page's own rules */
+dialog.dlg input,dialog.dlg select{
+  width:100%;
+  height:var(--control-h);
+  margin:0;
+  padding:0 12px;
+  font-family:var(--font);
+  font-size:var(--fs);
+  color:var(--text);
+  background:var(--field);
+  border:1px solid var(--line);
+  border-radius:var(--radius);
+  box-shadow:none
+}
+dialog.dlg input:focus,dialog.dlg select:focus{outline:none;border-color:var(--accent)}
+dialog.dlg input:disabled{color:var(--muted);background:rgba(var(--hl),.02)}
+/* the × in every editable text field (inputClears): on the right, only while the field has text; the text colour, so dark on light and light on dark */
+.input-clear-wrap{position:relative;display:flex;width:100%;min-width:0}    /* the field's own width: the wrap takes it, the field fills it (flex: no line gap under it) */
+.input-clear-wrap:has(>.kv-input){max-width:260px}
+.input-clear-wrap>input{flex:1 1 auto;width:100%;min-width:0;padding-right:34px}
+dialog.dlg .input-clear-wrap>input{max-width:none;padding-right:36px}
+.pw-wrap .input-clear-wrap>input,dialog.dlg .pw-wrap .input-clear-wrap>input{padding-right:66px}    /* a password field: the eye left of the ×, the × last like every field's, so the ×s line up */
+button.input-clear{
+  position:absolute;
+  top:50%;
+  right:6px;
+  transform:translateY(-50%);
+  display:grid;
+  place-items:center;
+  width:24px;
+  height:24px;
+  margin:0;
+  padding:0;
+  border:0;
+  border-radius:var(--radius-sm);
+  background:transparent;
+  color:var(--text);
+  opacity:.75;
+  cursor:pointer
+}
+button.input-clear:hover{opacity:1;background:rgba(var(--hl),.1)}
+button.input-clear.search,button.input-clear.search:hover:not(:disabled){color:var(--danger);opacity:1;background:none}    /* a search box's ×: red in both themes, no fill on hover */
+button.input-clear[hidden]{display:none}
+button.input-clear svg{width:14px;height:14px;fill:none;stroke:currentColor;stroke-width:2.2;stroke-linecap:round}
+dialog.dlg .pw-wrap input{padding-right:66px}
+dialog.dlg .dlg-actions button:not(.kv-btn){height:var(--control-h);padding:0 14px;font-size:var(--fs);font-weight:500;border-radius:var(--radius)}
+.dlg-actions{display:flex;justify-content:flex-end;gap:8px;padding:12px 18px;background:var(--panel);border-top:1px solid var(--line-strong)}
+.dlg-x{width:30px;height:30px;margin:-4px -6px 0 0;padding:0;border:none;background:none;color:var(--dlg-head-ink);opacity:.8;display:inline-flex;align-items:center;justify-content:center;flex:none}
+.dlg-x:hover:not(:disabled){background:rgba(var(--hl),.1);color:var(--dlg-head-ink);opacity:1}
+:root[data-theme="light"] .dlg-x:hover:not(:disabled){background:rgba(255,255,255,.14)}
+.dlg-x svg,.kv-btn svg{width:16px;height:16px;fill:none;stroke:currentColor;stroke-width:2;stroke-linecap:round;stroke-linejoin:round}
+.confirm-text{margin:0}
+:where(input:disabled,select:disabled,textarea:disabled){color:var(--muted);background:rgba(var(--hl),.02);cursor:not-allowed}
+.field{display:grid;gap:6px}
+.field label{color:var(--muted);font-size:var(--fs-small);font-weight:600}
+.field input,.field select{width:100%}
+.kv .kv-input{width:100%;max-width:260px;height:calc(var(--control-h) - 4px);text-align:left}
+.field-help{margin:0;color:var(--muted);font-size:var(--fs-small)}
+.pw-wrap{position:relative;display:flex}
+.pw-wrap input{flex:1;padding-right:66px}
+.pw-eye{
+  position:absolute;
+  right:32px;
+  z-index:1;
+  top:50%;
+  transform:translateY(-50%);
+  width:30px;
+  height:30px;
+  padding:0;
+  border:none;
+  background:none;
+  color:var(--muted);
+  display:inline-flex;
+  align-items:center;
+  justify-content:center
+}
+.pw-eye:hover:not(:disabled){background:none;color:var(--text)}
+.pw-wrap:has(button.input-clear[hidden]) .pw-eye{display:none}    /* the eye shows only while the field has text, like its × */
+.pw-eye svg{width:16px;height:16px;fill:none;stroke:currentColor;stroke-width:2;stroke-linecap:round;stroke-linejoin:round}
+.kv-btn{width:28px;height:28px;padding:0;display:inline-flex;align-items:center;justify-content:center;flex:none}
+/* key-value rows: My profile, Sync and any page's record view */
+.kv{border:1px solid var(--line);border-radius:var(--radius-lg);background:var(--panel);font-size:var(--fs)}
+.kv-row{display:flex;align-items:center;justify-content:space-between;gap:16px;min-height:42px;padding:6px 12px;border-top:1px solid var(--line)}
+.kv-row:first-child{border-top:0}
+.kv-label{display:flex;flex:none;align-items:center;gap:8px;color:var(--muted);font-size:var(--fs-small);font-weight:600}
+.kv-label svg{flex:none;width:16px;height:16px;fill:none;stroke:currentColor;stroke-width:1.8;stroke-linecap:round;stroke-linejoin:round}
+.kv-value{display:flex;align-items:center;justify-content:flex-end;gap:8px;min-width:0;text-align:right;overflow-wrap:anywhere}
+.kv-value:has(.kv-input){flex:1 1 auto}
+.kv .cell{display:flex;align-items:center;justify-content:flex-end;gap:8px}
+.permissions-table{width:100%;border-collapse:collapse;font-size:var(--fs-small)}
+.permissions-table th,.permissions-table td{padding:8px 10px;border-bottom:1px solid var(--line);text-align:left;background:none}
+.permissions-table th{color:var(--muted);font-weight:600}
+.permissions-table th:first-child,.permissions-table td:first-child{width:72px}
+.permissions-table tr:last-child td{border-bottom:none}
+/* a small caption over a group of rows (My profile: Account, Access, Profile) */
+.kv-group{margin:14px 2px 6px;color:var(--muted);font-size:var(--fs-small);font-weight:600}
+/* My profile's sections: each one card, its header (the title, and the pencil on the right when the card can change) over its rows */
+/* no overflow:hidden: in the dialog's grid body it would let a card shrink below its rows instead of the body scrolling */
+.kv-section{border:1px solid var(--line);border-radius:var(--radius-lg);background:var(--panel)}
+.kv-group-head{
+  display:flex;
+  align-items:center;
+  justify-content:space-between;
+  gap:8px;
+  min-height:40px;
+  padding:4px 8px 4px 12px;
+  border-bottom:1px solid var(--line);
+  border-radius:var(--radius-lg) var(--radius-lg) 0 0;
+  background:rgba(var(--hl),.04)
+}
+.kv-group-head>.kv-group{margin:0;color:var(--text);font-size:var(--fs);font-weight:600}
+/* a group's caption right over its card; the dialog's gap separates the groups */
+.kv-section>.kv{border:0;border-radius:0;background:transparent}
+.kv-group:first-child{margin-top:0}
+/* My profile's tabs, just below the dialog's header, centred, only the chosen one underlined; one pane shows at a time */
+.pf-tabs{display:flex;justify-content:center;gap:4px;margin:-6px 0 -2px}    /* 12px above the first card (the body's 14px gap less 2) */
+.pf-tabs button{height:34px;padding:0 12px;margin-bottom:-1px;border:0;border-bottom:2px solid transparent;border-radius:0;background:none;color:var(--muted);font-weight:600}
+.pf-tabs button[aria-selected="true"]{color:var(--text);border-bottom-color:var(--primary)}
+.pf-tabs button:hover:not(:disabled){background:none;color:var(--text)}
+.pf-pane{display:grid;gap:14px}
+.pf-pane[hidden]{display:none}
+.sync-progress{height:6px;border-radius:3px;background:var(--line);overflow:hidden}
+.sync-fill{height:100%;width:0;background:var(--accent);border-radius:3px;transition:width .3s ease}
+.sync-status{margin:0;color:var(--muted)}
+.sync-status:empty{display:none}    /* shown only while syncing or after an error, so the dialog has no empty space under its rows */
+.sync-status.error{color:var(--danger)}
+/* toast: bottom right (centred on a phone), a green check or a red !, the message, a ×; 6 s, kept while the mouse is over it; a popover, so it shows above an open dialog */
+.toast{
+  position:fixed;
+  inset:auto 24px 24px auto;
+  margin:0;
+  max-width:min(440px,calc(100vw - 32px));
+  padding:8px 8px 8px 12px;
+  border:1px solid var(--line-strong);
+  border-radius:var(--radius-lg);
+  background:var(--panel);
+  color:var(--text);
+  font-size:var(--fs);
+  box-shadow:0 8px 24px rgba(0,0,0,.4);
+  overflow:visible
+}
+.toast:popover-open{display:flex;align-items:center;gap:10px}
+.toast-icon{flex:none;display:grid;place-items:center;width:20px;height:20px;border-radius:50%;background:var(--primary);color:#fff;font-size:12px;font-weight:700;line-height:1}
+.toast.error .toast-icon{background:var(--danger)}
+.toast-text{flex:1;min-width:0}
+.toast-close{flex:none;display:grid;place-items:center;width:26px;height:26px;padding:0;border:0;border-radius:var(--radius);background:transparent;color:var(--muted);font-size:16px;line-height:1}
+.toast-close:hover{color:var(--text);background:rgba(var(--hl),.08)}
+@media (max-width:600px){.toast{inset:auto 16px 16px 16px;max-width:none}}
+/* header account area: the avatar and its menu (My profile, Sync, Settings, Logout), or Login when logged out */
+.page-account{display:flex;align-items:center;gap:8px}
+.account{position:relative;display:flex;margin-left:8px}    /* the avatar 16px from the header's last button (its 8px gap + 8px) */
+.avatar{
+  width:26px;
+  height:26px;
+  border-radius:50%;
+  border:none;
+  padding:0;
+  background:var(--accent);
+  color:#fff;
+  font-size:10px;
+  font-weight:700;
+  letter-spacing:.5px;
+  display:inline-flex;
+  align-items:center;
+  justify-content:center
+}
+.avatar:hover:not(:disabled),.avatar[aria-expanded="true"]{background:var(--accent);border:none;box-shadow:0 0 0 3px rgba(66,153,225,.35)}
+.account-menu{
+  position:absolute;
+  right:0;
+  top:calc(100% + 8px);
+  z-index:60;
+  min-width:150px;
+  padding:6px;
+  border-radius:var(--radius-lg);
+  background:var(--panel);
+  border:1px solid var(--line-strong);
+  box-shadow:0 12px 32px rgba(0,0,0,.45)
+}
+.account-item{
+  display:flex;
+  align-items:center;
+  gap:9px;
+  width:100%;
+  height:36px;
+  padding:0 12px 0 11px;
+  border:none;
+  border-radius:var(--radius);
+  background:none;
+  color:var(--text);
+  font-size:var(--fs);
+  font-weight:400;
+  text-align:left
+}
+.account-item:hover:not(:disabled){background:rgba(var(--hl),.06);border:none}
+.account-item svg{flex:none;width:17px;height:17px;fill:none;stroke:currentColor;stroke-width:2;stroke-linecap:round;stroke-linejoin:round}
+.account-item.danger-item{color:var(--danger)}
+.account-item.danger-item:hover:not(:disabled){background:rgba(248,113,113,.12)}
+/* Settings: one row per setting, each a choice of a few options (Theme: Dark, Light, System; Density: Comfortable, Compact) */
+.setting-row{display:grid;gap:10px;padding:14px;border:1px solid var(--line);border-radius:var(--radius-lg)}
+.setting-row strong{display:block;font-weight:600}
+.choices{display:grid;grid-auto-columns:1fr;grid-auto-flow:column;gap:4px;padding:4px;border-radius:calc(var(--radius) + 4px);background:var(--panel)}
+dialog.dlg .choices button{
+  display:inline-flex;
+  align-items:center;
+  justify-content:center;
+  gap:6px;
+  height:32px;
+  padding:0 10px;
+  border:1px solid transparent;
+  border-radius:var(--radius);
+  background:transparent;
+  color:var(--muted);
+  font-weight:600
+}
+dialog.dlg .choices button:hover:not(:disabled){background:transparent;color:var(--text);border-color:transparent}
+dialog.dlg .choices button[aria-checked="true"]{background:var(--card);border-color:var(--line-strong);color:var(--brand-ink)}
+.choices svg{width:16px;height:16px;fill:none;stroke:currentColor;stroke-width:2;stroke-linecap:round;stroke-linejoin:round}
+/* scrollbars: slim and always there, so a list that scrolls says so; faint at rest, clearer under the pointer, darkest while dragged (WebKit/Blink
+   styles only: scrollbar-width / scrollbar-color would bring back the hidden overlay bar) */
+::-webkit-scrollbar{width:6px;height:6px}
+::-webkit-scrollbar-track,::-webkit-scrollbar-corner{background:transparent}
+::-webkit-scrollbar-thumb{background:rgba(var(--hl),.1);border-radius:3px}
+:hover::-webkit-scrollbar-thumb{background:rgba(var(--hl),.28)}
+::-webkit-scrollbar-thumb:active{background:rgba(var(--hl),.4)}
+:root{--card-pad:22px}
+body{height:100vh;overflow:hidden;display:flex;flex-direction:column}
+/* this page's own buttons size themselves */
+.icon-btn,.view-btn,.copy-endpoint-btn,.endpoint-curl-btn,.clear-input-btn,.remove-btn,.toggle-mode-btn,.link-btn,.tree-toggle,.nested-toggle,.run-btn{height:auto;font-weight:inherit}
+.tree-toggle,.nested-toggle,.run-btn{border:none;background:none;padding:0;font-family:inherit}
+.tree-toggle{width:100%;color:inherit;text-align:left}
+.run-btn{display:inline-flex;cursor:pointer;color:inherit}
+@keyframes spin{to{transform:rotate(360deg)}}
+@keyframes slideIn{from{opacity:0;transform:translateY(-10px)}to{opacity:1;transform:none}}
+
+/* ==== app shell ==== */
+.container{
+  width:100%;
+  max-width:min(98vw,calc(var(--catalog-shell-width,98vw) + 64px));
+  margin:10px auto;
+  padding:10px;
+  height:calc(100vh - 20px);
+  display:flex;
+  flex-direction:column;
+  box-sizing:border-box;
+  flex-shrink:0
+}
+.card{
+  background:var(--card);
+  border-radius:var(--radius-lg);
+  box-shadow:0 8px 32px rgba(0,0,0,.6);
+  border:1px solid rgba(var(--hl),.05);
+  flex:1;
+  display:flex;
+  flex-direction:column;
+  min-height:0;
+  box-sizing:border-box;
+  align-self:center;
+  width:100%
+}
+.modal-header.app-header{padding:8px var(--card-pad)}
+.modal-header.app-header h3{flex-direction:column;align-items:flex-start;gap:0;line-height:1.2}
+/* the pages packed in the server, each opened in a new tab: a menu like the account's */
+.pages{position:relative;display:flex}
+.pages-btn{
+  display:inline-flex;
+  align-items:center;
+  gap:6px;
+  height:32px;
+  padding:0 10px 0 12px;
+  border:1px solid var(--line-strong);
+  border-radius:var(--radius);
+  background:none;
+  color:var(--text);
+  font-size:var(--fs);
+  font-weight:400
+}
+.pages-btn svg{flex:none;width:14px;height:14px;fill:none;stroke:currentColor;stroke-width:2;stroke-linecap:round;stroke-linejoin:round}
+a.account-item{box-sizing:border-box;text-decoration:none}
+.page-ver{display:block;margin-top:2px;font-size:11px;font-weight:400;line-height:1.4;letter-spacing:0;color:var(--muted);opacity:.7}    /* the version, under the page name */
+.modal-header.app-header .page-ver{margin-top:1px;line-height:1.2}    /* the version under the page name, the pair no taller than the buttons */
+.modal-actions.app-actions{gap:6px}
+.modal-body.app-body{padding:var(--card-pad);max-height:none;flex:1;display:flex;flex-direction:column;min-height:0;overflow:hidden}
+.search-row{display:flex;gap:12px;align-items:stretch;flex-wrap:wrap;margin-bottom:var(--card-pad);flex-shrink:0}
+.search-count{align-self:center;font-size:13px;font-weight:600;color:var(--muted);white-space:nowrap}
+.header-search{
+  position:relative;
+  display:flex;
+  align-items:center;
+  background:var(--field);
+  border:1px solid var(--line);
+  border-radius:var(--radius);
+  box-sizing:border-box;
+  height:42px;
+  padding:2px 10px;
+  gap:6px;
+  transition:border-color .2s;
+  flex:1 1 320px;
+  min-width:280px
+}
+.header-search:focus-within{border-color:var(--accent)}
+#catalogSearch{
+  padding:4px 24px 4px 6px;
+  font-size:15px;
+  font-weight:600;
+  color:var(--danger);
+  background:transparent;
+  border:none;
+  flex:1;
+  min-width:60px;
+  height:100%;
+  outline:none;
+  border-radius:0;
+  box-shadow:none
+}
+.modal-card.app-panel{flex:1;display:flex;flex-direction:column;min-height:0;margin-bottom:0;width:var(--catalog-shell-width,100%);max-width:100%;align-self:center}
+.app-panel>.modal-card-body{padding:0;flex:1;display:flex;flex-direction:column;min-height:0}
+
+/* ==== modals and cards ==== */
+/* the page's dialogs fill the screen: a click beside the card lands on the dialog itself and closes it */
+dialog.modal{position:fixed;inset:0;width:100%;height:100%;max-width:none;max-height:none;margin:0;padding:0;border:none;background:none;color:var(--text);overflow:hidden}
+dialog.modal:focus{outline:none}
+dialog.modal::backdrop{background:rgba(0,0,0,.8);backdrop-filter:blur(4px)}
+.modal-content{
+  background:var(--card);
+  margin:4vh auto;
+  width:95%;
+  max-width:1000px;
+  max-height:92vh;
+  border-radius:var(--radius-lg);
+  border:1px solid rgba(var(--hl),.1);
+  overflow:hidden;
+  display:flex;
+  flex-direction:column
+}
+.runner-content{max-width:760px;height:92vh}
+.detail-content{max-width:700px}
+.paste-content{max-width:760px;margin:5vh auto}
+.modal-header{display:flex;justify-content:space-between;align-items:center;gap:16px;padding:12px 24px;background:var(--panel);border-bottom:1px solid var(--line);border-radius:var(--radius-lg) var(--radius-lg) 0 0}
+.modal-header h3{font-size:14px;font-weight:600;color:var(--text);margin:0;letter-spacing:.2px;display:flex;align-items:center;gap:10px}
+.modal-actions{display:flex;gap:12px;align-items:center;flex-shrink:0}
+.modal-body{padding:20px 24px;max-height:calc(92vh - 58px);overflow-y:auto;flex:1 1 auto;min-height:0}
+.modal-card{background:var(--card);border:1px solid var(--line);border-radius:var(--radius-lg);overflow:hidden;margin-bottom:20px;display:flex;flex-direction:column}
+.modal-card:last-child{margin-bottom:0}
+.modal-card-header{display:flex;justify-content:space-between;align-items:center;height:40px;padding:0 16px;background:var(--panel);border-bottom:1px solid var(--line);flex-shrink:0}
+.modal-card-header h4{font-size:10px;font-weight:700;color:var(--muted);letter-spacing:1px;margin:0;text-transform:uppercase;opacity:.8;display:flex;align-items:center;gap:8px}
+.modal-card-body{padding:16px;flex:1}
+.card-actions{display:flex;align-items:center;gap:6px;margin-left:auto}
+.action-divider{width:1px;height:16px;background:rgba(var(--hl),.1);margin:0 4px}
+
+/* ==== buttons ==== */
+.icon-btn{background:none;border:1px solid transparent;border-radius:var(--radius);cursor:pointer;padding:8px;display:flex;align-items:center;justify-content:center;color:var(--muted);transition:all .2s}
+.icon-btn svg,.view-btn svg{pointer-events:none}
+.icon-btn:hover{color:var(--text);background:rgba(var(--hl),.04)}
+.icon-btn.active{border-color:rgba(66,153,225,.4);color:var(--accent);background:rgba(66,153,225,.1);box-shadow:0 0 8px rgba(66,153,225,.25)}
+.icon-btn.delete:hover{color:var(--danger);background:rgba(220,53,69,.06)}
+.icon-btn:disabled,.view-btn:disabled{opacity:.35;cursor:default}
+button:disabled[data-tip]{pointer-events:none}    /* the hover tooltip finds disabled buttons by position */
+.view-btn{background:none;border:none;cursor:pointer;padding:6px;display:flex;align-items:center;justify-content:center;color:var(--muted);border-radius:var(--radius);transition:all .2s}
+.view-btn:hover{color:var(--text);background:rgba(var(--hl),.05)}
+.view-btn.active{color:var(--accent);background:rgba(66,153,225,.1)}
+.btn{padding:14px 24px;flex:1;font-size:15px;font-weight:600;border-radius:var(--radius);border:none;cursor:pointer;height:48px;display:flex;align-items:center;justify-content:center;font-family:inherit}
+.btn.compact{height:36px;padding:0 16px;font-size:13px;flex:0 0 auto;gap:8px}
+.btn-icon{display:flex;align-items:center}
+.btn-primary{background:rgba(56,161,105,.1);color:var(--primary);border:1px solid rgba(56,161,105,.2);transition:all .2s}
+.btn-primary:hover{background:rgba(56,161,105,.2);border-color:var(--primary);color:var(--text)}
+.btn-danger{background:rgba(220,53,69,.1);color:var(--danger);border:1px solid rgba(220,53,69,.2);transition:all .2s}
+.btn-danger:hover{background:rgba(220,53,69,.2);border-color:var(--danger);color:var(--text)}
+.btn-upload{gap:6px;background:rgba(var(--hl),.06);border:1px solid rgba(var(--hl),.12);color:var(--text);transition:all .2s}
+.btn-primary .spinner{display:none;width:16px;height:16px;border:2px solid rgba(56,161,105,.2);border-top-color:var(--primary);border-radius:50%;animation:spin .6s linear infinite;margin-right:6px}
+.btn-primary.loading .spinner{display:inline-block}
+.add-btn-small{background:var(--accent);color:#fff;border:none;border-radius:var(--radius-sm);cursor:pointer;height:22px;width:22px;display:flex;align-items:center;justify-content:center}
+.copy-endpoint-btn,.endpoint-curl-btn{
+  background:none;
+  border:none;
+  color:var(--muted);
+  cursor:pointer;
+  display:inline-flex;
+  align-items:center;
+  justify-content:center;
+  padding:4px;
+  border-radius:var(--radius-sm);
+  transition:all .2s;
+  flex-shrink:0;
+  margin-left:auto
+}
+.endpoint-curl-btn+.copy-endpoint-btn{margin-left:0}
+.copy-endpoint-btn:hover,.endpoint-curl-btn:hover{color:var(--text);background:rgba(var(--hl),.05)}
+.link-btn{background:none;border:none;color:var(--accent);cursor:pointer;font-size:12px;font-weight:600;display:flex;align-items:center;gap:4px;padding:0;font-family:inherit}
+.hover-tip{
+  position:fixed;
+  z-index:10000;
+  pointer-events:none;
+  padding:3px 8px;
+  border-radius:var(--radius);
+  background:rgba(20,23,28,.96);
+  border:1px solid rgba(var(--hl),.1);
+  color:#c9d1d9;
+  font-size:11px;
+  font-weight:500;
+  line-height:1.4;
+  white-space:nowrap;
+  opacity:0;
+  transform:translateY(-2px);
+  transition:opacity .12s,transform .12s
+}
+.hover-tip.on{opacity:1;transform:none}
+
+/* ==== API catalog table ==== */
+.catalog-wrap{flex:1;min-height:0;overflow:auto;width:var(--catalog-shell-width,100%);max-width:100%}
+#catalogTable{table-layout:auto;width:var(--catalog-table-width,100%);min-width:var(--catalog-table-width,100%);border-collapse:collapse;font-size:13px;margin:0}
+#catalogTable th{
+  background:var(--panel);
+  padding:10px 12px;
+  text-align:left;
+  font-weight:600;
+  color:var(--text);
+  border-bottom:1px solid rgba(var(--hl),.1);
+  font-size:12px;
+  white-space:nowrap;
+  letter-spacing:.5px;
+  position:sticky;
+  top:0;
+  z-index:1
+}
+#catalogTable td{
+  padding:10px 12px;
+  color:var(--text);
+  border-bottom:1px solid rgba(var(--hl),.05);
+  font-size:13px;
+  vertical-align:top;
+  overflow:hidden;
+  text-overflow:ellipsis;
+  white-space:nowrap;
+  cursor:pointer
+}
+#catalogTable th:first-child,#catalogTable td:first-child{padding-left:24px}
+#catalogTable tr[data-i]:hover{background:rgba(var(--hl),.04)}
+#catalogTable .col-id,#catalogTable .col-method{width:1%;text-align:center}
+#catalogTable .col-path{text-align:left}
+#catalogTable td.col-path{font-weight:600}    /* the path is the row's name: a little bolder, as the first text column of every table */
+#catalogTable.tight td.col-path{white-space:normal;overflow-wrap:anywhere}
+#catalogTable .col-run{width:1%;min-width:64px;text-align:center;padding-right:20px}
+#catalogTable .col-access,#catalogTable .col-rate,#catalogTable .col-cache{width:1%;white-space:nowrap}
+#catalogTable td.col-id{color:var(--muted);font-variant-numeric:tabular-nums}
+#catalogTable td.col-rate,#catalogTable td.col-cache{color:var(--muted);font-size:12px}
+.access{font-size:12px;font-weight:600;color:var(--text)}
+.access-off{color:var(--muted);text-decoration:line-through}    /* the words say Token, Role or Permission; only a route that is off stands apart */
+#catalogTable .table-message{padding:20px;color:var(--muted);text-align:center;cursor:default}
+#catalogTable .table-message.error{color:var(--danger)}
+.method-badge{display:inline-block;font-size:10px;font-weight:700;padding:2px 6px;border-radius:var(--radius-sm);min-width:32px;text-align:center;text-transform:uppercase}
+.method-badge.get{background:rgba(56,161,105,.2);color:var(--primary)}
+.method-badge.post{background:rgba(66,153,225,.2);color:var(--accent)}
+.method-badge.put{background:rgba(237,137,54,.2);color:var(--warn)}
+.method-badge.delete{background:rgba(220,53,69,.2);color:var(--danger)}
+
+/* ==== runner form ==== */
+#runnerPathHeader{font-size:13px;color:var(--muted);font-family:var(--mono);flex:1;min-width:0}
+.endpoint{display:flex;align-items:center;gap:10px;font-family:var(--mono);line-height:1;width:100%}
+.endpoint .method-badge{margin:0;line-height:1.2}
+.endpoint-path{font-size:13px;font-weight:600;color:var(--text);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;min-width:0}
+.runner-body{display:flex;flex-direction:column;gap:10px;padding-bottom:12px;overflow-y:auto}
+.runner-body>.modal-card{margin-bottom:0}
+.card-fixed{flex:0 0 auto}
+.adhoc-banner{padding:10px 16px;background:rgba(237,137,54,.1);border-bottom:1px solid rgba(237,137,54,.3);color:var(--warn);font-size:11px;font-weight:600;line-height:1.5}
+#apiForm{display:flex;flex-direction:column;gap:24px}
+.raw-body{
+  width:100%;
+  height:auto;
+  min-height:120px;
+  padding:12px 14px;
+  font-family:var(--mono);
+  font-size:13px;
+  line-height:1.5;
+  border-radius:var(--radius);
+  border:1px solid var(--line);
+  background:var(--field);
+  color:var(--text);
+  box-sizing:border-box;
+  resize:vertical
+}
+.raw-body:focus{outline:none;border-color:var(--accent)}
+.section-label{display:flex;align-items:center;gap:12px;font-size:12px;font-weight:700;color:var(--accent);margin-bottom:12px;text-transform:uppercase;letter-spacing:1px}
+.section-group{display:none}
+.section-group.active{display:block}
+.dynamic-container{display:flex;flex-direction:column;gap:12px}
+.input-row{display:flex;gap:10px;align-items:center;animation:slideIn .3s ease;position:relative}
+.row-key-box{flex:0 0 180px;position:relative;display:flex;align-items:center}
+.row-key-fixed{
+  flex:0 0 180px;
+  padding:11px 14px;
+  font-size:14px;
+  border-radius:var(--radius);
+  border:1px solid rgba(var(--hl),.04);
+  background:rgba(var(--hl),.02);
+  color:var(--muted);
+  cursor:default;
+  box-sizing:border-box;
+  white-space:nowrap
+}
+.req-star{color:var(--danger);margin-right:4px;font-weight:700}
+.input-wrapper{position:relative;flex:1;display:flex;align-items:center}
+input,select{
+  width:100%;
+  height:auto;
+  padding:12px 36px 12px 14px;
+  font-size:14px;
+  border-radius:var(--radius);
+  border:1px solid var(--line);
+  background:var(--field);
+  color:var(--text);
+  box-sizing:border-box;
+  font-family:inherit
+}
+input:focus,select:focus{outline:none;border-color:var(--accent)}
+input[readonly]{background:rgba(var(--hl),.02);border-color:rgba(var(--hl),.04);cursor:default}
+input::placeholder{color:rgba(154,160,166,.5)}
+select.row-val,.json-type-selector{
+  appearance:none;
+  -webkit-appearance:none;
+  background-image:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='12' height='12' fill='%239aa0a6' viewBox='0 0 16 16'%3E%3Cpath d='M7.247 11.14 2.451 5.658C1.885 5.013 2.345 4 3.204 4h9.592a1 1 0 0 1 .753 1.659l-4.796 5.48a1 1 0 0 1-1.506 0z'/%3E%3C/svg%3E");
+  background-repeat:no-repeat;
+  background-position:right 12px center
+}
+select.row-val{padding-right:64px}
+.json-type-selector{flex:0 0 auto;min-width:90px;width:auto;cursor:pointer}
+.clear-input-btn{position:absolute;right:8px;background:none;border:none;color:var(--muted);font-size:16px;cursor:pointer;padding:4px;display:none;z-index:10}
+.clear-input-btn.show{display:block}
+.toggle-mode-btn{
+  position:absolute;
+  right:32px;
+  top:50%;
+  transform:translateY(-50%);
+  background:none;
+  border:none;
+  color:var(--muted);
+  cursor:pointer;
+  display:flex;
+  align-items:center;
+  justify-content:center;
+  z-index:11;
+  width:24px;
+  height:24px;
+  border-radius:var(--radius-sm);
+  transition:all .2s;
+  opacity:.6
+}
+.toggle-mode-btn:hover{background:rgba(var(--hl),.05);color:var(--accent);opacity:1}
+.input-wrapper input.row-val~.toggle-mode-btn{color:var(--accent);opacity:1;background:rgba(56,161,105,.15);border:1px solid rgba(56,161,105,.3)}
+.input-wrapper select.row-val~.toggle-mode-btn,.input-wrapper select.row-val~.clear-input-btn{right:36px}
+.input-wrapper select.row-val[data-has-value]~.toggle-mode-btn{right:60px}
+.remove-btn{background:none;color:var(--muted);border:none;width:36px;height:36px;flex:0 0 36px;cursor:pointer;display:flex;align-items:center;justify-content:center;border-radius:var(--radius)}
+.remove-btn:hover:not(:disabled){color:var(--danger);background:rgba(220,53,69,.1)}
+.remove-btn:disabled{opacity:.3;cursor:not-allowed}
+
+/* ==== response card ==== */
+#responseBox{display:none;flex:1;flex-direction:column;min-height:280px;max-height:600px;box-shadow:0 8px 32px rgba(0,0,0,.4)}
+#responseBox.show{display:flex}
+#responseCode{font-weight:400;margin-left:8px}
+#responseCode .ok{color:var(--primary);font-weight:600}
+#responseCode .err{color:var(--danger);font-weight:600}
+#responseCode .info{color:var(--accent);font-weight:600}
+#responseCode .ms{color:var(--muted);font-size:11px;margin-left:8px}
+.resp-body{padding:0;overflow-y:auto;display:flex;flex-direction:column}
+.resp-content{overflow-y:auto;flex:1;position:relative}
+.resp-view{display:none}
+.resp-view.active{display:block}
+.resp-pre{padding:20px;margin:0;font-size:13px;font-family:var(--mono);color:var(--text);white-space:pre-wrap;word-break:break-all;background:none;border:none;line-height:1.5}
+.view-empty{padding:50px;text-align:center;color:var(--muted);line-height:1.6}
+.jk{color:#7ec8e3}
+.js{color:#98c379}
+.jn{color:#d19a66}
+.jb{color:#c678dd}
+.jl{color:#56b6c2}
+:root[data-theme="light"] .jk,:root[data-theme="light"] .tree-key{color:#0b6e99}
+:root[data-theme="light"] .js{color:#3f7d20}
+:root[data-theme="light"] .jn{color:#a85a00}
+:root[data-theme="light"] .jb{color:#8a3fb5}
+:root[data-theme="light"] .jl{color:#127a85}
+.jl.dim{opacity:.7}
+#viewPretty{padding:12px;overflow:auto}
+#viewPretty>.tree-node,#apiDetailContent>.tree-node{margin-left:0}
+.tree-node{margin-left:20px;position:relative}
+.tree-node:first-child{margin-top:2px}
+.tree-toggle,.tree-row{display:flex;align-items:center;padding:2px 0;font-family:var(--mono);font-size:12px;gap:8px;border-radius:var(--radius-sm);transition:background .2s}
+.tree-toggle{cursor:pointer}
+.tree-toggle:hover{background:rgba(var(--hl),.05)}
+.tree-arrow{width:12px;display:flex;align-items:center;justify-content:center;font-size:8px;opacity:.6;flex-shrink:0;transition:transform .2s}
+.tree-arrow.open{transform:rotate(90deg)}
+.tree-spacer{width:12px;flex-shrink:0}
+.tree-key{color:#7ec8e3;font-weight:600;flex-shrink:0}
+.tree-colon,.tree-bracket{color:var(--muted)}
+.tree-bracket.open{margin-left:4px}
+.tree-val{color:var(--text);word-break:break-all}
+.tree-content{display:none}
+.tree-content.show{display:block}
+.tree-summary{font-size:11px;color:var(--muted);margin-left:8px}
+.chart{padding:24px}
+.chart-row{margin-bottom:12px}
+.chart-head{display:flex;justify-content:space-between;font-size:12px;margin-bottom:4px}
+.chart-head b{color:var(--accent);font-weight:600}
+.chart-bar{height:8px;background:rgba(var(--hl),.05);border-radius:4px;overflow:hidden}
+.chart-fill{height:100%;background:var(--accent);border-radius:4px;transition:width .5s ease}
+
+/* ==== response grid (table view) ==== */
+.modal-card.grid-card{margin:16px}
+.grid-card>.modal-card-body{padding:0}
+.grid-wrap{overflow:auto}
+.grid-tbl{border-collapse:separate;border-spacing:0;table-layout:auto;width:max-content;font-size:12px}
+.grid-tbl-root{min-width:100%}
+.grid-tbl th,.grid-tbl td{
+  border-right:1px solid rgba(var(--hl),.06);
+  border-bottom:1px solid rgba(var(--hl),.06);
+  padding:calc(var(--cell-y) - 2px) 10px;
+  text-align:left;
+  vertical-align:top;
+  white-space:nowrap
+}
+.grid-tbl th:last-child,.grid-tbl td:last-child{border-right:none}
+.grid-tbl th{background:var(--panel);font-weight:600;color:var(--text);font-size:12px;letter-spacing:.5px;position:relative;user-select:none}
+.grid-tbl-root>thead>tr>th{position:sticky;top:0;z-index:2}
+.grid-tbl td{color:var(--text)}
+.grid-tbl .grid-key{width:1%;white-space:nowrap}
+.grid-tbl td.grid-key{color:var(--text);font-weight:600}
+.grid-tbl td.grid-nest{padding:4px 6px}
+.grid-tbl td.grid-nest .grid-tbl{border:1px solid var(--line)}
+.grid-cell{display:flex;align-items:center;gap:6px}
+.grid-cell-text{display:inline-block;max-width:280px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;vertical-align:middle;font-family:var(--mono);font-size:12px}
+.cell-expand-btn{padding:2px;flex-shrink:0;margin-left:auto}
+.grid-kv>tbody>tr>td>.grid-cell>.grid-cell-text{flex:1;max-width:none;min-width:120px;contain:inline-size}
+.nested-toggle{cursor:pointer;font-family:var(--mono);font-size:11px;color:var(--text);margin:2px 2px 4px;display:inline-block;padding:2px 6px;background:rgba(var(--hl),.05);border-radius:var(--radius-sm)}
+.col-resizer{width:4px;height:100%;position:absolute;right:0;top:0;cursor:col-resize;background:rgba(var(--hl),.03);z-index:10;transition:background .2s}
+.col-resizer:hover,.col-resizer.dragging{background:var(--accent)}
+
+/* ==== detail, cURL and parameter modals ==== */
+#apiDetailContent{background:var(--field);border-radius:var(--radius-lg);border:1px solid var(--line)}
+#apiDetailContent.tree{padding:20px;overflow-y:auto;max-height:60vh}
+#apiDetailContent.curl{overflow-y:auto;max-height:70vh;background:transparent;border:none}
+#apiDetailModal .view-toggle:not(.active){opacity:.5}
+.curl-cards{display:flex;flex-direction:column;gap:10px}
+.curl-cards .modal-card{margin-bottom:0;flex-shrink:0}
+.curl-action{padding:4px;color:var(--muted);flex:0 0 auto}
+.curl-pre{
+  margin:0;
+  padding:12px;
+  border-radius:var(--radius);
+  background:var(--field);
+  border:1px solid var(--line);
+  font-size:12px;
+  line-height:1.55;
+  white-space:pre-wrap;
+  word-break:break-word;
+  font-family:var(--mono);
+  color:var(--text)
+}
+
+/* ==== paste cURL modal ==== */
+.paste-body{padding:20px;display:flex;flex-direction:column}
+.paste-label-row{display:flex;justify-content:space-between;align-items:center;margin-bottom:8px}
+.paste-label{font-size:11px;font-weight:700;color:var(--muted);text-transform:uppercase;letter-spacing:1px;display:flex;align-items:center;gap:8px}
+.file-badge{padding:2px 8px;border-radius:var(--radius-sm);background:rgba(66,153,225,.15);color:var(--accent);border:1px solid rgba(66,153,225,.25);font-size:11px;font-family:var(--mono);text-transform:none}
+#pasteCurlInput{
+  width:100%;
+  min-height:280px;
+  padding:14px;
+  font-family:var(--mono);
+  font-size:13px;
+  border-radius:var(--radius);
+  border:1px solid var(--line);
+  background:var(--field);
+  color:var(--text);
+  box-sizing:border-box;
+  resize:vertical;
+  outline:none;
+  line-height:1.5;
+  transition:border-color .2s,background .2s
+}
+#pasteCurlInput.drag-over{border-color:var(--accent);background:rgba(66,153,225,.05)}
+.paste-error{margin-top:10px;padding:10px 12px;background:rgba(220,53,69,.1);border:1px solid rgba(220,53,69,.3);border-radius:var(--radius);color:var(--danger);font-size:12px;font-family:var(--mono)}
+
+
+/* ==== phones ==== */
+@media (max-width:760px){
+  :root{--catalog-shell-width:100vw;--card-pad:14px}
+  body{overflow-x:hidden}
+  .container{max-width:100%;margin:0;padding:8px}
+  .card{border-radius:var(--radius-lg)}
+  dialog.modal{overflow-y:auto}
+  .modal .modal-content{width:calc(100vw - 16px);max-width:calc(100vw - 16px);margin:8px auto;border-radius:var(--radius-lg)}
+  .modal-header{padding:10px 12px;gap:8px;align-items:flex-start}
+  .modal-header h3{min-width:0;line-height:1.35;word-break:break-word}
+  .modal-actions{gap:4px;flex-wrap:wrap;justify-content:flex-end;max-width:58%}
+  .icon-btn{padding:7px;min-width:34px;min-height:34px}
+  .modal-body,.paste-body{padding:14px;max-height:none;overflow-y:auto}
+  .modal-card{border-radius:var(--radius-lg);margin-bottom:12px}
+  .modal-card-header{height:auto;min-height:40px;padding:8px 10px;gap:8px}
+  .modal-card-header h4{line-height:1.35;min-width:0}
+  .modal-card-body{padding:12px}
+  .header-search{margin-bottom:var(--card-pad)}
+  .catalog-wrap{max-height:calc(100vh - 300px);min-height:280px}
+  #catalogTable{min-width:620px}
+  #catalogTable th,#catalogTable td{padding:calc(var(--cell-y) + 1px) 8px;font-size:12px}
+  #catalogTable th:first-child,#catalogTable td:first-child{padding-left:12px}
+  #catalogTable .col-id{width:30px;min-width:30px}
+  #catalogTable .col-method{width:56px;min-width:56px}
+  #catalogTable .col-path{width:240px}
+  #catalogTable .col-run{width:38px;min-width:38px}
+  #catalogTable .col-rate,#catalogTable .col-cache{display:none}
+  .resp-pre{padding:14px;font-size:12px;line-height:1.45}
+  #responseBox{max-height:none}
+  #responseBox>.modal-card-header{flex-wrap:wrap}
+  #responseBox .card-actions{flex-wrap:wrap;margin-left:0}
+  .endpoint-path{white-space:normal;overflow-wrap:anywhere}
+  #runnerPathHeader{overflow:hidden}
+  .input-row{flex-wrap:wrap;align-items:stretch;gap:8px}
+  .input-row>:first-child{flex:1 1 100%;width:100%;min-width:0;overflow:hidden;text-overflow:ellipsis}
+  .input-wrapper{flex:1 1 calc(100% - 46px);min-width:0}
+  .json-type-selector{flex:0 0 96px;min-width:96px}
+  .remove-btn{align-self:center}
+  .btn{width:100%;min-height:44px;padding:12px 16px}
+}
+@media (max-width:420px){
+  .container{padding:6px}
+  .modal-header{flex-direction:column;align-items:stretch}
+  .modal-actions{max-width:100%;justify-content:flex-start}
+  .modal-body,.paste-body{padding:10px}
+  .modal-card-header{padding:8px}
+  .json-type-selector{flex:1 1 100%;width:100%}
+}
+</style>
+</head>
+<body>
+<div class="container">
+  <div class="card">
+    <div class="modal-header app-header">
+      <h3>API<span class="page-ver"></span></h3>
+      <div class="modal-actions app-actions">
+        <div class="pages" id="pagesWrap" hidden>
+          <button type="button" class="pages-btn" id="pagesBtn" aria-haspopup="true" aria-expanded="false">Pages<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 9l6 6 6-6"/></svg></button>
+          <div class="account-menu" id="pagesMenu" role="menu" hidden></div>
+        </div>
+        <button type="button" class="icon-btn" id="pasteCurlToggleBtn" data-icon="curl" data-size="18" data-tip="Paste cURL"></button>
+        <!-- account menu -->
+        <div class="page-account">
+          <button type="button" class="primary" id="loginOpenBtn" hidden>Log in</button>
+          <div class="account" id="accountWrap" hidden>
+            <button type="button" class="avatar" id="accountBtn" data-tip="Account" aria-haspopup="true" aria-expanded="false" aria-label="Account menu"><span id="avatarText">?</span></button>
+            <div class="account-menu" id="accountMenu" role="menu" hidden>
+              <button type="button" class="account-item" id="profileBtn" role="menuitem">
+                <svg viewBox="0 0 24 24" aria-hidden="true">
+                  <circle cx="12" cy="8" r="4"/>
+                  <path d="M4 21a8 8 0 0 1 16 0"/>
+                </svg>My profile</button>
+              <button type="button" class="account-item" id="syncBtn" role="menuitem">
+                <svg viewBox="0 0 24 24" aria-hidden="true">
+                  <path d="M20 7v5h-5M4 17v-5h5"/>
+                  <path d="M6.1 7a7 7 0 0 1 11.6-1L20 9M4 15l2.3 3A7 7 0 0 0 17.9 17"/>
+                </svg>Sync</button>
+              <button type="button" class="account-item" id="settingsBtn" role="menuitem">
+                <svg viewBox="0 0 24 24" aria-hidden="true">
+                  <circle cx="12" cy="12" r="3"/>
+                  <path d="M19.4 15a1.7 1.7 0 0 0 .3 1.8l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.7 1.7 0 0 0-1.8-.3 1.7 1.7 0 0 0-1 1.5V21a2 2 0 1 1-4 0v-.1a1.7 1.7 0 0 0-1.1-1.5 1.7 1.7 0 0 0-1.8.3l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1a1.7 1.7 0 0 0 .3-1.8 1.7 1.7 0 0 0-1.5-1H3a2 2 0 1 1 0-4h.1a1.7 1.7 0 0 0 1.5-1.1 1.7 1.7 0 0 0-.3-1.8l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1a1.7 1.7 0 0 0 1.8.3H9a1.7 1.7 0 0 0 1-1.5V3a2 2 0 1 1 4 0v.1a1.7 1.7 0 0 0 1 1.5 1.7 1.7 0 0 0 1.8-.3l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.7 1.7 0 0 0-.3 1.8V9a1.7 1.7 0 0 0 1.5 1H21a2 2 0 1 1 0 4h-.1a1.7 1.7 0 0 0-1.5 1z"/>
+                </svg>Settings</button>
+              <button type="button" class="account-item danger-item" id="logoutBtn" role="menuitem">
+                <svg viewBox="0 0 24 24" aria-hidden="true">
+                  <path d="M10 17l5-5-5-5"/>
+                  <path d="M15 12H3"/>
+                  <path d="M15 4h5v16h-5"/>
+                </svg>Logout</button>
+            </div>
+          </div>
+        </div>
+      </div>
+    </div>
+    <div class="modal-body app-body">
+      <div class="search-row">
+        <div class="header-search">
+          <input type="text" id="catalogSearch" placeholder="Search" aria-label="Search APIs" autocomplete="off" spellcheck="false" />
+        </div>
+        <span id="catalogCount" class="search-count" aria-live="polite"></span>
+      </div>
+      <div class="modal-card app-panel">
+        <div class="modal-card-body"><div class="catalog-wrap"><table id="catalogTable"></table></div></div>
+      </div>
+    </div>
+  </div>
+</div>
+
+<!-- ==== API runner ==== -->
+<dialog id="apiRunnerModal" class="modal" tabindex="-1" aria-labelledby="runnerTitle">
+  <div class="modal-content runner-content">
+    <div class="modal-header">
+      <h3 id="runnerTitle">Run API</h3>
+      <div class="modal-actions">
+        <button type="button" class="btn btn-danger compact" id="stopRequestBtn" hidden>Stop</button>
+        <button type="submit" class="btn btn-primary compact" id="runBtn" form="apiForm" data-tip="Run (Ctrl/⌘+Enter)">
+          <div class="spinner"></div><span id="runBtnIcon" class="btn-icon" data-icon="play" data-size="14"></span><span id="runBtnText">Run</span>
+        </button>
+        <button type="button" class="icon-btn" id="runnerCloseBtn" data-icon="close" data-size="24" data-tip="Close (Esc)"></button>
+      </div>
+    </div>
+    <div class="modal-body runner-body">
+      <div class="modal-card card-fixed">
+        <div class="modal-card-header"><div id="runnerPathHeader"></div></div>
+        <div id="runnerAdhocBanner" class="adhoc-banner" hidden>Ad-hoc cURL</div>
+        <div class="modal-card-body">
+          <form id="apiForm">
+            <div class="section-group" id="headersSection">
+              <div class="section-label">Headers <button type="button" id="headersAdd" class="add-btn-small" data-tip="Add header">+</button></div>
+              <div id="headersList" class="dynamic-container"></div>
+            </div>
+            <div class="section-group" id="pathSection">
+              <div class="section-label">Path Params <button type="button" id="pathAdd" class="add-btn-small" data-tip="Add path parameter">+</button></div>
+              <div id="pathList" class="dynamic-container"></div>
+            </div>
+            <div class="section-group" id="querySection">
+              <div class="section-label">Query Params <button type="button" id="queryAdd" class="add-btn-small" data-tip="Add query parameter">+</button></div>
+              <div id="queryList" class="dynamic-container"></div>
+            </div>
+            <div class="section-group" id="formSection">
+              <div class="section-label">Form Data <button type="button" id="formAdd" class="add-btn-small" data-tip="Add form field">+</button></div>
+              <div id="formList" class="dynamic-container"></div>
+            </div>
+            <div class="section-group" id="jsonSection">
+              <div class="section-label">JSON Body <button type="button" id="jsonAdd" class="add-btn-small" data-tip="Add JSON field">+</button></div>
+              <div id="jsonList" class="dynamic-container"></div>
+            </div>
+            <div class="section-group" id="fileSection">
+              <div class="section-label">File</div>
+              <div class="dynamic-container">
+                <div class="input-row">
+                  <div class="row-key-fixed"><span class="req-star">*</span>file</div>
+                  <div class="input-wrapper"><input type="file" id="fileBody" class="row-val" aria-label="File"></div>
+                </div>
+              </div>
+            </div>
+            <div class="section-group" id="rawSection">
+              <div class="section-label">Raw Body</div>
+              <textarea id="rawBody" class="raw-body" rows="6" spellcheck="false" aria-label="Raw body"></textarea>
+            </div>
+          </form>
+        </div>
+      </div>
+      <div class="modal-card" id="responseBox">
+        <div class="modal-card-header">
+          <h4>API RESPONSE <span id="responseCode"></span></h4>
+          <div class="card-actions">
+            <button type="button" class="view-btn" data-view="raw" id="btnRaw" data-icon="code" data-tip="Raw view" disabled></button>
+            <button type="button" class="view-btn" data-view="headers" id="btnHeaders" data-icon="headers" data-tip="Response headers" disabled></button>
+            <button type="button" class="icon-btn" id="responseJson" data-icon="download" data-tip="Download JSON" disabled></button>
+            <button type="button" class="icon-btn" id="responseCopy" data-icon="copy" data-tip="Copy response" disabled></button>
+            <div class="action-divider"></div>
+            <button type="button" class="view-btn" data-view="pretty" id="btnPretty" data-icon="list" data-tip="Tree view" disabled></button>
+            <button type="button" class="view-btn" data-view="chart" id="btnChart" data-icon="chart" data-tip="Chart view" disabled></button>
+            <div class="action-divider"></div>
+            <button type="button" class="view-btn" data-view="table" id="btnTable" data-icon="table" data-tip="Table view" disabled></button>
+            <button type="button" class="icon-btn" id="responseCsv" data-icon="downloadCsv" data-tip="Download CSV" disabled></button>
+            <div class="action-divider"></div>
+            <button type="button" class="icon-btn" id="responseCopyFull" data-icon="copyCurl" data-tip="Copy cURL and response" disabled></button>
+            <button type="button" class="icon-btn delete" id="runnerResetBtn" data-icon="trash" data-size="18" data-tip="Clear saved response" disabled></button>
+          </div>
+        </div>
+        <div class="modal-card-body resp-body">
+          <div class="resp-content">
+            <div id="viewPretty" class="resp-view"></div>
+            <div id="viewRaw" class="resp-view active"><pre class="resp-pre" id="rawPre"></pre></div>
+            <div id="viewTable" class="resp-view"></div>
+            <div id="viewChart" class="resp-view"></div>
+            <div id="viewHeaders" class="resp-view"><pre class="resp-pre" id="headersPre"></pre></div>
+          </div>
+        </div>
+      </div>
+    </div>
+  </div>
+</dialog>
+
+<!-- ==== JSON and cURL detail ==== -->
+<dialog id="apiDetailModal" class="modal" tabindex="-1" aria-labelledby="apiDetailTitle">
+  <div class="modal-content detail-content">
+    <div class="modal-header">
+      <h3 id="apiDetailTitle">Response</h3>
+      <div class="modal-actions">
+        <button type="button" class="icon-btn view-toggle" id="apiDetailTreeBtn" data-icon="list" data-size="20" data-tip="Tree view"></button>
+        <button type="button" class="icon-btn view-toggle" id="apiDetailTableBtn" data-icon="table" data-size="20" data-tip="Table view"></button>
+        <div class="action-divider" id="apiDetailDivider"></div>
+        <button type="button" class="icon-btn" id="apiDetailJson" data-icon="downloadJson" data-size="20" data-tip="Download JSON"></button>
+        <button type="button" class="icon-btn" id="apiDetailCopy" data-icon="copy" data-size="20" data-tip="Copy"></button>
+        <button type="button" class="icon-btn" id="apiDetailCloseBtn" data-icon="close" data-size="24" data-tip="Close"></button>
+      </div>
+    </div>
+    <div class="modal-body"><div id="apiDetailContent"></div></div>
+  </div>
+</dialog>
+
+<!-- ==== Paste cURL ==== -->
+<dialog id="pasteCurlModal" class="modal" tabindex="-1" aria-labelledby="pasteCurlTitle">
+  <div class="modal-content paste-content">
+    <div class="modal-header">
+      <h3 id="pasteCurlTitle">Paste cURL</h3>
+      <div class="modal-actions">
+        <input type="file" id="pasteCurlFileInput" accept=".txt,.sh,.curl,text/plain" hidden>
+        <button type="button" class="btn btn-upload compact" id="pasteCurlUploadBtn" data-tip="Upload a cURL file (.txt, .sh)">
+          <span class="btn-icon" data-icon="upload" data-size="14"></span><span>Upload File</span>
+        </button>
+        <button type="button" class="btn btn-primary compact" id="pasteCurlSubmitBtn" data-tip="Run cURL (Ctrl/⌘+Enter)">
+          <span class="btn-icon" data-icon="play" data-size="13"></span><span>Run</span>
+        </button>
+        <button type="button" class="icon-btn" id="pasteCurlCloseBtn" data-icon="close" data-size="24" data-tip="Close (Esc)"></button>
+      </div>
+    </div>
+    <div class="modal-body paste-body">
+      <div class="paste-label-row">
+        <div class="paste-label"><span>cURL Command</span><span id="pasteCurlFileBadge" class="file-badge" hidden></span></div>
+        <button type="button" class="link-btn" id="pasteCurlBodyUploadBtn" data-tip="Choose a text file">
+          <span class="btn-icon" data-icon="upload" data-size="12"></span><span>Upload .txt file</span>
+        </button>
+      </div>
+      <textarea id="pasteCurlInput" placeholder="Paste cURL" spellcheck="false"></textarea>
+      <div id="pasteCurlError" class="paste-error" hidden></div>
+    </div>
+  </div>
+</dialog>
+
+<!-- ==== dialogs and toast ==== -->
+<dialog class="dlg" id="blockedDialog" aria-labelledby="blockedTitle">
+  <div class="dlg-head">
+    <div><h3 id="blockedTitle"></h3></div>
+    <button type="button" class="dlg-x" id="blockedClose" aria-label="Close" data-tip="Close"></button>
+  </div>
+  <div class="dlg-body"><p class="confirm-text" id="blockedText"></p></div>
+</dialog>
+<dialog class="dlg" id="pageDialog" aria-labelledby="pageTitle">
+  <div class="dlg-head">
+    <div><h3 id="pageTitle"></h3><p class="dlg-sub" id="pageSub" hidden></p></div>
+    <button type="button" class="dlg-x" id="pageClose" aria-label="Close" data-tip="Close"></button>
+  </div>
+  <div class="dlg-body" id="pageBody"></div>
+  <div class="dlg-actions" id="pageActions" hidden></div>
+</dialog>
+<dialog class="dlg" id="permissionsDialog" aria-labelledby="permissionsTitle">
+  <div class="dlg-head">
+    <div><h3 id="permissionsTitle">Permissions</h3><p class="dlg-sub" id="permissionsSub"></p></div>
+    <button type="button" class="dlg-x" id="permissionsClose" aria-label="Close" data-tip="Close"></button>
+  </div>
+  <div class="dlg-body" id="permissionsBody"></div>
+</dialog>
+<div class="toast" id="toast" role="status" aria-live="polite" popover="manual">
+  <span class="toast-icon" aria-hidden="true"></span><span class="toast-text"></span>
+  <button class="toast-close" id="toastClose" type="button" aria-label="Close" data-tip="Close">×</button>
+</div>
+<script>
+/* ==== shared state and DOM helpers ==== */
+const d = document;
+const UI = id => d.getElementById(id);
+/* ==== page settings and the account block ==== */
+// API works logged out (public routes); Log in opens the runner of POST /login (any user, any role: each sees what the backend allows), and running
+// /login or /signup logs in. The button shows only when the API list has POST /login (PAGE.hasLogin).
+// The OpenAPI spec is its reference data: the IndexedDB record "openapi", downloaded on first open and by every sync (3 hours, or Sync now); responses stay in memory
+// localStorage "api" = {v, token, user, synced_at} (the account block)
+const PAGE = {
+  key: "api",
+  title: "API",
+  hasLogin: false,
+  idb: true,
+  permissionNames: () => Object.fromEntries(COMMANDS.filter(c => c.id != null).map(c => [c.id, `${c.m} ${c.p}`])),
+  profileColumns: () => (COMMANDS.find(c => c.m === "PUT" && c.p === "/my/profile-update")?.j || []).map(row => row.k),
+  login: () => openLoginRunner(),
+  refresh: () => specRefresh(),
+  onOut: () => { Store.responses.clear() }
+};
+/* ==== account ==== */
+// The account part of the page: the page sets PAGE just above this block and calls Page.start() last.
+// localStorage[PAGE.key] = {v, token, user, synced_at, tab, settings}; IndexedDB database PAGE.key, store "cache", records {name, user_id, saved_at, data}.
+// Logged in means a valid token object; the user comes from GET /my/profile and is checked on every sync; Sync runs every 3 hours and from the
+// account menu; logout ends the user's sessions on the server (POST /my/logout) and clears everything in every tab.
+// Without a login the page still works (the routes that need no token); PAGE.login opens its login (the runner of the login route).
+const Page = (() => {
+  const STORAGE_KEY = PAGE.key, STORAGE_VERSION = 1, IDB_STORE = "cache", IDB_VERSION = 2, SYNC_EVERY_MS = 3 * 3600 * 1000, LOGOUT_WAIT_MS = 5000;
+  const EXPIRED = "Your session has expired. Please log in again.";
+  const el = id => document.getElementById(id);
+  const esc = v => String(v ?? "").replace(/[&<>"']/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c]);
+  const dash = v => v == null || v === "" ? "-" : esc(v);
+  const nowSec = () => Math.floor(Date.now() / 1000);
+  const ICON = {
+    x: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="m6 6 12 12M18 6 6 18"/></svg>',
+    copy: '<svg viewBox="0 0 24 24" aria-hidden="true"><rect x="9" y="9" width="12" height="12" rx="2"/><path d="M5 15V5a2 2 0 0 1 2-2h10"/></svg>',
+    pencil: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 20h9"/><path d="M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4z"/></svg>',
+    eye: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7S2 12 2 12z"/><circle cx="12" cy="12" r="3"/></svg>',
+    eyeOff: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 3l18 18"/>'
+      + '<path d="M10.6 5.1A10.4 10.4 0 0 1 12 5c6.5 0 10 7 10 7a17.6 17.6 0 0 1-3.2 4.2M6.6 6.6C3.9 8.4 2 12 2 12s3.5 7 10 7a9.7 9.7 0 0 0 5.4-1.6"/>'
+      + '<path d="M9.9 9.9a3 3 0 0 0 4.2 4.2"/></svg>',
+  };
+
+  /* -- storage -- */
+  const read = () => { try { const s = JSON.parse(localStorage.getItem(STORAGE_KEY) || "{}"); return s && s.v === STORAGE_VERSION ? s : {} } catch { return {} } };
+  const save = changes => {
+    try {
+      localStorage.setItem(STORAGE_KEY,
+        JSON.stringify({
+          ...read(),
+          settings: JSON.parse(localStorage.getItem(STORAGE_KEY) || "{}")?.settings,
+          ...changes,
+          v: STORAGE_VERSION
+        }))
+    } catch {}
+  };    // settings (the theme block's) are kept, even when chosen before login
+  // the whole token object, valid, or logged out
+  const loginValid = token => !!token
+    && typeof token.access_token === "string"
+    && token.access_token !== ""
+    && typeof token.refresh_token === "string"
+    && token.refresh_token !== ""
+    && Number.isFinite(token.access_token_expires_at)
+    && Number.isFinite(token.refresh_token_expires_at)
+    && token.refresh_token_expires_at > nowSec();
+  // a deactivated account: Electron answers 403 "account deactivated" at login, at token refresh and on a write to the user's own row; the page logs out and says so
+  const ACCOUNT_REFUSED = { "account deactivated": "Your account is deactivated. Please contact your admin." };
+  const BLOCKED_TITLE = { [ACCOUNT_REFUSED["account deactivated"]]: "Account deactivated" };
+  let accountRefused = "";    // set by a refused request: every logout until the next login shows it, never "session expired"
+  const userBlock = user => !user ? "Your account could not be loaded." : user.deactivated_at ? ACCOUNT_REFUSED["account deactivated"] : "";
+
+  /* -- IndexedDB cache: big or slow reference data; a record saved for another user is ignored -- */
+  const idbOpen = () => new Promise((resolve, reject) => {
+    const q = indexedDB.open(STORAGE_KEY, IDB_VERSION);
+    q.onupgradeneeded = () => { const db = q.result; if (db.objectStoreNames.contains(IDB_STORE)) db.deleteObjectStore(IDB_STORE); db.createObjectStore(IDB_STORE, { keyPath: "name" }) };
+    q.onsuccess = () => resolve(q.result);
+    q.onerror = () => reject(q.error);
+  });
+  const idbRun = async (mode, work) => {
+    const db = await idbOpen();
+    try {
+      return await new Promise((resolve, reject) => {
+        const q = work(db.transaction(IDB_STORE, mode).objectStore(IDB_STORE));
+        q.onsuccess = () => resolve(q.result);
+        q.onerror = () => reject(q.error)
+      })
+    } finally { db.close() }
+  };
+  const cacheGet = async name => {
+    if (!PAGE.idb) return null;
+    try {
+      const r = await idbRun("readonly", s => s.get(name));
+      return r && r.user_id === (read().user?.id ?? null) ? r : null
+    } catch { return null }
+  };
+  const cacheSet = async (name, data) => { if (!PAGE.idb) return; try { await idbRun("readwrite", s => s.put({ name, user_id: read().user?.id ?? null, saved_at: Date.now(), data })) } catch {} };
+  const cacheCount = async () => { if (!PAGE.idb) return 0; try { return await idbRun("readonly", s => s.count()) } catch { return 0 } };
+  const cacheClear = () => new Promise(resolve => { if (!PAGE.idb) return resolve(); const q = indexedDB.deleteDatabase(STORAGE_KEY); q.onsuccess = q.onerror = q.onblocked = () => resolve() });
+
+  /* -- toast and the one dialog every part of the page uses -- */
+  let toastTimer = null;
+  const toastClose = () => { clearTimeout(toastTimer); if (el("toast").matches(":popover-open")) el("toast").hidePopover() };
+  const toastWait = () => { clearTimeout(toastTimer); toastTimer = setTimeout(toastClose, 6000) };
+  // shown again each time, so it is the newest thing in the top layer (above a dialog opened since)
+  const toast = (text, isError = false) => {
+    const t = el("toast");
+    t.querySelector(".toast-text").textContent = text;
+    t.querySelector(".toast-icon").textContent = isError ? "!" : "✓";
+    t.classList.toggle("error", !!isError);
+    if (t.matches(":popover-open")) t.hidePopover();
+    t.showPopover();
+    toastWait()
+  };
+  el("toast").querySelector(".toast-close").addEventListener("click", toastClose);
+  el("toast").addEventListener("mouseenter", () => clearTimeout(toastTimer));
+  el("toast").addEventListener("mouseleave", () => { if (el("toast").matches(":popover-open")) toastWait() });
+  let dialogOn = {}, dialogLocked = false;
+  // dialog({title, sub, body, actions, on: {buttonId: handler}}): a title, an optional subtitle, a body and actions only when there is something to do
+  // a × on the right of every editable text field on the page (login, dialogs, search, the page's own fields, added later too), shown while it has text: it empties
+  // the field and keeps the focus (always the field's last icon, a password field's eye just left of it; locked fields and text areas get none)
+  const inputClears = root => {
+    for (const input of root.querySelectorAll('input:not([type]),input[type="text"],input[type="email"],input[type="tel"],'
+      + 'input[type="url"],input[type="search"],input[type="number"],input[type="password"]')) {
+      if (input.disabled
+        || input.readOnly
+        || input.closest(".input-clear-wrap")
+        || input.parentElement?.querySelector(":scope > .clear-input-btn"))
+        continue;    // already has its own × (the API page's parameter rows)
+      const wrap = document.createElement("span"), button = document.createElement("button");
+      wrap.className = "input-clear-wrap";
+      input.replaceWith(wrap);
+      button.type = "button";
+      button.className = input.type === "search"
+        || /search|filter/i.test(`${input.placeholder} ${input.getAttribute("aria-label") || ""}`)
+        ? "input-clear search"
+        : "input-clear";    // a search box's × is red, the same on every page
+      button.ariaLabel = "Clear";
+      button.innerHTML = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6l12 12M18 6 6 18"/></svg>';
+      wrap.append(input, button);
+      const show = () => { button.hidden = !input.value };
+      button.addEventListener("click", () => { input.value = ""; input.dispatchEvent(new Event("input", { bubbles: true })); input.focus() });
+      input.addEventListener("input", show);
+      input.addEventListener("focus", show);    // a value set by the page's code shows its × once the field is used
+      show();
+    }
+  };
+  inputClears(document.body);
+  new MutationObserver(changes => {
+    for (const change of changes)
+      for (const node of change.addedNodes)
+        if (node.nodeType === 1 && !node.matches(".input-clear-wrap"))
+          inputClears(node.matches("input") ? node.parentNode : node)
+  }).observe(document.body, { childList: true, subtree: true });
+  const dialog = ({ title, sub = "", body = "", actions = "", on = {} }) => {
+    el("pageDialog").style.height = "";    // only My profile keeps a fixed height
+    el("pageTitle").textContent = title;
+    el("pageSub").textContent = sub;
+    el("pageSub").hidden = !sub;
+    el("pageBody").innerHTML = body + '<div class="error-box" id="pageError" hidden></div>';
+    inputClears(el("pageBody"));
+    el("pageActions").innerHTML = actions;
+    el("pageActions").hidden = !actions;
+    dialogOn = on;
+    if (!el("pageDialog").open) el("pageDialog").showModal();
+  };
+  const dialogClose = () => { if (el("pageDialog").open) el("pageDialog").close() };
+  const dialogError = text => { const e = el("pageError"); if (e) { e.textContent = text || ""; e.hidden = !text } };
+  const dialogLock = on => { dialogLocked = on; for (const b of el("pageDialog").querySelectorAll("button")) b.disabled = on };
+  // the row list of My profile, Sync and any record view: icon and label left, value right, one line between rows
+  const KV_ICONS = {
+    Gender: '<circle cx="12" cy="9" r="5"/><path d="M12 14v7M9 18h6"/>',
+    "Date of birth": '<rect x="3" y="5" width="18" height="16" rx="2"/><path d="M3 10h18M8 3v4M16 3v4"/>',
+    "Profile pic": '<rect x="3" y="3" width="18" height="18" rx="2"/><circle cx="9" cy="9" r="2"/><path d="m21 15-5-5L5 21"/>',
+    Website: '<circle cx="12" cy="12" r="9"/><path d="M3 12h18M12 3a14 14 0 0 1 0 18M12 3a14 14 0 0 0 0 18"/>',
+    Address: '<path d="M12 21s-7-6.2-7-11a7 7 0 0 1 14 0c0 4.8-7 11-7 11Z"/><circle cx="12" cy="10" r="2.5"/>',
+    State: '<path d="m3 6 6-3 6 3 6-3v15l-6 3-6-3-6 3z"/><path d="M9 3v15M15 6v15"/>',
+    "Postal code": '<path d="M4 7h16v12H4z"/><path d="M8 11h8M8 15h5"/>',
+    Language: '<path d="M4 5h8M8 3v2M6 5c0 4 3 7 6 8M10 5c-1 4-4 7-6 8"/><path d="m13 21 4-9 4 9M14.5 18h5"/>',
+    "Time zone": '<circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/>',
+    Currency: '<circle cx="12" cy="12" r="9"/><path d="M15 9.5a3 3 0 0 0-3-1.5c-1.7 0-3 .9-3 2s1.3 1.8 3 2 3 .9 3 2-1.3 2-3 2a3 3 0 0 1-3-1.5M12 6v2M12 16v2"/>',
+    X: '<path d="M10 14a5 5 0 0 0 7 0l3-3a5 5 0 0 0-7-7l-1 1"/><path d="M14 10a5 5 0 0 0-7 0l-3 3a5 5 0 0 0 7 7l1-1"/>',
+    LinkedIn: '<path d="M10 14a5 5 0 0 0 7 0l3-3a5 5 0 0 0-7-7l-1 1"/><path d="M14 10a5 5 0 0 0-7 0l-3 3a5 5 0 0 0 7 7l1-1"/>',
+    Facebook: '<path d="M10 14a5 5 0 0 0 7 0l3-3a5 5 0 0 0-7-7l-1 1"/><path d="M14 10a5 5 0 0 0-7 0l-3 3a5 5 0 0 0 7 7l1-1"/>',
+    Instagram: '<path d="M10 14a5 5 0 0 0 7 0l3-3a5 5 0 0 0-7-7l-1 1"/><path d="M14 10a5 5 0 0 0-7 0l-3 3a5 5 0 0 0 7 7l1-1"/>',
+    GitHub: '<path d="M10 14a5 5 0 0 0 7 0l3-3a5 5 0 0 0-7-7l-1 1"/><path d="M14 10a5 5 0 0 0-7 0l-3 3a5 5 0 0 0 7 7l1-1"/>',
+    YouTube: '<path d="M10 14a5 5 0 0 0 7 0l3-3a5 5 0 0 0-7-7l-1 1"/><path d="M14 10a5 5 0 0 0-7 0l-3 3a5 5 0 0 0 7 7l1-1"/>',
+    Behance: '<path d="M10 14a5 5 0 0 0 7 0l3-3a5 5 0 0 0-7-7l-1 1"/><path d="M14 10a5 5 0 0 0-7 0l-3 3a5 5 0 0 0 7 7l1-1"/>',
+    Name: '<circle cx="12" cy="8" r="4"/><path d="M4 21a8 8 0 0 1 16 0"/>',
+    Username: '<circle cx="12" cy="12" r="4"/><path d="M16 12v1.5a2.5 2.5 0 0 0 5 0V12a9 9 0 1 0-3.5 7.1"/>',
+    Email: '<rect x="3" y="5" width="18" height="14" rx="2"/><path d="m3 7 9 6 9-6"/>',
+    Mobile: '<rect x="7" y="2" width="10" height="20" rx="2"/><path d="M11 18h2"/>',
+    Created: '<rect x="3" y="5" width="18" height="16" rx="2"/><path d="M16 3v4M8 3v4M3 11h18"/>',
+    "Job title": '<rect x="3" y="7" width="18" height="13" rx="2"/><path d="M9 7V5a2 2 0 0 1 2-2h2a2 2 0 0 1 2 2v2M3 13h18"/>',
+    City: '<path d="M12 21s-7-6.2-7-11a7 7 0 0 1 14 0c0 4.8-7 11-7 11Z"/><circle cx="12" cy="10" r="2.5"/>',
+    Country: '<circle cx="12" cy="12" r="9"/><path d="M3 12h18M12 3a14 14 0 0 1 0 18M12 3a14 14 0 0 0 0 18"/>',
+    About: '<path d="M4 6h16M4 11h16M4 16h10"/>',
+    Role: '<path d="M12 3 5 6v5c0 4.5 3 8.3 7 10 4-1.7 7-5.5 7-10V6l-7-3Z"/>',
+    Permissions: '<circle cx="8" cy="15" r="4"/><path d="m11 12 9-9M17 6l3 3M14 9l2 2"/>',
+    ID: '<path d="M5 9h14M5 15h14M10 4 8 20M16 4l-2 16"/>',
+    Password: '<rect x="4" y="11" width="16" height="10" rx="2"/><path d="M8 11V7a4 4 0 0 1 8 0v4"/>',
+    "Local storage": '<rect x="3" y="13" width="18" height="7" rx="2"/><path d="M5 13 7.5 5h9L19 13"/><path d="M7 16.5h.01"/>',
+    IndexedDB: '<ellipse cx="12" cy="5.5" rx="7" ry="2.5"/><path d="M5 5.5v13c0 1.4 3.1 2.5 7 2.5s7-1.1 7-2.5v-13"/><path d="M5 12c0 1.4 3.1 2.5 7 2.5s7-1.1 7-2.5"/>'
+  };
+  const kv = rows => `<div class="kv">${rows.map(([label, html]) => `<div class="kv-row">`
+    + `<span class="kv-label">${KV_ICONS[label] ? `<svg viewBox="0 0 24 24" aria-hidden="true">${KV_ICONS[label]}</svg>` : ""}${esc(label)}</span>`
+    + `<span class="kv-value">${html}</span></div>`).join("")}</div>`;
+  const eyeToggle = (input, button) => {
+    const draw = () => { const shown = input.type === "text"; button.innerHTML = shown ? ICON.eyeOff : ICON.eye; button.ariaLabel = shown ? "Hide password" : "Show password" };
+    button.addEventListener("click", () => { input.type = input.type === "password" ? "text" : "password"; draw(); input.focus() });
+    draw();
+  };
+
+  /* -- requests: the token as Bearer; a 401 renews the token once and retries -- */
+  let refreshing = null;
+  // true: a valid new token is saved; false: the refresh token expired or was refused (log out); null: the server could not be reached (keep the token, try later)
+  const tokenRefresh = () => refreshing ||= (async () => {
+    const token = read().token;
+    if (!loginValid(token)) return false;
+    try {
+      const response = await fetch("/token-refresh", { method: "POST", headers: { Authorization: `Bearer ${token.refresh_token}` } });
+      const body = await response.json().catch(() => ({}));
+      if (response.ok && body.status === 1) { if (!loginValid(body.message)) return false; save({ token: body.message }); return true }
+      if (response.status === 403) accountRefused = ACCOUNT_REFUSED[body.message] || accountRefused;
+      return response.status === 401 || response.status === 403 ? false : null;
+    } catch { return null }
+  })().finally(() => { refreshing = null });
+  const request = async (path, options = {}, retry = true) => {
+    let token = read().token;
+    if (loginValid(token) && token.access_token_expires_at - nowSec() <= 30) {
+      if (await tokenRefresh() === false) { logOut(EXPIRED); throw Object.assign(new Error(EXPIRED), { status: 401 }) }
+      token = read().token
+    }
+    const json = typeof options.body === "string";
+    const headers = { ...(json ? { "Content-Type": "application/json" } : {}), ...(options.headers || {}), ...(loginValid(token) ? { Authorization: `Bearer ${token.access_token}` } : {}) };
+    const response = await fetch(path, { ...options, headers });
+    if (response.status === 403 && loginValid(token)) {
+      const refused = ACCOUNT_REFUSED[(await response.clone().json().catch(() => ({}))).message];
+      if (refused) { accountRefused = refused; logOut(); throw Object.assign(new Error(refused), { status: 403 }) }
+    }
+    if (response.status === 401 && retry && loginValid(token)) {
+      const renewed = await tokenRefresh();
+      if (renewed) return request(path, options, false);
+      if (renewed === false) logOut(EXPIRED);
+    }
+    return response;
+  };
+  // Electron's answer {status: 1, message}: the message, or an Error with the server's text and .status
+  const api = async (path, options = {}) => {
+    const response = await request(path, options);
+    const body = await response.json().catch(() => ({}));
+    if (!response.ok || body.status !== 1) throw Object.assign(new Error(typeof body.message === "string" ? body.message : `HTTP ${response.status}`), { status: response.status });
+    return body.message;
+  };
+
+  /* -- session -- */
+  const loggedIn = () => !el("accountWrap").hidden;
+  // the user (GET /my/profile) into "user": on login, when missing and on every sync; false when the user may not use the page (logged out)
+  const profileLoad = async (force = false) => {
+    if (!loginValid(read().token)) return false;
+    if (force || !read().user) {
+      try { save({ user: await api("/my/profile") }) }
+      catch (error) { if (error.status === 401 || error.status === 403) { logOut(EXPIRED); return false } }    // offline: keep the saved user
+    }
+    const block = userBlock(read().user);
+    if (block) { if (BLOCKED_TITLE[block]) accountRefused = block; logOut(block); return false }
+    renderAccount();
+    return true;
+  };
+  // sync: new token, the user, then the page's data (PAGE.refresh); synced_at when it finishes. step(i) names the step for the Sync dialog
+  const syncSteps = () => ["Renewing login…", "Loading your profile…", ...(PAGE.refresh ? ["Downloading data…"] : [])];
+  // the page's data, one download at a time (a page with no cache yet calls it too): PAGE.refresh, then synced_at, then PAGE.onSynced
+  // sessionId changes at every logout, so a download that finishes after one saves nothing
+  let dataSyncing = null, sessionId = 0;
+  const syncData = (step = () => {}) => dataSyncing ||= (async () => {
+    const session = sessionId;
+    if (PAGE.refresh) { step(2); await PAGE.refresh() }
+    if (session !== sessionId) return;
+    save({ synced_at: Date.now() });
+    PAGE.onSynced?.()
+  })().finally(() => { dataSyncing = null });
+  const syncRun = async (step = () => {}) => {
+    step(0);
+    if (await tokenRefresh() === false) { logOut(EXPIRED); return false }
+    step(1);
+    if (!await profileLoad(true)) return false;
+    await syncData(step);
+    return true;
+  };
+  // 5 minutes or less left on the access token: renew it now (refused → logged out); false when logged out
+  const tokenFresh = async () => {
+    const token = read().token;
+    if (!loginValid(token)) { if (token) logOut(EXPIRED); return false }
+    if (token.access_token_expires_at - nowSec() <= 300 && await tokenRefresh() === false) { logOut(EXPIRED); return false }
+    return true;
+  };
+  // on open, every minute and when the tab comes back: a valid, fresh token; then the user, then a sync when synced_at is 3 hours old
+  const sessionCheck = async () => {
+    if (!read().token || !loggedIn()) return;
+    if (!await tokenFresh()) return;
+    if (!await profileLoad()) return;
+    if (Date.now() - (read().synced_at || 0) > SYNC_EVERY_MS) syncRun().catch(() => {});
+  };
+  // a token object from a login: check it, then the user, then the first sync, then the page
+  const signIn = async token => {
+    if (!loginValid(token)) throw new Error("The server sent an incomplete login. Please try again.");
+    accountRefused = "";
+    save({ token, user: null, synced_at: 0 });
+    let user;
+    try { user = await api("/my/profile") } catch (error) { forgetAll(); throw error }
+    const block = userBlock(user);
+    if (block) { forgetAll(); throw new Error(block) }
+    save({ user });
+    showIn();
+  };
+  const forgetAll = () => { try { localStorage.removeItem(STORAGE_KEY) } catch {} window.pageSettings?.apply(); cacheClear() };    // the settings go too: back on the defaults
+  // logout and every forced logout: forget the key and the cache, close dialogs, show the login with a plain sentence
+  // a blocked account (refused by Electron, or its profile deactivated): logged out, then the "Account deactivated" dialog until OK
+  const logOut = (message = "") => { sessionId++; forgetAll(); const refused = accountRefused; showOut(refused ? "" : message); if (refused) blockedShow(refused) };
+  const blockedShow = text => {
+    el("blockedTitle").textContent = BLOCKED_TITLE[text] || "Account blocked";
+    el("blockedText").textContent = text;
+    if (!el("blockedDialog").open) el("blockedDialog").showModal();
+    el("blockedClose").focus()
+  };
+  const initials = name => {
+    const words = String(name || "").split("@")[0].split(/[\s._-]+/).filter(Boolean);
+    return (words.length > 1 ? words[0][0] + words[1][0] : (words[0] || "?").slice(0, 2)).toUpperCase();
+  };
+  const renderAccount = () => { const u = read().user || {}; el("avatarText").textContent = initials(u.username || u.email) };
+  const showIn = () => {
+    el("loginOpenBtn").hidden = true;
+    el("accountWrap").hidden = false;
+    renderAccount();
+    PAGE.onIn?.(read().user);
+    if (!read().synced_at) syncData().catch(() => {});    // the first sync after a login: the token is new, so only the page's data
+  };
+  const showOut = message => {
+    menuToggle(false);
+    for (const d of document.querySelectorAll("dialog[open]")) d.close();
+    el("accountWrap").hidden = true;
+    el("loginOpenBtn").hidden = !PAGE.hasLogin;
+    PAGE.onOut?.(message);
+    if (message) loginOpen(message);
+  };
+
+  /* -- login: the page's own (API: the runner of the login route), with the reason when the page logged the user out -- */
+  const loginOpen = (message = "") => {
+    if (message) toast(message, true);
+    PAGE.login();
+  };
+
+  /* -- account menu: My profile, Sync, Settings, Logout -- */
+  const menuToggle = open => { const isOpen = open ?? el("accountMenu").hidden; el("accountMenu").hidden = !isOpen; el("accountBtn").setAttribute("aria-expanded", String(isOpen)) };
+  const roleText = role => role == null ? "-" : esc(String(role));    // the role's number, as users.role stores it
+  // the route ids as stored, comma separated ("136, 137"); "None" when there are none: a user tells the developer the numbers, the labels are in the backend
+  // Permissions: users.permissions as it is stored, for every user alike: how many, and an eye that lists them (ID and Name, the name being the route
+  // with that id from PAGE.permissionNames, "-" without one; "No permissions." when the list is empty)
+  const permissionsCell = u => {
+    const ids = Array.isArray(u.permissions) ? u.permissions : [];
+    return `<span class="cell"><span>${ids.length}</span>`
+      + `<button type="button" class="kv-btn permissions-open" data-user="${esc(String(u.id))}" data-permissions="${esc(ids.join(","))}"`
+      + ` aria-label="Show permissions" data-tip="Show permissions">${ICON.eye}</button></span>`
+  };
+  const permissionsOpen = button => {
+    const names = PAGE.permissionNames?.() || {}, ids = button.dataset.permissions.split(",").filter(Boolean).map(Number).sort((x, y) => x - y);
+    el("permissionsSub").textContent = `ID ${button.dataset.user}`;
+    el("permissionsBody").innerHTML = !ids.length
+      ? '<p class="confirm-text">No permissions.</p>'
+      : `<table class="permissions-table"><thead><tr><th>ID</th><th>Name</th></tr></thead><tbody>${ids.map(id => `<tr><td>${id}</td><td>${esc(names[id] ?? "-")}</td></tr>`).join("")}</tbody></table>`;
+    el("permissionsDialog").showModal();
+  };
+  const usernameCell = (u, more = "") => u.username
+    ? `<span class="cell"><span>${esc(u.username)}</span><button type="button" class="kv-btn" data-copy="${esc(u.username)}" aria-label="Copy username">${ICON.copy}</button>${more}</span>`
+    : "-";
+  const idCell = u => u.id != null
+    ? `<span class="cell"><span>${esc(String(u.id))}</span><button type="button" class="kv-btn" data-copy="${esc(String(u.id))}" data-copy-label="ID" aria-label="Copy ID">${ICON.copy}</button></span>`
+    : "-";    // the users id: a user tells an admin this one
+  // My profile is the whole user, in the users row's order, in four cards: Account (ID, Created: fixed), Login details (Username, Password), Access (Role, Permissions: set by
+  // an admin) and Profile (the columns below). Only two things change, each from the pencil in its own card: the password (Update password) and the Profile columns (Edit profile).
+  // a caption (and its card's pencil) over its own card
+  const profileGroup = (title, rows, action = "") => `<div class="kv-section"><div class="kv-group-head"><p class="kv-group">${title}</p>${action}</div>${kv(rows)}</div>`;
+  const profileHead = u => profileGroup("Identity", [["ID", idCell(u)], ["Created", createdCell(u.created_at)]])
+    + profileGroup("Access", [["Role", roleText(u.role)], ["Permissions", permissionsCell(u)]])
+    + '</div><div class="pf-pane" id="pfLogin">'    // the Login tab
+    + profileGroup("Login details",
+      [
+        [
+          "Username",
+          usernameCell(u,
+            `<button type="button" class="kv-btn" id="usernameEdit" aria-label="Change username" data-tip="Change username">${ICON.pencil}</button>`)
+        ],
+        [
+          "Password",
+          `<span class="cell"><span>••••••••</span>`
+            + `<button type="button" class="kv-btn" id="passwordEdit" aria-label="Change password" data-tip="Change password">${ICON.pencil}</button></span>`
+        ]
+      ]);
+  // Profile: the users columns a user changes, as the server lists them (the fields of PUT /my/profile-update, from PAGE.profileColumns): [card,
+  // [[column, label, max length]]]. The card has its own pencil; Save sends only what changed, and the route answers the row as it is now.
+  const PROFILE_LENGTH_MAX = 200;
+  const profileCards = () => [["Profile", (PAGE.profileColumns?.() || []).map(key => [key, key[0].toUpperCase() + key.slice(1).replace(/_/g, " "), PROFILE_LENGTH_MAX])]];
+  const PROFILE_CHECK = {
+    email: [/^[^\s@]+@[^\s@]+\.[^\s@]+$/, "Email must look like name@example.com"],
+    mobile: [/^\+?[0-9][0-9 -]{5,19}$/, "Mobile must be 6-20 digits (spaces, dashes and a leading + allowed)"]
+  };
+  const profileValue = (key, kind, u) => dash(u[key]);
+  const createdCell = iso => {
+    if (!iso) return "-";
+    const days = Math.floor((new Date().setHours(0, 0, 0, 0) - new Date(iso).setHours(0, 0, 0, 0)) / 864e5);
+    return `<span title="${esc(new Date(iso).toLocaleString())}">${days <= 0 ? "Today" : days === 1 ? "Yesterday" : `${days} days ago`}</span>`
+  };
+  // My profile in three tabs: Login (Login details), Account (Identity, Access) and Profile (the editable cards, which a project may add to).
+  // The dialog keeps the Account tab's height on all, so switching never resizes it; a long Profile scrolls inside.
+  const profileOpen = (tab = "login") => {
+    const u = read().user || {},
+      on = {
+        usernameEdit: usernameOpen,
+        passwordEdit: passwordOpen,
+        pfTabAccount: () => profileTab("account"),
+        pfTabLogin: () => profileTab("login"),
+        pfTabProfile: () => profileTab("profile")
+      };
+    const cards = profileCards()
+      .map(([card, fields], i) => {
+        on[`profileEdit${i}`] = () => profileEditOpen(i);
+        return profileGroup(card,
+          fields.map(([key, label, kind]) => [label, profileValue(key, kind, u)]),
+          `<button type="button" class="kv-btn" id="profileEdit${i}" aria-label="Edit ${card.toLowerCase()}" data-tip="Edit ${card.toLowerCase()}">${ICON.pencil}</button>`)
+      })
+      .join("");
+    dialog({ title: "My profile",
+      body: `<div class="pf-tabs" role="tablist"><button type="button" role="tab" id="pfTabLogin">Login</button>`
+        + `<button type="button" role="tab" id="pfTabAccount">Account</button>`
+        + `<button type="button" role="tab" id="pfTabProfile">Profile</button></div>`
+        + `<div class="pf-pane" id="pfAccount">${profileHead(u)}</div>`
+        + `<div class="pf-pane" id="pfProfile">${cards}</div>`,
+      on });
+    profileTab("account"); el("pageDialog").style.height = `${el("pageDialog").offsetHeight}px`;    // the Account tab's height, for all
+    profileTab(tab);
+  };
+  const profileTab = tab => {
+    for (const [name, pane, button] of [["account", "pfAccount", "pfTabAccount"], ["login", "pfLogin", "pfTabLogin"], ["profile", "pfProfile", "pfTabProfile"]]) {
+      el(pane).hidden = name !== tab; el(button).setAttribute("aria-selected", String(name === tab));
+    }
+  };
+  // one card's fields in their own dialog, each value an input (the label stays on the left); Cancel and Save return to the Profile tab
+  const profileField = (key, label, kind, value) => `<input class="kv-input" id="pf-${key}" aria-label="${label}" maxlength="${kind}"`
+    + ` value="${esc(value ?? "")}"${key === "email" ? ' type="email"' : key === "mobile" ? ' type="tel"' : ""}>`;
+  const profileEditOpen = i => {
+    const u = read().user || {}, [card, fields] = profileCards()[i];
+    dialog({ title: `Edit ${card.toLowerCase()}`,
+      body: kv(fields.map(([key, label, kind]) => [label, profileField(key, label, kind, u[key])])),
+      actions: '<button type="button" id="profileCancel">Cancel</button><button type="button" class="primary" id="profileSave">Save</button>',
+      on: { profileCancel: () => profileOpen("profile"), profileSave: () => profileSaveRun(i) } });
+    el(`pf-${fields[0][0]}`).focus();
+  };
+  const profileSaveRun = async i => {
+    const u = read().user || {}, changes = {};
+    for (const [key] of profileCards()[i][1]) { const raw = el(`pf-${key}`).value.trim(), value = raw === "" ? null : raw; if (value !== (u[key] ?? null)) changes[key] = value }
+    const failed = Object.entries(changes).find(([key, value]) => value && PROFILE_CHECK[key] && !PROFILE_CHECK[key][0].test(value));
+    if (failed) return dialogError(PROFILE_CHECK[failed[0]][1]);
+    if (!Object.keys(changes).length) { profileOpen("profile"); return toast("No changes") }
+    el("profileSave").disabled = true;
+    try { save({ user: await api("/my/profile-update", { method: "PUT", body: JSON.stringify(changes) }) }); showIn(); profileOpen("profile"); toast("Profile updated") }
+    catch (failure) { dialogError(failure.message); if (el("profileSave")) el("profileSave").disabled = false }
+  };
+  // Update username: the login name, its own action (PUT /my/username-update, which answers the row as it is now); the server's rules decide (lowercase, not taken in the role)
+  const usernameOpen = () => {
+    dialog({ title: "Update username",
+      body: `<div class="field"><label for="unNew">New username</label>`
+        + `<input id="unNew" type="text" autocomplete="username" maxlength="${PROFILE_LENGTH_MAX}" value="${esc((read().user || {}).username || "")}"></div>`
+        + `<p class="field-help">You log in with it from now on.</p>`,
+      actions: '<button type="button" id="unCancel">Cancel</button><button type="button" class="primary" id="unSave">Update username</button>',
+      on: { unCancel: () => profileOpen("login"), unSave: usernameSave } });
+    el("unNew").focus();
+  };
+  const usernameSave = async () => {
+    const value = el("unNew").value.trim();
+    if (!value) return dialogError("Enter a username");
+    if (value === (read().user || {}).username) return profileOpen("login");
+    el("unSave").disabled = true;
+    try { save({ user: await api("/my/username-update", { method: "PUT", body: JSON.stringify({ username: value }) }) }); showIn(); profileOpen("login"); toast("Username updated") }
+    catch (failure) { dialogError(failure.message); if (el("unSave")) el("unSave").disabled = false }
+  };
+  // Update password: the new one twice, 8-200 characters (PUT /my/password-update, which answers a new token pair: every older refresh token stops working)
+  const passwordOpen = () => {
+    dialog({ title: "Update password",
+      body: '<div class="field"><label for="pwNew">New password</label>'
+        + '<span class="pw-wrap"><input id="pwNew" type="password" autocomplete="new-password" maxlength="200">'
+        + '<button type="button" class="pw-eye" id="pwNewEye" aria-label="Show password" data-tip="Show password"></button></span></div>'
+        + '<div class="field"><label for="pwConfirm">Confirm new password</label>'
+        + '<span class="pw-wrap"><input id="pwConfirm" type="password" autocomplete="new-password" maxlength="200">'
+        + '<button type="button" class="pw-eye" id="pwConfirmEye" aria-label="Show password" data-tip="Show password"></button></span></div>'
+        + '<p class="field-help">8–200 characters.</p>',
+      actions: '<button type="button" id="pwCancel">Cancel</button><button type="button" class="primary" id="pwSave">Update password</button>',
+      on: { pwCancel: () => profileOpen("login"), pwSave: passwordSave } });
+    eyeToggle(el("pwNew"), el("pwNewEye")); eyeToggle(el("pwConfirm"), el("pwConfirmEye"));
+    el("pwNew").focus();
+  };
+  const passwordSave = async () => {
+    const value = el("pwNew").value, error = value.length < 8 || value.length > 200 ? "Use 8–200 characters" : value !== el("pwConfirm").value ? "Passwords don't match" : "";
+    if (error) return dialogError(error);
+    el("pwSave").disabled = true;
+    try {
+      const token = await api("/my/password-update", { method: "PUT", body: JSON.stringify({ password: value }) });
+      if (loginValid(token)) save({ token });
+      profileOpen("login");
+      toast("Password updated")
+    }
+    catch (failure) { dialogError(failure.message); if (el("pwSave")) el("pwSave").disabled = false }
+  };
+  const logoutOpen = () => dialog({
+    title: "Logout?",
+    body: '<p class="confirm-text">Are you sure you want to logout?</p>',
+    actions: '<button type="button" id="logoutCancel">Cancel</button><button type="button" class="primary" id="logoutConfirm">Logout</button>',
+    on: { logoutCancel: dialogClose, logoutConfirm: logoutRun }
+  });
+  // the user's own logout: the server is told first (POST /my/logout ends every token made before, so a copied token stops too), then the page forgets its own.
+  // An answer that does not come within LOGOUT_WAIT_MS, or a refusal, never keeps the user logged in here
+  const logoutRun = async () => {
+    const token = read().token;
+    dialogLock(true);
+    if (loginValid(token)) await fetch("/my/logout", { method: "POST", headers: { Authorization: `Bearer ${token.access_token}` }, signal: AbortSignal.timeout(LOGOUT_WAIT_MS) }).catch(() => {});
+    dialogLock(false);
+    logOut("");
+  };
+
+  /* -- Settings: one row per setting, each a choice of a few options, applied at once and saved in this page's localStorage key ("settings", removed at logout) -- */
+  // Theme: Dark (the default), Light, or System (the computer's mode); Density: Comfortable (the default) or Compact. The theme block applies them.
+  const SETTINGS = [
+    {
+      key: "theme",
+      label: "Theme",
+      options: [
+        ["dark", "Dark", '<path d="M21 12.8A9 9 0 1 1 11.2 3a7 7 0 0 0 9.8 9.8z"/>'],
+        [
+          "light",
+          "Light",
+          '<circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.9 4.9l1.4 1.4M17.7 17.7l1.4 1.4M2 12h2M20 12h2M4.9 19.1l1.4-1.4M17.7 6.3l1.4-1.4"/>'
+        ],
+        ["system", "System", '<rect x="3" y="4" width="18" height="12" rx="2"/><path d="M8 20h8M12 16v4"/>']
+      ]
+    },
+    { key: "density", label: "Density", options: [["comfortable", "Comfortable", '<path d="M4 6h16M4 12h16M4 18h16"/>'], ["compact", "Compact", '<path d="M4 5h16M4 9h16M4 13h16M4 17h16"/>']] },
+  ];
+  const settingValue = setting => window.pageSettings.get(setting.key, setting.options.map(([option]) => option));
+  const settingsDraw = () => {
+    for (const b of el("pageDialog").querySelectorAll("[data-option]"))
+      b.setAttribute("aria-checked", String(settingValue(SETTINGS[b.dataset.setting]) === b.dataset.option))
+  };
+  const settingChoose = (setting, option) => { window.pageSettings.set(setting.key, option); settingsDraw() };
+  const settingsOpen = () => {
+    dialog({ title: "Settings",
+      body: SETTINGS.map((setting, index) => `<div class="setting-row"><div><strong id="setting-${setting.key}">${setting.label}</strong></div>`
+        + `<div class="choices" role="radiogroup" aria-labelledby="setting-${setting.key}">${setting.options.map(([option, label, icon]) =>
+          `<button type="button" role="radio" data-setting="${index}" data-option="${option}">`
+          + `<svg viewBox="0 0 24 24" aria-hidden="true">${icon}</svg>${label}</button>`).join("")}</div></div>`).join(""),
+    });
+    settingsDraw();
+    el("pageDialog").querySelector('[aria-checked="true"]')?.focus();
+  };
+
+  /* -- Sync dialog: what this page keeps and when it last downloaded; Sync now runs the whole sync -- */
+  const agoText = ms => {
+    const s = Math.max(0, Math.round((Date.now() - ms) / 1000));
+    if (s < 60) return "just now";
+    for (const [size, unit] of [[31536000, "yr"], [2592000, "mo"], [86400, "day"], [3600, "hr"], [60, "min"]])
+      if (s >= size) { const n = Math.floor(s / size); return `${n} ${unit === "day" && n !== 1 ? "days" : unit} ago` }
+  };
+  const usedText = n => n ? `Used, ${n} item${n === 1 ? "" : "s"}` : "Not used";
+  const syncOpen = async () => {
+    const store = read(), local = Object.keys(store).length, records = await cacheCount();
+    dialog({ title: "Sync", sub: `${store.synced_at ? `Last synced ${agoText(store.synced_at)}` : "Never synced"}`,
+      body: kv([["Local storage", usedText(local)], ["IndexedDB", usedText(records)]])
+        + '<div class="sync-progress" id="syncProgress" hidden><div class="sync-fill" id="syncFill"></div></div><p class="sync-status" id="syncStatus" role="status"></p>',
+      actions: '<button type="button" class="primary" id="syncNow">Sync now</button>',
+      on: { syncNow } });
+  };
+  const syncNow = async () => {
+    const steps = syncSteps();
+    const step = i => {
+      if (!el("syncStatus")) return;
+      el("syncStatus").textContent = `${steps[i]} (${i + 1} of ${steps.length})`;
+      el("syncFill").style.width = `${Math.round(i / steps.length * 100)}%`
+    };
+    el("syncStatus").classList.remove("error");
+    el("syncProgress").hidden = false;
+    dialogLock(true);
+    let ok = false;
+    try { ok = await syncRun(step) } catch { ok = false }
+    dialogLock(false);
+    if (!el("pageDialog").open || el("pageTitle").textContent !== "Sync") return;
+    await syncOpen();
+    el("syncStatus").textContent = ok ? "Everything is up to date." : "Sync failed. Please try again.";
+    el("syncStatus").classList.toggle("error", !ok);
+  };
+
+  /* -- start: wire the parts, then open logged in (a valid token) or logged out -- */
+  const start = () => {
+    el("accountBtn").addEventListener("click", e => { e.stopPropagation(); menuToggle() });
+    el("accountMenu").addEventListener("click", e => e.stopPropagation());
+    document.addEventListener("click", () => menuToggle(false));
+    document.addEventListener("keydown", e => { if (e.key === "Escape" && !el("accountMenu").hidden) { menuToggle(false); el("accountBtn").focus() } });
+    el("profileBtn").addEventListener("click", () => { menuToggle(false); profileOpen() });
+    el("logoutBtn").addEventListener("click", () => { menuToggle(false); logoutOpen() });
+    el("settingsBtn").addEventListener("click", () => { menuToggle(false); settingsOpen() });
+    el("syncBtn").addEventListener("click", () => { menuToggle(false); syncOpen() });
+    el("loginOpenBtn").addEventListener("click", () => loginOpen());
+    el("blockedClose").innerHTML = ICON.x;
+    el("blockedClose").addEventListener("click", () => el("blockedDialog").close());
+    el("blockedDialog").addEventListener("cancel", e => e.preventDefault());    // only the × closes it
+    el("pageClose").innerHTML = ICON.x;
+    el("pageClose").addEventListener("click", dialogClose);
+    el("permissionsClose").innerHTML = ICON.x;
+    el("permissionsClose").addEventListener("click", () => el("permissionsDialog").close());
+    document.addEventListener("click", event => { const button = event.target.closest(".permissions-open"); if (button) permissionsOpen(button) });
+    el("pageDialog").addEventListener("cancel", e => { if (dialogLocked) e.preventDefault() });
+    // a setting's choice moves with the arrow keys, as in any radio group
+    el("pageDialog").addEventListener("keydown", e => {
+      const step = { ArrowRight: 1, ArrowDown: 1, ArrowLeft: -1, ArrowUp: -1 }[e.key], button = e.target.closest?.("[data-option]");
+      if (!step || !button) return;
+      e.preventDefault();
+      const setting = SETTINGS[button.dataset.setting],
+        options = setting.options.map(([option]) => option),
+        next = options[(options.indexOf(settingValue(setting)) + step + options.length) % options.length];
+      settingChoose(setting, next);
+      el("pageDialog").querySelector(`[data-setting="${button.dataset.setting}"][data-option="${next}"]`).focus();
+    });    // Escape does nothing while Sync runs
+    el("pageDialog").addEventListener("close", () => { dialogOn = {} });
+    el("pageDialog").addEventListener("click", e => {
+      const choice = e.target.closest("[data-option]");
+      if (choice) return settingChoose(SETTINGS[choice.dataset.setting], choice.dataset.option);
+      const copy = e.target.closest("[data-copy]");
+      if (copy) {
+        const what = copy.dataset.copyLabel || "Username";
+        return navigator.clipboard.writeText(copy.dataset.copy).then(() => toast(`${what} copied`),
+          () => toast(`Could not copy ${what === "ID" ? what : what.toLowerCase()}`, true))
+      }
+      const button = e.target.closest("button[id]");
+      if (button && dialogOn[button.id]) dialogOn[button.id](e);
+    });
+    // logout in another tab removes the key: this tab finds no valid token and logs out too
+    window.addEventListener("storage", e => { if (e.key === STORAGE_KEY && loggedIn() && !loginValid(read().token)) showOut("You logged out in another tab.") });
+    document.addEventListener("visibilitychange", () => { if (!document.hidden) sessionCheck() });
+    setInterval(sessionCheck, 60000);
+    const token = read().token;
+    if (loginValid(token)) { showIn(); sessionCheck() }
+    else { if (token) forgetAll(); showOut(token ? EXPIRED : "") }
+  };
+
+  return {
+    start,
+    esc,
+    dash,
+    toast,
+    dialog,
+    dialogClose,
+    dialogError,
+    dialogLock,
+    kv,
+    eyeToggle,
+    api,
+    request,
+    read,
+    save,
+    user: () => read().user || null,
+    loggedIn,
+    signIn,
+    logOut,
+    loginOpen,
+    loginValid,
+    tokenRefresh,
+    tokenFresh,
+    syncData,
+    cacheGet,
+    cacheSet,
+    syncOpen,
+    initials,
+    agoText,
+    EXPIRED
+  };
+})();
+
+let COMMANDS = [];
+let SPEC = null;
+let curr = null;                    // the command loaded in the runner
+let activeIndex = null;             // its row in COMMANDS, or null (ad-hoc cURL)
+const { esc, toast } = Page;
+const routeKey = c => `${c.m} ${c.p}`;    // a route's key: saved responses and the open command survive a new spec
+const debounce = (fn, ms) => {
+  let t;
+  return (...a) => { clearTimeout(t); t = setTimeout(() => fn(...a), ms) };
+};
+/* ==== icons and tooltips ==== */
+// icons: an element with data-icon="name" (data-size, default 16) gets ICON[name] at boot
+const SVG = (w, paths, stroke = "currentColor") => `<svg xmlns="http://www.w3.org/2000/svg" width="${w}" height="${w}"`
+  + ` viewBox="0 0 24 24" fill="none" stroke="${stroke}"`
+  + ` stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${paths}</svg>`;
+const ICON = {
+  copy: s => SVG(s, '<rect x="9" y="9" width="13" height="13" rx="2" ry="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/>'),
+  check: s => SVG(s, '<polyline points="20 6 9 17 4 12"/>', "#22c55e"),
+  play: s => SVG(s, '<polygon points="5 3 19 12 5 21 5 3"/>', "#38a169"),
+  trash: s => SVG(s, '<path d="M3 6h18m-2 0v14c0 1-1 2-2 2H7c-1 0-2-1-2-2V6m3 0V4c0-1 1-2 2-2h4c1 0 2 1 2 2v2"/>'),
+  curl: s => SVG(s,
+    '<rect x="2.5" y="4" width="19" height="16" rx="2"/><line x1="2.5" y1="8" x2="21.5" y2="8"/>'
+    + '<circle cx="6" cy="6" r=".6" fill="currentColor" stroke="none"/>'
+    + '<circle cx="8.5" cy="6" r=".6" fill="currentColor" stroke="none"/>'
+    + '<polyline points="6 12 9 14.5 6 17"/><line x1="11.5" y1="17" x2="17" y2="17"/>'),
+  list: s => SVG(s,
+    '<line x1="8" y1="6" x2="21" y2="6"/><line x1="8" y1="12" x2="21" y2="12"/>'
+    + '<line x1="8" y1="18" x2="21" y2="18"/><line x1="3" y1="6" x2="3.01" y2="6"/>'
+    + '<line x1="3" y1="12" x2="3.01" y2="12"/><line x1="3" y1="18" x2="3.01" y2="18"/>'),
+  code: s => SVG(s, '<polyline points="16 18 22 12 16 6"/><polyline points="8 6 2 12 8 18"/>'),
+  table: s => SVG(s,
+    '<rect x="3" y="3" width="18" height="18" rx="2" ry="2"/><line x1="3" y1="9" x2="21" y2="9"/><line x1="3" y1="15" x2="21" y2="15"/>'
+    + '<line x1="9" y1="3" x2="9" y2="21"/><line x1="15" y1="3" x2="15" y2="21"/>'),
+  expand: s => SVG(s, '<polyline points="15 3 21 3 21 9"/><polyline points="9 21 3 21 3 15"/><line x1="21" y1="3" x2="14" y2="10"/><line x1="3" y1="21" x2="10" y2="14"/>'),
+  chart: s => SVG(s, '<path d="M18 20V10M12 20V4M6 20v-6"/>'),
+  headers: s => SVG(s, '<rect x="4" y="4" width="16" height="16" rx="2" ry="2"/><line x1="4" y1="10" x2="20" y2="10"/><line x1="4" y1="16" x2="20" y2="16"/>'),
+  download: s => SVG(s, '<path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/>'),
+  downloadCsv: s => SVG(s,
+    '<rect x="4" y="12" width="16" height="8" rx="1"/><line x1="4" y1="16" x2="20" y2="16"/><line x1="12" y1="12" x2="12" y2="20"/>'
+    + '<polyline points="8 4 12 8 16 4"/><line x1="12" y1="8" x2="12" y2="1"/>'),
+  downloadJson: s => SVG(s, '<polyline points="17 12 21 16 17 20"/><polyline points="7 20 3 16 7 12"/><polyline points="8 4 12 8 16 4"/><line x1="12" y1="8" x2="12" y2="1"/>', "#4299e1"),
+  close: s => SVG(s, '<line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/>'),
+  copyCurl: s => SVG(s,
+    '<rect x="9" y="9" width="11" height="11" rx="2" ry="2" stroke="var(--accent)"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/>'
+    + '<polyline points="11 16 14 13 11 10" stroke="var(--accent)"/><line x1="16" y1="17" x2="19" y2="17" stroke="var(--accent)"/>'),
+  edit: s => SVG(s, '<path d="M11 4H4a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2v-7"/><path d="M18.5 2.5a2.121 2.121 0 0 1 3 3L12 15l-4 1 1-4 9.5-9.5z"/>'),
+  upload: s => SVG(s, '<path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="17 8 12 3 7 8"/><line x1="12" y1="3" x2="12" y2="15"/>')
+};
+const renderIcons = (root = d) => root.querySelectorAll("[data-icon]").forEach(el => { el.innerHTML = ICON[el.dataset.icon](Number(el.dataset.size) || 16) });
+// an icon-only control (an icon, ×, +) is named by its hover tip for screen readers
+const labelIcons = (root = d) => root.querySelectorAll("[data-tip]:not([aria-label])").forEach(el => { if (el.textContent.trim().length <= 1) el.setAttribute("aria-label", el.dataset.tip) });
+// an icon-only button's label: the hover tooltip and the screen-reader name
+const tipAttrs = label => `data-tip="${esc(label)}" aria-label="${esc(label)}"`;
+
+// Subtle tooltip for anything with data-tip, disabled buttons too (they ignore the pointer, so they are found by position)
+function setupHoverTips() {
+  const tip = d.createElement("div");
+  tip.className = "hover-tip";
+  d.body.appendChild(tip);
+  let timer = null, current = null;
+  const hide = () => { clearTimeout(timer); current = null; tip.classList.remove("on") };
+  const disabledAt = (x, y) => [...d.querySelectorAll("[data-tip]:disabled")].find(b => {
+    const r = b.getBoundingClientRect();
+    return r.width && x >= r.left && x <= r.right && y >= r.top && y <= r.bottom;
+  });
+  d.addEventListener("mousemove", e => {
+    const target = e.target.closest?.("[data-tip]") || disabledAt(e.clientX, e.clientY) || null;
+    if (target === current) return;
+    hide();
+    if (!target) return;
+    current = target;
+    timer = setTimeout(() => {
+      const host = target.closest("dialog[open]") || d.body;    // inside an open dialog, so it shows above the top layer
+      if (tip.parentNode !== host) host.append(tip);
+      const r = target.getBoundingClientRect();
+      tip.textContent = target.dataset.tip;
+      const below = r.bottom + 6 + tip.offsetHeight < innerHeight;
+      tip.style.left = Math.max(4, Math.min(innerWidth - tip.offsetWidth - 4, r.left + r.width / 2 - tip.offsetWidth / 2)) + "px";
+      tip.style.top = (below ? r.bottom + 6 : r.top - 6 - tip.offsetHeight) + "px";
+      tip.classList.add("on");
+    }, 250);
+  });
+  d.addEventListener("mousedown", hide, true);
+  addEventListener("scroll", hide, true);
+  addEventListener("blur", hide);
+}
+
+/* ==== toast, clipboard and downloads ==== */
+const copyWithFeedback = async (btn, text, size = 16, msg) => {
+  let copied = false;
+  try { await navigator.clipboard.writeText(text); copied = true } catch {}
+  if (!copied) {    // the clipboard API needs a secure context; fall back to a hidden textarea
+    const temp = d.createElement("textarea");
+    temp.value = text;
+    temp.style.cssText = "position:fixed;opacity:0";
+    d.body.appendChild(temp);
+    temp.select();
+    copied = d.execCommand("copy");
+    temp.remove();
+  }
+  if (msg && copied) toast(msg);
+  if (btn.dataset.copied) return;
+  const originalHtml = btn.innerHTML;
+  btn.dataset.copied = "1";
+  btn.innerHTML = ICON.check(size);
+  setTimeout(() => { btn.innerHTML = originalHtml; delete btn.dataset.copied }, 1500);
+};
+const downloadBlob = (blob, filename) => {
+  const url = URL.createObjectURL(blob);
+  const a = d.createElement("a");
+  a.href = url;
+  a.download = filename;
+  d.body.appendChild(a);
+  a.click();
+  URL.revokeObjectURL(url);
+  a.remove();
+};
+const downloadCsv = (filename, csvStr) => downloadBlob(new Blob([csvStr], { type: "text/csv" }), filename);
+const downloadJson = (filename, data) => downloadBlob(new Blob([typeof data === "string" ? data : JSON.stringify(data, null, 2)], { type: "application/json" }), filename);
+const csvEscape = v => {
+  const s = v == null ? "" : typeof v === "object" ? JSON.stringify(v) : String(v);
+  return /[",\n]/.test(s) ? '"' + s.replace(/"/g, '""') + '"' : s;
+};
+const arrayToCsv = arr => {
+  if (!arr.length) return "";
+  const keys = [...new Set(arr.flatMap(Object.keys))];
+  return [keys.join(","), ...arr.map(r => keys.map(k => csvEscape(r[k])).join(","))].join("\n");
+};
+
+/* ==== login for the runner ==== */
+// the runner sends the saved access token (the refresh token to /token-refresh); responses stay in memory, the newest RESPONSES_MAX by route
+const RESPONSES_MAX = 20;
+const Store = {
+  responses: new Map(),
+  get tokenObject() { const token = Page.read().token; return Page.loginValid(token) ? token : null },
+  get token() { return this.tokenObject?.access_token || "" },
+  get refreshToken() { return this.tokenObject?.refresh_token || "" },
+  get user() { return Page.user() },
+  responseSave(command, value) {
+    const key = routeKey(command);
+    this.responses.delete(key);
+    this.responses.set(key, value);
+    if (this.responses.size > RESPONSES_MAX) this.responses.delete(this.responses.keys().next().value);
+  }
+};
+const getAuthTokenFor = api => api?.p === "/token-refresh" ? Store.refreshToken || Store.token : Store.token;
+// an Authorization value: a bare token gets "Bearer "; a value with a scheme ("Bearer x", "Basic x") is sent as it is
+const authHeader = v => /\s/.test(v) ? v : `Bearer ${v}`;
+// an Authorization row the user typed, pasted or added (no token filled in, or its value is not the token the page filled in): sent as it is, never
+// replaced by the page's token; a spec row not yet in the runner (filled undefined) gets the token
+const isTyped = x => x.filled !== undefined && (x.filled === null || x.v !== x.filled);
+const userName = user => user ? String(user.username || user.email || user.mobile || `User ${user.id ?? ""}`).trim() : "";
+
+/* ==== OpenAPI spec to commands ==== */
+// OpenAPI spec to commands: {p path, m method, h/q/u/f/j rows {k,v,t,e enum,req}, flags}
+const resolveSchema = s => {
+  if (!s) return s;
+  if (s.$ref) {
+    let node = SPEC;
+    for (const part of s.$ref.split("/").slice(1)) node = node[part];
+    return resolveSchema(node);
+  }
+  if (s.allOf) {
+    const merged = {};
+    s.allOf.forEach(sub => Object.assign(merged, resolveSchema(sub).properties || {}));
+    return { ...s, properties: merged };
+  }
+  return s;
+};
+const mapSchemaType = schema => {
+  const s = resolveSchema(schema) || {};
+  const type = s.type || (s.anyOf || s.oneOf || []).map(item => resolveSchema(item)?.type).find(item => item && item !== "null");
+  return { string: "str", integer: "int", number: "float", boolean: "bool", array: "list", object: "object" }[type] || "str";
+};
+const BOOL_ENUM = ["true", "false"];    // a boolean field is a true/false list
+const getSchemaEnum = schema => {
+  const s = resolveSchema(schema) || {};
+  if (Array.isArray(s.enum)) return s.enum;
+  if (Array.isArray(s.items?.enum)) return s.items.enum;
+  return mapSchemaType(s) === "bool" ? BOOL_ENUM : null;
+};
+const getBodyRows = (bodyContent, mediaType, rowType) => {
+  const schema = resolveSchema(bodyContent?.[mediaType]?.schema);
+  if (!schema) return [];
+  const required = Array.isArray(schema.required) ? schema.required : [];
+  return Object.entries(schema.properties || {}).map(([key, propSchema]) => {
+    const s = resolveSchema(propSchema) || {};
+    const def = s.default;
+    return { k: key, v: def == null ? "" : typeof def === "object" ? JSON.stringify(def) : String(def), t: rowType(s), e: getSchemaEnum(s), req: required.includes(key) };
+  });
+};
+// what api.json checks for a route (Electron adds each entry's keys to /openapi.json as `x-` and the key's name: x-id, x-is-off,
+// x-is-public, x-role, x-is-permission, x-rate-limit, x-cache): a short Access label and kind for the catalog, the rate limit and the cache
+const routeAccess = op => {
+  const roles = op["x-role"] || [], perm = op["x-is-permission"] === true;
+  const roleText = roles.length ? `Role${roles.length > 1 ? "s" : ""} ${roles.join(", ")}` : "";
+  const [access, kind] = op["x-is-off"] === true
+    ? ["Off", "off"]
+    : roleText && perm
+    ? [`${roleText} + permission`, "perm"]
+    : roleText
+    ? [roleText, "role"]
+    : perm
+    ? ["Permission", "perm"]
+    : op["x-is-public"] === false
+    ? ["Token", "token"]
+    : op.security?.length
+    ? ["Refresh token", "token"]
+    : ["No token", "open"];
+  const rl = op["x-rate-limit"], cache = op["x-cache"] && typeof op["x-cache"] === "object" ? op["x-cache"] : null;
+  return {
+    id: op["x-id"] ?? null, access, kind,
+    rate: rl?.limit ? `${rl.limit} / ${rl.window_sec} s` : "", rateTip: rl?.limit ? `At most ${rl.limit} requests per ${rl.window_sec} s for each caller; counted in memory` : "",
+    cache: cache?.ttl_sec ? `${cache.ttl_sec} s` : "", cacheTip: cache?.ttl_sec ? `Responses kept ${cache.ttl_sec} s, ${cache.is_per_user ? "per user" : "shared by all callers"}; kept in memory` : ""
+  };
+};
+// what a command shows for one of its tables: the rows of its JSON body, and its owner box
+const tableRows = (command, name) => {
+  const table = command.tables?.[name];
+  return Object.entries(table?.properties || {}).map(([key, schema]) => ({ k: key, v: "", t: mapSchemaType(schema), e: getSchemaEnum(schema), req: (table.required || []).includes(key) }));
+};
+const tableOwner = (command, name) => command.tables?.[name]?.owner_column?.[0] || "";
+const tableApply = (command, name) => {
+  // only a route that takes a JSON body has JSON rows: a file is the whole body, and a DELETE has none (its keys are in the query string)
+  if (command._json && Object.values(command.tables || {}).some(table => table.properties)) command.j = tableRows(command, name);
+  const owner = command.q.find(x => x.k === "owner");
+  if (owner) owner.v = tableOwner(command, name);
+};
+const createCommandFromOperation = (path, method, op) => {
+  const command = { p: path, m: method.toUpperCase(), h: [], q: [], f: [], u: [], j: [], ...routeAccess(op) };
+  (op.parameters || []).forEach(param => {
+    const schema = resolveSchema(param.schema) || {};
+    const item = { k: param.name, v: schema.default != null ? String(schema.default) : "", e: getSchemaEnum(schema) || param.enum || null, req: !!param.required };
+    ({ header: command.h, query: command.q, path: command.u })[param.in]?.push(item);
+  });
+  const bodyContent = op.requestBody?.content;
+  command.j = getBodyRows(bodyContent, "application/json", mapSchemaType);
+  command.f = getBodyRows(bodyContent, "multipart/form-data", s => s.format === "binary" || s.type === "file" ? "file" : "string");
+  // an object route: the tables its access writes (x-tables). The table box is a list of them (its schema's enum), and what depends on the table
+  // follows the one chosen: the body's fields, and the owner column used when none is named
+  // a route whose body is a file (a media type that is neither JSON nor a form): the runner shows a file box, and the file is sent as it is
+  command._file = Object.keys(bodyContent || {}).find(media => media !== "application/json" && media !== "multipart/form-data") || null;
+  command.tables = op["x-tables"] && typeof op["x-tables"] === "object" ? op["x-tables"] : null;
+  command._json = !command._file && !!bodyContent?.["application/json"];
+  if (command.tables) tableApply(command, command.u.find(x => x.k === "table")?.v);
+  command._hj = command.j.length > 0 || !!bodyContent?.["application/json"];
+  command._hf = command.f.length > 0 || !!bodyContent?.["multipart/form-data"];
+  const security = op.security !== undefined ? op.security : SPEC.security || [];
+  command._needsAuth = security.length > 0;
+  if (command._needsAuth && !command.h.some(x => x.k.toLowerCase() === "authorization")) command.h.push({ k: "Authorization", v: "", req: true });
+  return command;
+};
+
+/* ==== request rows ==== */
+// request rows: read from the form, cast for the JSON body
+const ParamManager = {
+  extract(container, isJson = false) {
+    const rows = [];
+    container.querySelectorAll(".input-row").forEach(r => {
+      const k = r.querySelector(".row-key").value.trim();
+      const v = r.querySelector(".row-val");
+      const t = isJson ? r.querySelector(".json-type-selector")?.value || null : null;
+      if (k || v.value) rows.push({ k, v: v.value, t, files: v.files?.length ? Array.from(v.files) : null, filled: v.dataset.filled ?? null });
+    });
+    return rows;
+  },
+  cast(val, type, key) {
+    if (val === "" || val === "null" || val === null || type === "null") return null;
+    if (type === "int" || type === "float") {
+      const num = Number(val);
+      if (isNaN(num)) throw new Error(`Field '${key}' expects numeric value`);
+      return num;
+    }
+    if (type === "bool") {
+      const l = String(val).toLowerCase();
+      if (l !== "true" && l !== "false") throw new Error(`Field '${key}' expects boolean (true/false)`);
+      return l === "true";
+    }
+    if (type === "list" || type === "object") {
+      let p;
+      try { p = typeof val === "string" ? JSON.parse(val) : val } catch { throw new Error(`Field '${key}' expects valid JSON`) }
+      if (type === "list" && !Array.isArray(p)) throw new Error(`Field '${key}' expects list`);
+      if (type === "object" && (typeof p !== "object" || p === null || Array.isArray(p))) throw new Error(`Field '${key}' expects object`);
+      return p;
+    }
+    return val;
+  },
+  // raw: the Raw Body text (a pasted non-JSON body), sent instead of the JSON or form rows; null when its section is off or empty
+  getCurrent() {
+    return {
+      h: this.extract(UI("headersList")),
+      q: this.extract(UI("queryList")),
+      u: this.extract(UI("pathList")),
+      f: this.extract(UI("formList")),
+      j: this.extract(UI("jsonList"), true),
+      raw: UI("rawSection").classList.contains("active") && UI("rawBody").value || null
+    };
+  }
+};
+
+// a JSON body row is sent when it holds something; an empty box is left out, as in the query string. null is sent by choosing the type null
+const jsonSent = x => String(x.v ?? "") !== "" || x.t === "null";
+
+/* ==== cURL text ==== */
+// one shell word in single quotes: quotes, $, backslashes and newlines reach curl unchanged
+const shellQuote = s => `'${String(s).replace(/'/g, `'\\''`)}'`;
+// cURL text for a command: the runner's current values when it is loaded, else the spec defaults; placeholders gives {{name}} values, pretty one option per line
+const generateCurl = (cmdOrIdx, opts = {}) => {
+  const c = typeof cmdOrIdx === "number" ? COMMANDS[cmdOrIdx] : cmdOrIdx;
+  if (!c) return "";
+  const usePlaceholders = !!opts.placeholders;
+  const live = curr && c === curr ? ParamManager.getCurrent() : { h: [], q: [], f: [], u: [], j: [], raw: c.raw ?? null };
+  const merge = (spec, liveRows) => {
+    const res = (spec || []).map(s => {
+      const l = liveRows.find(x => x.k === s.k);
+      return l ? { ...s, v: l.v, t: l.t || s.t, files: l.files, filled: l.filled } : { ...s, files: null };
+    });
+    liveRows.forEach(l => { if (l.k && !res.find(x => x.k === l.k)) res.push(l) });
+    return res;
+  };
+  const placeholder = x => `{{${String(x?.k || "value").trim().replace(/^authorization$/i, "token").replace(/[^\w]+/g, "_").replace(/^_+|_+$/g, "") || "value"}}}`;
+  const sanitize = v => v === "" || typeof v === "string" && v.includes("{") && v.includes("}") ? "null" : v;
+  const valueFor = x => usePlaceholders ? placeholder(x) : sanitize(x.v);
+  const header = (k, v) => `-H ${shellQuote(`${k}: ${v}`)}`;
+  const tokenKey = c.p === "/token-refresh" ? "refresh_token" : "token";
+  const hData = merge(c.h, live.h), qData = merge(c.q, live.q), fData = merge(c.f, live.f), uData = merge(c.u, live.u), jData = merge(c.j, live.j);
+  let path = c.p;
+  uData.forEach(x => { path = path.replace(`{${x.k}}`, usePlaceholders ? placeholder(x) : x.v || "null") });
+  const h = [];
+  hData.forEach(x => {
+    if (!x.k) return;
+    if (x.k.toLowerCase() !== "authorization") return h.push(header(x.k, valueFor(x)));
+    if (usePlaceholders) return h.push(header(x.k, `Bearer ${placeholder({ k: tokenKey })}`));
+    h.push(header(x.k, isTyped(x) ? sanitize(x.v) : authHeader(sanitize(getAuthTokenFor(c) || x.v))));    // as run() sends it
+  });
+  if (c._needsAuth && !hData.some(x => (x.k || "").toLowerCase() === "authorization")) {
+    const authToken = getAuthTokenFor(c);
+    if (usePlaceholders) h.push(header("Authorization", `Bearer ${placeholder({ k: tokenKey })}`));
+    else if (authToken) h.push(header("Authorization", `Bearer ${authToken}`));
+  }
+  const hasHeader = name => hData.some(x => (x.k || "").toLowerCase() === name);
+  const qStr = qData.filter(x => x.k && (usePlaceholders || String(x.v ?? "").trim() !== ""))
+    .map(x => `${encodeURIComponent(x.k)}=${usePlaceholders ? placeholder(x) : encodeURIComponent(x.v)}`)
+    .join("&");    // as sent: an empty box is left out
+  const url = location.origin + path + (qStr ? "?" + qStr : "");
+  let body = [];
+  if (c._file) {    // a file as the body: its name when one is picked
+    body = [`--data-binary ${shellQuote(`@${usePlaceholders ? "{{file}}" : c === curr && UI("fileBody").files?.[0]?.name || "file.csv"}`)}`];
+    if (!hasHeader("content-type")) h.push(header("Content-Type", c._file));
+  } else if (live.raw != null) body = [`--data-raw ${shellQuote(live.raw)}`];    // a pasted non-JSON body, as it is
+  else if (jData.length || c._hj) {
+    const b = {};
+    jData.forEach(x => {
+      if (!x.k || !usePlaceholders && !jsonSent(x)) return;
+      try { b[x.k] = usePlaceholders ? placeholder(x) : ParamManager.cast(x.v, x.t, x.k) } catch { b[x.k] = usePlaceholders ? placeholder(x) : x.v }
+    });
+    body = [`-d ${shellQuote(JSON.stringify(b))}`];
+    if (!hasHeader("content-type")) h.push(header("Content-Type", "application/json"));
+  } else if (fData.length || c._hf) {
+    // a file is -F name=@file; text is --form-string, so a value starting with @ or < is sent as text
+    body = fData.filter(x => x.k).map(x => x.files?.length || x.t === "file" || /^C:\\fakepath\\/.test(x.v || "")
+      ? `-F ${shellQuote(`${x.k}=@${usePlaceholders ? placeholder(x) : x.files?.[0]?.name || (x.v || "").replace(/^C:\\fakepath\\/, "") || "file"}`)}`
+      : `--form-string ${shellQuote(`${x.k}=${valueFor(x)}`)}`);
+  }
+  return [`curl -X ${c.m} ${shellQuote(url)}`, ...h, ...body].join(opts.pretty ? " \\\n  " : " ");
+};
+const downloadCurlCommand = (command = curr, opts = {}) => {
+  const curlText = command && generateCurl(command, { ...opts, pretty: true });
+  if (!curlText) return;
+  const rawPath = (command.p || "endpoint").replace(/^\//, "").replace(/[^a-zA-Z0-9_-]+/g, "_") || "root";
+  const filename = `curl_${(command.m || "api").toLowerCase()}_${rawPath}${opts.placeholders ? "_placeholder" : ""}.txt`;
+  downloadBlob(new Blob([curlText + "\n"], { type: "text/plain;charset=utf-8;" }), filename);
+  toast(`Downloaded cURL: ${filename}`);
+};
+/* ==== response rendering: highlighted JSON, tree, grid and chart ==== */
+// JSON text coloured in one pass: each token (a key, a string, a number, true/false, null) is wrapped and escaped, everything between is only escaped
+const JSON_TOKEN = /("(?:[^"\\]|\\.)*")(\s*:)?|(?<![\w.])(-?\d+(?:\.\d+)?(?:[eE][+-]?\d+)?)(?![\w.])|\b(true|false|null)\b/g;
+const highlight = text => {
+  const s = String(text);
+  let html = "", at = 0;
+  for (const m of s.matchAll(JSON_TOKEN)) {
+    const [token, string, colon, number, word] = m;
+    html += esc(s.slice(at, m.index))
+      + (string
+        ? `<span class="${colon ? "jk" : "js"}">${esc(string)}</span>${colon || ""}`
+        : number
+        ? `<span class="jn">${number}</span>`
+        : `<span class="${word === "null" ? "jl" : "jb"}">${word}</span>`);
+    at = m.index + token.length;
+  }
+  return html + esc(s.slice(at));
+};
+const compactArrays = s => s.replace(/\[\n((\s+("(?:[^"\\]|\\.)*"|[\d.eE+-]+|true|false|null),?\n)+\s*)\]/g, m => m.replace(/\n\s*/g, " ").replace(/,\s*/g, ", "));
+const gvVal = v => {
+  if (v === null) return '<span class="jl">null</span>';
+  if (typeof v === "string") return `<span class="js">"${esc(v)}"</span>`;
+  if (typeof v === "number") return `<span class="jn">${v}</span>`;
+  if (typeof v === "boolean") return `<span class="jb">${v}</span>`;
+  return esc(v);
+};
+const renderTree = (val, key = null) => {
+  const leaf = html => key === null
+    ? html
+    : `<div class="tree-row"><span class="tree-spacer"></span><span class="tree-key">${esc(key)}</span><span class="tree-colon">:</span><span class="tree-val">${html}</span></div>`;
+  if (val === null || typeof val !== "object") return leaf(gvVal(val));
+  const isArr = Array.isArray(val);
+  const entries = Object.entries(val);
+  if (!entries.length) return leaf(isArr ? "[]" : "{}");
+  const root = key === null;
+  return `<div class="tree-node"><button type="button" class="tree-toggle" aria-expanded="${root}">`
+    + `<span class="tree-arrow${root ? " open" : ""}">▶</span><span class="tree-key">${esc(key ?? "")}</span>`
+    + `${key ? '<span class="tree-colon">:</span>' : ""}<span class="tree-bracket open">${isArr ? "[" : "{"}</span>`
+    + `<span class="tree-summary">${isArr ? "Array" : "Object"}(${entries.length})</span></button>`
+    + `<div class="tree-content${root ? " show" : ""}">${entries.map(([k, v]) => renderTree(v, k)).join("")}`
+    + `<div class="tree-row"><span class="tree-spacer"></span><span class="tree-bracket">${isArr ? "]" : "}"}</span></div></div></div>`;
+};
+const getResponseTableData = data => {
+  const message = data?.message;
+  return message !== null && typeof message === "object" && Object.hasOwn(message, "obj_list") ? message.obj_list : message;
+};
+// the values behind the grid's buttons (a nested table drawn on its first open, a long value to expand), by id; cleared when the response's table is drawn again
+const gridValues = new Map();
+let gridSeq = 0;
+const gridKeep = value => { gridValues.set(++gridSeq, value); return gridSeq };
+const fmtGrid = (v, depth = 0) => {
+  if (v == null || typeof v !== "object") return null;
+  const renderCell = cv => {
+    let obj = cv, fromString = false;
+    if (typeof cv === "string" && /^\s*[{[]/.test(cv)) {
+      try {
+        const parsed = JSON.parse(cv);
+        if (parsed && typeof parsed === "object") { obj = parsed; fromString = true }
+      } catch {}
+    }
+    if (obj !== null && typeof obj === "object") {
+      const label = (fromString ? "(JSON String) " : "") + (Array.isArray(obj) ? `[Array] (${obj.length})` : `{Object} (${Object.keys(obj).length})`);
+      return `<div class="nested-grid-wrapper">`
+        + `<button type="button" class="nested-toggle" data-label="${esc(label)}" data-cell="${gridKeep({ obj, depth: depth + 1 })}" aria-expanded="false">`
+        + `▶ ${esc(label)}</button>`
+        + `<div class="nested-content" hidden></div></div>`;
+    }
+    if (cv === undefined) return "";
+    if (cv === null) return '<span class="jl dim">null</span>';
+    const val = typeof cv === "object" ? JSON.stringify(cv) : String(cv);
+    const display = val.length > 500 ? esc(val.substring(0, 497)) + "..." : esc(val);
+    const typeClass = typeof cv === "number" ? " jn" : typeof cv === "boolean" ? " jb" : "";
+    const expand = val.length > 36 ? `<button type="button" class="icon-btn cell-expand-btn" data-cell="${gridKeep(val)}" ${tipAttrs("Expand")}>${ICON.expand(14)}</button>` : "";
+    return `<div class="grid-cell"><span class="grid-cell-text${typeClass}">${display}</span>${expand}</div>`;
+  };
+  const td = html => `<td${html.startsWith('<div class="nested-grid-wrapper">') ? ' class="grid-nest"' : ""}>${html}</td>`;
+  const table = (head, rows, kv) => {
+    const html = `<table class="grid-tbl${depth === 0 ? " grid-tbl-root" : ""}${kv ? " grid-kv" : ""}"><thead><tr>${head}</tr></thead><tbody>${rows}</tbody></table>`;
+    return depth === 0 ? `<div class="modal-card grid-card"><div class="modal-card-body"><div class="grid-wrap">${html}</div></div></div>` : html;
+  };
+  if (!Array.isArray(v)) {
+    const entries = Object.entries(v);
+    if (!entries.length) return '<span class="muted">{}</span>';
+    return table('<th class="grid-key">Key</th><th>Value</th>', entries.map(([k, cv]) => `<tr><td class="grid-key">${esc(k)}</td>${td(renderCell(cv))}</tr>`).join(""), depth === 0);
+  }
+  if (!v.length) return '<span class="muted">[]</span>';
+  if (typeof v[0] !== "object" || v[0] === null) return table("<th>Value</th>", v.map(val => `<tr>${td(renderCell(val))}</tr>`).join(""));
+  const keys = [...new Set(v.flatMap(x => x && typeof x === "object" ? Object.keys(x) : []))];
+  if (!keys.length) return '<span class="muted">[Empty Objects]</span>';
+  return table(keys.map(k => `<th>${esc(k)}</th>`).join(""), v.map(row => `<tr>${keys.map(k => td(renderCell(row && typeof row === "object" ? row[k] : undefined))).join("")}</tr>`).join(""));
+};
+// drag a header's right edge to resize the column
+const addColumnResizers = table => table.querySelectorAll("th").forEach(th => {
+  const handle = d.createElement("div");
+  handle.className = "col-resizer";
+  th.appendChild(handle);
+  handle.addEventListener("mousedown", e => {
+    e.preventDefault();
+    e.stopPropagation();
+    const startX = e.pageX, startWidth = th.offsetWidth;
+    handle.classList.add("dragging");
+    const move = ev => { const w = Math.max(40, startWidth + ev.pageX - startX); th.style.width = th.style.minWidth = w + "px" };
+    const up = () => { handle.classList.remove("dragging"); d.removeEventListener("mousemove", move); d.removeEventListener("mouseup", up) };
+    d.addEventListener("mousemove", move);
+    d.addEventListener("mouseup", up);
+  });
+});
+
+/* ==== response card ==== */
+// the runner's response card
+const ResponseView = {
+  state: { data: null, status: null, time: null, view: "raw", headers: null },
+  clear() {
+    UI("responseBox").classList.remove("show");
+    ["responseCode", "rawPre", "headersPre", "viewPretty", "viewTable", "viewChart"].forEach(id => { UI(id).innerHTML = "" });
+    gridValues.clear();
+    ["btnRaw", "btnPretty", "btnTable", "btnChart", "btnHeaders", "responseCopy", "responseCopyFull", "responseCsv", "responseJson"].forEach(id => { UI(id).disabled = true });
+  },
+  render(data, status, time, headers = null) {
+    Object.assign(this.state, { data, status, time, headers });
+    const tableData = getResponseTableData(data);
+    const tabular = tableData != null && typeof tableData === "object";
+    const message = data?.message;
+    const chartable = Array.isArray(message) && message.length > 0 && message[0] != null && Object.hasOwn(Object(message[0]), "item") && Object.hasOwn(Object(message[0]), "value");
+    const enabled = {
+      btnRaw: true,
+      btnPretty: true,
+      responseCopy: true,
+      responseCopyFull: true,
+      responseJson: true,
+      btnChart: chartable,
+      btnHeaders: !!headers && Object.keys(headers).length > 0,
+      btnTable: tabular,
+      responseCsv: tabular
+    };
+    Object.entries(enabled).forEach(([id, on]) => { UI(id).disabled = !on });
+    const codeClass = status >= 200 && status < 300 ? "ok" : status >= 400 ? "err" : "info";
+    UI("responseCode").innerHTML = (status != null ? `<span class="${codeClass}">${status}</span>` : "") + (time != null ? `<span class="ms">${time}ms</span>` : "");
+    UI("responseBox").classList.add("show");
+    this.switchTo(this.state.view);
+  },
+  switchTo(type) {
+    const data = this.state.data;
+    this.state.view = type;
+    ["Raw", "Pretty", "Table", "Chart", "Headers"].forEach(t => {
+      UI(`btn${t}`).classList.toggle("active", t.toLowerCase() === type);
+      UI(`view${t}`).classList.toggle("active", t.toLowerCase() === type);
+    });
+    if (type === "raw") UI("rawPre").innerHTML = highlight(JSON.stringify(data, null, 2));
+    else if (type === "pretty") UI("viewPretty").innerHTML = renderTree(data);
+    else if (type === "headers") UI("headersPre").innerHTML = highlight(JSON.stringify(this.state.headers || {}, null, 2));
+    else if (type === "table") {
+      gridValues.clear();
+      const html = fmtGrid(getResponseTableData(data));
+      UI("viewTable").innerHTML = html || '<div class="view-empty">No table view for this response</div>';
+      const table = UI("viewTable").querySelector("table");
+      if (table) addColumnResizers(table);
+    } else if (type === "chart") {
+      const rows = data?.message;
+      if (!Array.isArray(rows)) { UI("viewChart").innerHTML = '<div class="view-empty">No chart view for this response</div>'; return }
+      const maxVal = Math.max(...rows.map(x => Number(x.value) || 0)) || 1;
+      UI("viewChart").innerHTML = `<div class="chart">${rows.map(x => `<div class="chart-row">`
+        + `<div class="chart-head"><span class="muted">${esc(x.item)}</span><b>${esc(x.value)}</b></div>`
+        + `<div class="chart-bar">`
+        + `<div class="chart-fill" style="width:${(Number(x.value) || 0) / maxVal * 100}%"></div></div></div>`).join("")}</div>`;
+    }
+  }
+};
+
+/* ==== modals ==== */
+// the page's dialogs open with showModal (the top layer: Escape closes the top one, focus stays inside and comes back); 
+const showModal = id => {
+  const el = UI(id);
+  if (!el.open) { el.showModal(); el.focus() }    // the dialog itself takes the focus, not its first button (Enter would run it)
+};
+// closing the runner stops its request (the dialog's close event, so Escape does it too)
+const hideModal = id => UI(id).close();
+
+// the detail modal shows either JSON (tree or table) or the two cURL cards
+const setDetailMode = (title, json) => {
+  UI("apiDetailTitle").textContent = title;
+  ["apiDetailCopy", "apiDetailJson", "apiDetailDivider"].forEach(id => { UI(id).hidden = !json });
+};
+const openJsonResponseModal = (title, data) => {
+  const jsonStr = typeof data === "string" ? data : JSON.stringify(data, null, 2);
+  const isObj = data !== null && typeof data === "object";
+  const box = UI("apiDetailContent"), treeBtn = UI("apiDetailTreeBtn"), tableBtn = UI("apiDetailTableBtn");
+  setDetailMode(title, true);
+  treeBtn.hidden = tableBtn.hidden = !isObj;
+  const show = asTable => {
+    treeBtn.classList.toggle("active", !asTable);
+    tableBtn.classList.toggle("active", asTable);
+    box.className = asTable || !isObj ? "" : "tree";
+    box.innerHTML = !isObj ? `<pre class="resp-pre">${highlight(compactArrays(jsonStr))}</pre>` : asTable ? fmtGrid(data) || renderTree(data) : renderTree(data);
+  };
+  show(false);
+  treeBtn.onclick = () => show(false);
+  tableBtn.onclick = () => show(true);
+  UI("apiDetailCopy").onclick = () => copyWithFeedback(UI("apiDetailCopy"), jsonStr, 20, "Response copied");
+  UI("apiDetailJson").onclick = () => downloadJson("response.json", jsonStr);
+  showModal("apiDetailModal");
+};
+const openApiCurlModal = command => {
+  if (!command) return;
+  const cards = { curl: generateCurl(command, { pretty: true }), placeholderCurl: generateCurl(command, { placeholders: true, pretty: true }) };
+  const card = (title, key) => `<div class="modal-card"><div class="modal-card-header"><h4>${title}</h4>`
+    + `<div class="card-actions"><button type="button" class="icon-btn curl-action" data-curl-dl="${key}" ${tipAttrs("Download cURL (.txt)")}>${ICON.download(14)}</button>`
+    + `<button type="button" class="icon-btn curl-action" data-curl-copy="${key}" ${tipAttrs("Copy")}>${ICON.copy(14)}</button></div></div>`
+    + `<div class="modal-card-body"><pre class="curl-pre">${esc(cards[key])}</pre></div></div>`;
+  setDetailMode("API cURL", false);
+  UI("apiDetailTreeBtn").hidden = UI("apiDetailTableBtn").hidden = true;
+  const box = UI("apiDetailContent");
+  box.className = "curl";
+  box.innerHTML = `<div class="curl-cards">${card("cURL", "curl")}${card("Placeholder cURL", "placeholderCurl")}</div>`;
+  box.querySelectorAll("[data-curl-copy]").forEach(btn => { btn.onclick = () => copyWithFeedback(btn, cards[btn.dataset.curlCopy], 14, "Card copied") });
+  box.querySelectorAll("[data-curl-dl]").forEach(btn => { btn.onclick = () => downloadCurlCommand(command, { placeholders: btn.dataset.curlDl === "placeholderCurl" }) });
+  showModal("apiDetailModal");
+};
+
+/* ==== API catalog: search, path tags and the table ==== */
+const getNamespacePrefix = path => {
+  const parts = String(path || "").split("/").filter(Boolean);
+  return parts.length ? `/${parts[0]}/` : "/";
+};
+const isNamespaceSearch = value => value === "/" || /^\/[^\/]+\/$/.test(value || "");
+// one list of every route, Electron's and the project's, in the order /openapi.json gives them; the search looks through all of it
+const catalogMatches = () => {
+  const query = UI("catalogSearch").value.trim().toLowerCase();
+  const special = { "is:query": c => c.q.length > 0, "is:header": c => c.h.length > 0, "is:form": c => c.f.length > 0, "is:body": c => c.j.length > 0 }[query];
+  return COMMANDS.reduce((acc, c, i) => {
+    let match;
+    if (special) match = special(c);
+    else if (!query) match = true;
+    else {
+      const matchesPath = isNamespaceSearch(query) ? getNamespacePrefix(c.p).toLowerCase() === query : c.p.toLowerCase().includes(query);
+      const matchesParam = [...c.h, ...c.q, ...c.u, ...c.j, ...c.f].some(p => p.k.toLowerCase().includes(query) || p.v && String(p.v).toLowerCase().includes(query));
+      match = matchesPath
+        || c.m.toLowerCase().includes(query)
+        || (c.access || "").toLowerCase().includes(query)
+        || String(c.id) === query
+        || (c.rate && "rate limit".includes(query))
+        || (c.cache && "cache".includes(query))
+        || `${c.m} ${c.p}`.toLowerCase().includes(query)
+        || matchesParam;    // "GET /my/profile" (pasted from docs or logs) finds it too
+    }
+    if (match) acc.push(i);
+    return acc;
+  }, []);
+};
+// size the catalog to its longest path; CSS reads these variables
+// the card is as wide as the table's content (the longest path and each column's widest value), measured once on the full list so it does not change while searching;
+// when that is wider than the page, the card takes the page width and long paths wrap
+let catalogWidth = 0;
+const catalogLayout = () => {
+  const table = UI("catalogTable");
+  // the widest the card can be: .container is at most 98vw and adds 64px around the card (its padding and the page body's)
+  const scrollbar = 14, room = Math.max(320, Math.floor(innerWidth * .98) - 64);
+  const root = d.documentElement.style;
+  if (!catalogWidth && table.tBodies[0]?.rows.length === COMMANDS.length) {
+    table.classList.remove("tight");
+    root.setProperty("--catalog-table-width", "max-content");
+    root.setProperty("--catalog-shell-width", `${room}px`);
+    catalogWidth = Math.ceil(table.getBoundingClientRect().width);
+  }
+  const fits = catalogWidth && catalogWidth + scrollbar <= room;
+  table.classList.toggle("tight", !fits);
+  root.setProperty("--catalog-table-width", "100%");
+  root.setProperty("--catalog-shell-width", `${fits ? catalogWidth + scrollbar : room}px`);
+};
+const renderCatalog = () => {
+  const indexes = catalogMatches();
+  UI("catalogCount").textContent = UI("catalogSearch").value.trim() ? `${indexes.length} of ${COMMANDS.length} APIs` : `${COMMANDS.length} APIs`;
+  const rows = indexes.map(i => {
+    const c = COMMANDS[i];
+    return `<tr data-i="${i}"><td class="col-id">${c.id ?? "—"}</td>`
+      + `<td class="col-method"><span class="method-badge ${c.m.toLowerCase()}">${c.m}</span></td>`
+      + `<td class="col-path" title="${esc(c.p)}">${esc(c.p)}</td>`
+      + `<td class="col-access"><span class="access access-${c.kind}">${esc(c.access)}</span></td>`
+      + `<td class="col-rate"${c.rateTip ? ` ${tipAttrs(c.rateTip)}` : ""}>${esc(c.rate)}</td>`
+      + `<td class="col-cache"${c.cacheTip ? ` ${tipAttrs(c.cacheTip)}` : ""}>${esc(c.cache)}</td>`
+      + `<td class="col-run"><button type="button" class="run-btn" data-tip="Run" aria-label="Run ${c.m} ${esc(c.p)}">${ICON.play(16)}</button></td></tr>`;
+  }).join("") || `<tr><td colspan="7" class="table-message">${UI("catalogSearch").value.trim() ? "No matching APIs" : "No APIs"}</td></tr>`;
+  UI("catalogTable").innerHTML = `<thead><tr>`
+    + `<th class="col-id" ${tipAttrs("Route id in api.json (also the permission id)")}>ID</th>`
+    + `<th class="col-method">Method</th><th class="col-path">Path</th>`
+    + `<th class="col-access" ${tipAttrs("What api.json checks before the route runs")}>Access</th>`
+    + `<th class="col-rate" ${tipAttrs("Requests allowed per time window, per caller")}>Rate limit</th>`
+    + `<th class="col-cache" ${tipAttrs("How long a response is reused")}>Cache</th>`
+    + `<th class="col-run">Run</th></tr></thead>`
+    + `<tbody>${rows}</tbody>`;
+  catalogLayout();
+};
+const setSearch = value => {
+  if (UI("catalogSearch").value !== value) UI("catalogSearch").value = value;
+  renderCatalog();
+};
+// Log in: the runner of POST /login, the same runner as any route; a run that succeeds logs the page in
+const LOGIN_PATH = "/login", TOKEN_PATHS = ["/login", "/signup"];
+const loginIndex = () => COMMANDS.findIndex(c => c.m === "POST" && c.p === LOGIN_PATH);
+const openLoginRunner = () => {
+  const i = loginIndex();
+  if (i === -1) return toast(`${LOGIN_PATH} is not in the API list`, true);
+  openCommand(i);
+};
+const openCommand = i => {
+  activeIndex = i;
+  showModal("apiRunnerModal");
+  load(i);
+};
+
+/* ==== runner form rows ==== */
+const SECTIONS = [
+  ["headersAdd", "headersSection", "headersList"],
+  ["queryAdd", "querySection", "queryList"],
+  ["formAdd", "formSection", "formList"],
+  ["jsonAdd", "jsonSection", "jsonList"],
+  ["pathAdd", "pathSection", "pathList"]
+];
+const JSON_TYPES = ["str", "int", "float", "bool", "list", "object", "null"];
+const enumSelect = (enumData, value) => `<select class="row-val" data-enum="${enumData}"><option value="">-- select --</option>`
+  + `${JSON.parse(decodeURIComponent(enumData)).map(opt => `<option value="${esc(opt)}"${String(value) === String(opt) ? " selected" : ""}>${esc(opt)}</option>`).join("")}</select>`;
+const bindClear = r => {
+  const inp = r.querySelector(".row-val"), btn = r.querySelector(".clear-input-btn");
+  if (!btn || !inp) return;
+  const upd = () => {
+    btn.classList.toggle("show", !!inp.value);
+    inp.toggleAttribute("data-has-value", !!inp.value);
+  };
+  upd();
+  inp.oninput = inp.onchange = upd;
+  btn.onclick = e => {
+    e.stopPropagation();
+    inp.value = "";
+    upd();
+    inp.focus();
+  };
+};
+const valHtml = (ct, v, t, e) => {
+  const hasEnum = Array.isArray(e) && e.length > 0;
+  let input;
+  if (hasEnum) {
+    const enumData = encodeURIComponent(JSON.stringify(e));
+    input = v && !e.map(String).includes(String(v)) ? `<input type="text" class="row-val" value="${esc(v)}" data-enum="${enumData}">` : enumSelect(enumData, v);
+  } else if (t === "file") input = '<input type="file" class="row-val" multiple>';
+  else input = `<input type="text" class="row-val" value="${esc(v)}">`;
+  const wrapper = `<div class="input-wrapper">${input}`
+    + `${hasEnum ? `<button type="button" class="toggle-mode-btn" ${tipAttrs("Switch between the list and a custom value")}>${ICON.edit(12)}</button>` : ""}`
+    + `<button type="button" class="clear-input-btn" ${tipAttrs("Clear value")}>×</button></div>`;
+  if (ct.id === "jsonList")
+    return wrapper
+      + `<select class="json-type-selector" aria-label="Value type">${JSON_TYPES.map(x => `<option value="${x}"${t === x ? " selected" : ""}>${x}</option>`).join("")}</select>`;
+  if (ct.id === "formList")
+    return wrapper
+      + `<select class="form-type-selector json-type-selector" aria-label="Field type">`
+        + `<option value="string"${t !== "file" ? " selected" : ""}>Text</option>`
+        + `<option value="file"${t === "file" ? " selected" : ""}>File</option></select>`;
+  return wrapper;
+};
+// a runner row, from a command row {k key, v value, t type, e enum, req}; fixed: the key comes from the spec; filled: the token the page put in an Authorization row
+const mkRow = (ct, { k = "", v = "", t = "string", e = null, req = false, fixed = false, filled = null } = {}) => {
+  const row = d.createElement("div");
+  row.className = "input-row";
+  const key = req
+    ? `<div class="row-key-fixed"><span class="req-star">*</span>${esc(k)}</div><input type="hidden" class="row-key" value="${esc(k)}">`
+    : `<div class="row-key-box"><input type="text" class="row-key" value="${esc(k)}"${fixed ? ' readonly tabindex="-1"' : ""} aria-label="Name"></div>`;
+  row.innerHTML = `${key}${valHtml(ct, v, t, e)}<button type="button" class="remove-btn" ${tipAttrs(req ? "Required parameter" : "Delete row")}${req ? " disabled" : ""}>${ICON.trash(16)}</button>`;
+  const value = row.querySelector(".row-val");
+  value.setAttribute("aria-label", k || "Value");
+  if (filled != null) value.dataset.filled = filled;
+  if (!req) row.querySelector(".remove-btn").onclick = () => row.remove();
+  bindClear(row);
+  ct.appendChild(row);
+};
+// keep edits in the command, so switching APIs and back and the cURL view keep them
+const syncParams = () => {
+  if (!curr) return;
+  const p = ParamManager.getCurrent();
+  const upd = (o, n) => n.map(nx => ({ ...(o.find(x => x.k === nx.k) || {}), ...nx }));
+  ["h", "q", "u", "f", "j"].forEach(key => { curr[key] = upd(curr[key], p[key]) });
+  curr.raw = p.raw;
+};
+const populate = (cont, sec, spec) => {
+  if (spec?.length) UI(sec).classList.add("active");
+  (spec || []).forEach(x => {
+    let v = x.v, filled = x.filled ?? null;
+    if (x.k.toLowerCase() === "authorization" && curr._needsAuth && !isTyped(x)) {    // the saved token, renewed since the last run; a typed value stays
+      const saved = getAuthTokenFor(curr);
+      v = filled = saved ? authHeader(saved) : v && authHeader(v);
+    }
+    mkRow(UI(cont), { ...x, v, t: x.t || "string", fixed: true, filled });
+  });
+};
+const resetRunner = command => {
+  curr = command;
+  SECTIONS.forEach(([, sec, cont]) => {
+    UI(cont).innerHTML = "";
+    UI(sec).classList.remove("active");
+  });
+  UI("rawSection").classList.remove("active");
+  UI("rawBody").value = "";
+  UI("fileSection").classList.toggle("active", !!command?._file);
+  UI("fileBody").value = "";
+  UI("fileBody").accept = command?._file === "text/csv" ? ".csv,text/csv" : "";
+  ResponseView.clear();
+  UI("runnerPathHeader").innerHTML = command ? renderRunnerEndpoint(command) : "";
+  UI("runnerAdhocBanner").hidden = !command?._adhoc;
+  UI("runnerResetBtn").disabled = true;
+};
+const renderRunnerEndpoint = command => `<div class="endpoint"><span class="method-badge ${esc(command.m.toLowerCase())}">${esc(command.m)}</span>`
+  + `<span class="endpoint-path">${esc(command.p)}</span>`
+  + `${command._adhoc ? "" : `<button type="button" class="endpoint-curl-btn" ${tipAttrs("View cURL")}>${ICON.curl(14)}</button>`}`
+  + `<button type="button" class="copy-endpoint-btn" data-copy="${esc(command.p)}" ${tipAttrs("Copy path")}>${ICON.copy(14)}</button></div>`;
+// the Raw Body section, in place of the JSON and form rows: a pasted body that is not a JSON object
+const rawShow = text => {
+  UI("rawBody").value = text;
+  UI("rawSection").classList.add("active");
+  ["jsonSection", "formSection"].forEach(id => UI(id).classList.remove("active"));
+};
+const load = i => {
+  resetRunner(i === null ? null : COMMANDS[i]);
+  if (!curr) return;
+  populate("headersList", "headersSection", curr.h);
+  populate("pathList", "pathSection", curr.u);
+  populate("queryList", "querySection", curr.q);
+  populate("formList", "formSection", curr._hf ? curr.f : []);
+  populate("jsonList", "jsonSection", curr._hj ? curr.j : []);
+  if (curr._hf && !UI("formList").children.length) { UI("formSection").classList.add("active"); mkRow(UI("formList")) }
+  if (curr._hj && !UI("jsonList").children.length) { UI("jsonSection").classList.add("active"); mkRow(UI("jsonList")) }
+  if (curr.raw != null) rawShow(curr.raw);
+  UI("pathList").onchange = event => {    // another table chosen: its body fields and its owner column
+    const row = event.target.closest(".input-row");
+    if (!curr?.tables || row?.querySelector(".row-key")?.value !== "table") return;
+    const name = event.target.value;
+    const owner = [...UI("queryList").querySelectorAll(".input-row")].find(r => r.querySelector(".row-key")?.value === "owner")?.querySelector(".row-val");
+    if (owner) { owner.value = tableOwner(curr, name); owner.dispatchEvent(new Event("input", { bubbles: true })) }
+    if (curr._hj && Object.values(curr.tables).some(table => table.properties)) {
+      UI("jsonList").innerHTML = "";
+      const rows = tableRows(curr, name);
+      rows.forEach(x => mkRow(UI("jsonList"), { ...x, fixed: true }));
+      if (!rows.length) mkRow(UI("jsonList"));
+    }
+  };
+  const saved = Store.responses.get(routeKey(curr));
+  UI("runnerResetBtn").disabled = !saved;
+  if (saved) ResponseView.render(saved.data, saved.status, saved.time, saved.headers);
+};
+
+/* ==== sending a request ==== */
+const REQUEST_TIMEOUT_MS = 60000;
+let activeRequest = null;
+const cancelCurrentRequest = (reason = "cancelled") => {
+  if (!activeRequest || activeRequest.controller.signal.aborted) return;
+  activeRequest.reason = reason;
+  activeRequest.controller.abort();
+};
+const setRequestRunning = running => {
+  UI("runBtn").disabled = running;
+  UI("runBtn").classList.toggle("loading", running);
+  UI("runBtnIcon").innerHTML = running ? "" : ICON.play(14);
+  UI("runBtnText").textContent = running ? "Sending..." : "Run";
+  UI("stopRequestBtn").hidden = !running;
+};
+const executeCurrentApi = async () => {
+  if (activeRequest || !curr) return;
+  const command = curr;
+  const finish = (data, status, time, headers = null, storedData = data) => {
+    if (curr === command) ResponseView.render(data, status, time, headers);
+    if (!command._adhoc) {    // saved per route; an ad-hoc cURL is not
+      Store.responseSave(command, { status, time, data: storedData, headers });
+      if (curr === command) UI("runnerResetBtn").disabled = false;
+    }
+  };
+  const request = { controller: new AbortController(), reason: "", command };
+  activeRequest = request;
+  const timeoutId = setTimeout(() => cancelCurrentRequest("timeout"), REQUEST_TIMEOUT_MS);
+  setRequestRunning(true);
+  const t0 = performance.now();
+  try {
+    const params = ParamManager.getCurrent();
+    let urlPath = command.p;
+    params.u.forEach(x => { if (x.k) urlPath = urlPath.replace(`{${x.k}}`, encodeURIComponent(x.v || "null")) });
+    const qs = params.q.filter(x => x.k && String(x.v ?? "").trim() !== "")
+      .map(x => `${encodeURIComponent(x.k)}=${encodeURIComponent(x.v)}`)
+      .join("&");    // an empty box is not sent: the route uses its own default
+    const url = location.origin + urlPath + (qs ? "?" + qs : "");
+    const h = {};
+    if (command.p !== "/token-refresh" && Page.loggedIn()) await Page.tokenFresh();    // e.g. after the laptop slept: renew before sending, not after a 401
+    const authToken = getAuthTokenFor(command);
+    params.h.forEach(x => {
+      if (!x.k) return;
+      h[x.k] = x.k.toLowerCase() !== "authorization" ? x.v || "null" : isTyped(x) ? x.v || "null" : authHeader(authToken || x.v || "null");
+    });
+    if (command._needsAuth && authToken && !Object.keys(h).some(k => k.toLowerCase() === "authorization")) h.Authorization = `Bearer ${authToken}`;
+    const opts = { method: command.m, headers: h, signal: request.controller.signal };
+    if (command._file) {    // the file picked, sent as it is
+      const picked = UI("fileBody").files?.[0];
+      if (!picked) throw new Error("Choose a file to send");
+      opts.body = picked;
+      if (!Object.keys(h).some(k => k.toLowerCase() === "content-type")) h["Content-Type"] = command._file;
+    } else if (params.raw != null) {    // as curl -d sends it: urlencoded unless a Content-Type row says otherwise
+      opts.body = params.raw;
+      if (!Object.keys(h).some(k => k.toLowerCase() === "content-type")) h["Content-Type"] = "application/x-www-form-urlencoded";
+    } else if (params.f.length) {
+      const fd = new FormData();
+      params.f.forEach(x => {
+        if (x.files) x.files.forEach(file => fd.append(x.k, file));
+        else if (x.k) fd.append(x.k, x.v || "null");
+      });
+      opts.body = fd;
+    } else if (params.j.length || command._hj) {
+      const body = {};
+      params.j.forEach(x => { if (x.k && jsonSent(x)) body[x.k] = ParamManager.cast(x.v, x.t, x.k) });
+      opts.body = JSON.stringify(body);
+      h["Content-Type"] = "application/json";
+    }
+    const r = await fetch(url, opts), ms = Math.round(performance.now() - t0);
+    const resHeaders = Object.fromEntries(r.headers.entries());
+    const cd = r.headers.get("Content-Disposition");
+    if (cd && cd.includes("attachment")) {
+      const blob = await r.blob();
+      request.controller.signal.throwIfAborted();
+      const filename = cd.match(/filename="?([^"]+)"?/)?.[1] || "download";
+      downloadBlob(blob, filename);
+      toast(`File Downloaded: ${filename}`);
+      return finish({ status: 1, message: `File downloaded: ${filename}` }, r.status, ms, resHeaders);
+    }
+    const text = await r.text();
+    request.controller.signal.throwIfAborted();
+    let json;
+    try { json = JSON.parse(text) } catch { json = { status: r.status, message: text || "Raw" } }
+    // a login run here logs the page in (the same checks as the login dialog); a refresh run here keeps its new token; /my/profile updates the user
+    if (r.ok && json?.status === 1 && Page.loginValid(json.message)) {
+      if (TOKEN_PATHS.includes(command.p)) { try { await Page.signIn(json.message); toast(`Logged in as ${userName(Store.user) || "user"}`) } catch (e) { toast(e.message, true) } }
+      else if (command.p === "/token-refresh" && Page.loggedIn()) Page.save({ token: json.message });
+    }
+    if (r.ok && command.p === "/my/profile" && command.m === "GET" && json?.status === 1 && json.message && typeof json.message === "object" && Page.loggedIn()) Page.save({ user: json.message });
+    toast(`Execution Complete: ${r.status}`);
+    finish(json, r.status, ms, resHeaders, text.length > 1e6 ? { status: r.status, message: "Response too large to store" } : json);
+  } catch (err) {
+    const failMs = Math.round(performance.now() - t0);
+    if (request.controller.signal.aborted) {
+      const message = request.reason === "timeout" ? `Request timed out after ${REQUEST_TIMEOUT_MS / 1000} seconds` : "Request cancelled";
+      toast(message);
+      if (curr === command && request.reason !== "closed") ResponseView.render({ status: 0, message }, 0, failMs, null);
+      return;
+    }
+    toast(`Execution Error: ${err.message}`);
+    finish({ status: 0, message: err.message }, 0, failMs);
+  } finally {
+    clearTimeout(timeoutId);
+    if (activeRequest === request) {
+      activeRequest = null;
+      setRequestRunning(false);
+    }
+  }
+};
+
+/* ==== paste cURL ==== */
+// paste cURL: parse, match an API (or run ad-hoc) and fill the runner
+const setPasteError = msg => {
+  UI("pasteCurlError").textContent = msg || "";
+  UI("pasteCurlError").hidden = !msg;
+};
+const handleCurlFileUpload = file => {
+  if (!file) return;
+  if (file.size > 5 * 1024 * 1024) return setPasteError("File is too large (max 5MB)");
+  const reader = new FileReader();
+  reader.onload = e => {
+    UI("pasteCurlInput").value = e.target?.result || "";
+    UI("pasteCurlInput").focus();
+    UI("pasteCurlFileBadge").textContent = file.name;
+    UI("pasteCurlFileBadge").hidden = false;
+    setPasteError("");
+    toast(`Loaded file: ${file.name}`);
+  };
+  reader.onerror = () => setPasteError("Failed to read file");
+  reader.readAsText(file);
+};
+const openPasteCurlModal = () => {
+  UI("pasteCurlInput").value = "";
+  UI("pasteCurlFileInput").value = "";
+  UI("pasteCurlFileBadge").hidden = true;
+  setPasteError("");
+  showModal("pasteCurlModal");
+  setTimeout(() => UI("pasteCurlInput").focus(), 50);
+};
+const CURL_FLAGS_WITH_ARG = new Set([
+  "-u",
+  "--user",
+  "--cookie",
+  "-b",
+  "-A",
+  "--user-agent",
+  "-e",
+  "--referer",
+  "-o",
+  "--output",
+  "--cacert",
+  "--cert",
+  "--key",
+  "--connect-timeout",
+  "--max-time",
+  "-m",
+  "--proxy",
+  "-x",
+  "--resolve",
+  "--cert-type",
+  "--key-type",
+  "--pass"
+]);
+const CURL_DATA_FLAGS = new Set(["-d", "--data", "--data-raw", "--data-binary", "--data-ascii", "--data-urlencode"]);
+// shell-like split: quotes group ('…', "…" and bash's $'…' with \n, \t, \' escapes), backslash escapes, # comment lines and line continuations are dropped
+const ANSI_ESCAPES = { n: "\n", t: "\t", r: "\r", "\\": "\\", "'": "'", '"': '"' };
+const tokenizeShell = s => {
+  const tokens = [];
+  let cur = "", quote = null, word = false;    // word: a token has started, so '' is an empty argument
+  for (let i = 0; i < s.length; i++) {
+    const ch = s[i];
+    if (quote === "$'") {
+      if (ch === "\\" && i + 1 < s.length) { const next = s[++i]; cur += ANSI_ESCAPES[next] ?? "\\" + next }
+      else if (ch === "'") quote = null;
+      else cur += ch;
+    } else if (quote) {
+      if (ch === "\\" && quote === '"' && (s[i + 1] === '"' || s[i + 1] === "\\")) cur += s[++i];
+      else if (ch === quote) quote = null;
+      else cur += ch;
+    } else if (ch === "$" && s[i + 1] === "'") { quote = "$'"; word = true; i++ }
+    else if (ch === '"' || ch === "'") { quote = ch; word = true }
+    else if (/\s/.test(ch)) { if (word) { tokens.push(cur); cur = ""; word = false } }
+    else if (ch === "\\" && i + 1 < s.length) { cur += s[++i]; word = true }
+    else { cur += ch; word = true }
+  }
+  if (word) tokens.push(cur);
+  return tokens;
+};
+const parseCurlCommand = raw => {
+  const s = String(raw || "").split(/\r?\n/).filter(line => !line.trim().startsWith("#")).join("\n").trim().replace(/\\\r?\n/g, " ");    // a newline inside quotes stays in its value
+  if (!s) throw new Error("Empty cURL command");
+  const tokens = tokenizeShell(s);
+  if (tokens[0] === "$") tokens.shift();
+  if (tokens[0]?.toLowerCase() === "curl") tokens.shift();
+  if (!tokens.length) throw new Error("Invalid cURL command");
+  let method = "", url = "", body = null;
+  const headers = [], formData = [];
+  const pair = (kv, sep) => { const at = kv.indexOf(sep); return at > -1 ? { k: kv.slice(0, at).trim(), v: kv.slice(at + 1).trim() } : null };
+  for (let j = 0; j < tokens.length; j++) {
+    const t = tokens[j];
+    if (t === "-X" || t === "--request") method = (tokens[++j] || "").toUpperCase();
+    else if (t === "-H" || t === "--header") { const h = pair(tokens[++j] || "", ":"); if (h) headers.push(h) }
+    else if (CURL_DATA_FLAGS.has(t)) body = tokens[++j] || "";
+    else if (t === "-F" || t === "--form" || t === "--form-string") { const kv = tokens[++j] || "", at = kv.indexOf("="); if (at > -1) formData.push({ k: kv.slice(0, at), v: kv.slice(at + 1) }) }
+    else if (CURL_FLAGS_WITH_ARG.has(t)) j++;
+    else if (t.startsWith("-")) continue;    // a flag without a value (-s, -k, --compressed, ...)
+    else if (!url) url = t;
+  }
+  if (!url) throw new Error("No URL found in cURL command");
+  let urlObj;
+  try { urlObj = new URL(url, location.origin) } catch { throw new Error("Invalid URL: " + url) }
+  const query = [...urlObj.searchParams].map(([k, v]) => ({ k, v }));
+  if (!method) method = formData.length || body != null ? "POST" : "GET";
+  if (!/^[A-Z]+$/.test(method)) throw new Error("Invalid method: " + method);
+  // a JSON object body fills the JSON rows; any other body (urlencoded, text, a JSON list) is kept whole as the raw body
+  const jsonRows = [];
+  let rawBody = null;
+  if (body != null) {
+    let p = null;
+    try { p = JSON.parse(body) } catch {}
+    if (p && typeof p === "object" && !Array.isArray(p)) Object.entries(p).forEach(([k, v]) => {
+      const t = v === null
+        ? "null"
+        : typeof v === "number"
+        ? Number.isInteger(v) ? "int" : "float"
+        : typeof v === "boolean"
+        ? "bool"
+        : Array.isArray(v)
+        ? "list"
+        : typeof v === "object"
+        ? "object"
+        : "str";
+      jsonRows.push({ k, v: v !== null && typeof v === "object" ? JSON.stringify(v) : v == null ? "" : String(v), t });
+    });
+    else rawBody = body;
+  }
+  return { method, path: urlObj.pathname, headers, query, jsonRows, formData, raw: rawBody };
+};
+const matchPasteCurl = parsed => {
+  const exact = COMMANDS.findIndex(c => c.m === parsed.method && c.p === parsed.path);
+  if (exact !== -1) return { idx: exact, pathParams: {} };
+  for (let i = 0; i < COMMANDS.length; i++) {
+    const c = COMMANDS[i];
+    if (c.m !== parsed.method || !c.p.includes("{")) continue;
+    const names = [];
+    const pattern = c.p.replace(/[.+?^$()|[\]\\]/g, "\\$&").replace(/\*/g, ".*").replace(/\{([^}]+)\}/g, (_, n) => { names.push(n); return "([^/]+)" });
+    const m = parsed.path.match(new RegExp("^" + pattern + "$"));
+    if (m) return { idx: i, pathParams: Object.fromEntries(names.map((n, k) => [n, decodeURIComponent(m[k + 1])])) };
+  }
+  return null;
+};
+// set a row's value by key (and its JSON type); a value outside a list switches that row to free text. False when there is no such row
+const setRunnerRowValue = (cont, k, v, t = null) => {
+  const r = [...cont.querySelectorAll(".input-row")].find(row => row.querySelector(".row-key")?.value.trim() === k);
+  if (!r) return false;
+  const valEl = r.querySelector(".row-val");
+  const value = String(v == null ? "" : v);
+  if (valEl.tagName === "SELECT" && ![...valEl.options].some(o => o.value === value)) {
+    const input = d.createElement("input");
+    input.type = "text";
+    input.className = "row-val";
+    input.dataset.enum = valEl.dataset.enum || encodeURIComponent("[]");
+    input.value = value;
+    valEl.replaceWith(input);
+    bindClear(r);
+  } else valEl.value = value;
+  const typeSelect = r.querySelector(".json-type-selector:not(.form-type-selector)");
+  if (typeSelect && t) typeSelect.value = t;
+  return true;
+};
+const applyParsedCurlToRunner = (parsed, pathParams = {}) => {
+  const fill = (cont, sec, rows, type) => rows.forEach(({ k, v, t }) => {
+    UI(sec).classList.add("active");
+    if (!setRunnerRowValue(UI(cont), k, v, t)) mkRow(UI(cont), { k, v, t: t || type });
+  });
+  fill("headersList", "headersSection", parsed.headers, "str");
+  fill("queryList", "querySection", parsed.query, "str");
+  fill("pathList", "pathSection", Object.entries(pathParams).map(([k, v]) => ({ k, v })), "str");
+  fill("jsonList", "jsonSection", parsed.jsonRows, "str");
+  fill("formList", "formSection", parsed.formData, "string");
+  if (parsed.raw != null) rawShow(parsed.raw);
+  syncParams();
+};
+const submitPasteCurl = () => {
+  const txt = UI("pasteCurlInput").value.trim();
+  if (!txt) return setPasteError("Please paste or upload a cURL command first");
+  let parsed;
+  try { parsed = parseCurlCommand(txt) } catch (e) { return setPasteError(e.message || "Failed to parse cURL") }
+  setPasteError("");
+  hideModal("pasteCurlModal");
+  const match = matchPasteCurl(parsed);
+  if (match) {
+    activeIndex = match.idx;
+    showModal("apiRunnerModal");
+    load(match.idx);
+    if (curr.raw != null) { UI("rawBody").value = ""; syncParams(); load(match.idx) }    // the pasted body decides, not an earlier raw body
+    applyParsedCurlToRunner(parsed, match.pathParams);
+    toast(`cURL matched: ${parsed.method} ${COMMANDS[match.idx].p}`);
+  } else {
+    activeIndex = null;
+    showModal("apiRunnerModal");
+    resetRunner({
+      p: parsed.path,
+      m: parsed.method,
+      h: [],
+      q: [],
+      u: [],
+      f: [],
+      j: [],
+      raw: parsed.raw,
+      _hj: parsed.jsonRows.length > 0,
+      _hf: parsed.formData.length > 0,
+      _needsAuth: false,
+      _adhoc: true
+    });
+    applyParsedCurlToRunner(parsed);
+    toast("Ad-hoc cURL loaded (not in OpenAPI spec)");
+  }
+};
+
+/* ==== event bindings ==== */
+const setupEventListeners = () => {
+  UI("stopRequestBtn").addEventListener("click", () => cancelCurrentRequest());
+  UI("apiForm").addEventListener("submit", e => { e.preventDefault(); executeCurrentApi() });
+  UI("runnerResetBtn").addEventListener("click", () => {
+    if (!curr || curr._adhoc) return;
+    Store.responses.delete(routeKey(curr));
+    ResponseView.clear();
+    UI("runnerResetBtn").disabled = true;
+    toast("Response history cleared");
+  });
+  addEventListener("resize", debounce(catalogLayout, 120));
+  UI("catalogSearch").addEventListener("input", e => setSearch(e.target.value));
+  UI("catalogTable").addEventListener("click", e => { const tr = e.target.closest("tr[data-i]"); if (tr) openCommand(Number(tr.dataset.i)) });
+  UI("pasteCurlToggleBtn").addEventListener("click", openPasteCurlModal);
+  const pagesToggle = open => { const isOpen = open ?? UI("pagesMenu").hidden; UI("pagesMenu").hidden = !isOpen; UI("pagesBtn").setAttribute("aria-expanded", String(isOpen)) };
+  UI("pagesBtn").addEventListener("click", e => { e.stopPropagation(); pagesToggle() });
+  d.addEventListener("click", () => pagesToggle(false));
+  d.addEventListener("keydown", e => { if (e.key === "Escape" && !UI("pagesMenu").hidden) { pagesToggle(false); UI("pagesBtn").focus() } });
+  // a click beside the card closes the dialog (one that started inside it, a text selection dragged out, does not)
+  d.querySelectorAll("dialog.modal").forEach(modal => {
+    let downOnModal = false;
+    modal.addEventListener("mousedown", e => { downOnModal = e.target === modal });
+    modal.addEventListener("click", e => { if (e.target === modal && downOnModal) hideModal(modal.id) });
+  });
+  UI("apiRunnerModal").addEventListener("close", () => cancelCurrentRequest("closed"));
+  const closeButtons = { runnerCloseBtn: "apiRunnerModal", apiDetailCloseBtn: "apiDetailModal", pasteCurlCloseBtn: "pasteCurlModal" };
+  Object.entries(closeButtons).forEach(([btnId, modalId]) => UI(btnId).addEventListener("click", () => hideModal(modalId)));
+  // paste cURL
+  const curlInput = UI("pasteCurlInput");
+  UI("pasteCurlSubmitBtn").addEventListener("click", submitPasteCurl);
+  curlInput.addEventListener("keydown", e => {
+    if ((e.ctrlKey || e.metaKey) && e.key === "Enter") {
+      e.preventDefault();
+      e.stopPropagation();
+      submitPasteCurl();
+    }
+  });
+  UI("pasteCurlUploadBtn").addEventListener("click", () => UI("pasteCurlFileInput").click());
+  UI("pasteCurlBodyUploadBtn").addEventListener("click", () => UI("pasteCurlFileInput").click());
+  UI("pasteCurlFileInput").addEventListener("change", e => {
+    handleCurlFileUpload(e.target.files?.[0]);
+    e.target.value = "";
+  });
+  curlInput.addEventListener("dragover", e => { e.preventDefault(); curlInput.classList.add("drag-over") });
+  curlInput.addEventListener("dragleave", e => { e.preventDefault(); curlInput.classList.remove("drag-over") });
+  curlInput.addEventListener("drop", e => {
+    e.preventDefault();
+    curlInput.classList.remove("drag-over");
+    handleCurlFileUpload(e.dataTransfer?.files?.[0]);
+  });
+  // runner rows
+  SECTIONS.forEach(([btn, sec, cont]) => {
+    UI(btn).addEventListener("click", () => {
+      UI(sec).classList.add("active");
+      mkRow(UI(cont));
+      syncParams();
+    });
+    UI(cont).addEventListener("input", debounce(syncParams, 500));
+    UI(cont).addEventListener("change", syncParams);
+    UI(cont).addEventListener("click", e => { if (e.target.closest(".remove-btn")) setTimeout(syncParams, 0) });
+  });
+  // response card
+  UI("responseCopy").addEventListener("click", () => {
+    const { data } = ResponseView.state;
+    if (data) copyWithFeedback(UI("responseCopy"), JSON.stringify(data, null, 2), 16, "Response copied");
+  });
+  UI("responseCopyFull").addEventListener("click", () => {
+    const { data, headers } = ResponseView.state;
+    if (data && curr)
+      copyWithFeedback(UI("responseCopyFull"),
+        `## CURL\n${generateCurl(curr)}\n\n## RESPONSE HEADERS\n${JSON.stringify(headers || {}, null, 2)}\n\n## RESPONSE\n${JSON.stringify(data, null, 2)}`,
+        16,
+        "Curl & Response copied");
+  });
+  UI("responseJson").addEventListener("click", () => { const { data } = ResponseView.state; if (data) downloadJson("api_response.json", data) });
+  UI("responseCsv").addEventListener("click", () => {
+    const raw = getResponseTableData(ResponseView.state.data);
+    if (!raw || typeof raw !== "object") return;
+    const rows = !Array.isArray(raw) ? Object.entries(raw).map(([Key, Value]) => ({ Key, Value })) : raw.length && typeof raw[0] === "object" && raw[0] !== null ? raw : raw.map(Value => ({ Value }));
+    downloadCsv("api_response.csv", arrayToCsv(rows));
+  });
+  // delegated: elements rendered from templates
+  d.addEventListener("click", e => {
+    const t = e.target;
+    const view = t.closest(".view-btn");
+    if (view) return ResponseView.switchTo(view.dataset.view);
+    if (t.closest(".endpoint-curl-btn")) return openApiCurlModal(curr);
+    const copyEndpoint = t.closest(".copy-endpoint-btn");
+    if (copyEndpoint) return copyWithFeedback(copyEndpoint, copyEndpoint.dataset.copy, 14, "Path copied");
+    const toggle = t.closest(".tree-toggle");
+    if (toggle) {
+      const open = toggle.nextElementSibling.classList.toggle("show");
+      toggle.querySelector(".tree-arrow").classList.toggle("open", open);
+      toggle.setAttribute("aria-expanded", String(open));
+      return;
+    }
+    const nested = t.closest(".nested-toggle");
+    if (nested) {    // a nested table is drawn on its first open
+      const content = nested.nextElementSibling;
+      if (!content.hasChildNodes()) {
+        const { obj, depth } = gridValues.get(Number(nested.dataset.cell)) || {};
+        content.innerHTML = fmtGrid(obj, depth) || "";
+        const table = content.querySelector("table");
+        if (table) addColumnResizers(table);
+      }
+      content.hidden = !content.hidden;
+      nested.textContent = `${content.hidden ? "▶" : "▼"} ${nested.dataset.label}`;
+      nested.setAttribute("aria-expanded", String(!content.hidden));
+      return;
+    }
+    const expand = t.closest(".cell-expand-btn");
+    if (expand) {
+      const raw = gridValues.get(Number(expand.dataset.cell));
+      if (raw == null) return;
+      let parsed = null;
+      try { parsed = JSON.parse(raw) } catch {}
+      return parsed !== null && typeof parsed === "object" ? openJsonResponseModal("Nested Data", parsed) : openJsonResponseModal("Expanded Text", raw);
+    }
+    const modeBtn = t.closest(".toggle-mode-btn");
+    if (modeBtn) {    // an enum field: switch between its list and a free-text value
+      const row = modeBtn.closest(".input-row"), input = modeBtn.closest(".input-wrapper").querySelector(".row-val");
+      if (input.tagName === "SELECT") {
+        const text = d.createElement("input");
+        text.type = "text";
+        text.className = "row-val";
+        text.value = input.value;
+        text.dataset.enum = input.dataset.enum;
+        input.replaceWith(text);
+      } else input.outerHTML = enumSelect(input.dataset.enum, input.value);
+      bindClear(row);
+      syncParams();
+    }
+  });
+  d.addEventListener("change", e => {
+    const typeSel = e.target.closest(".json-type-selector:not(.form-type-selector)");
+    if (typeSel) {    // a JSON row set to bool gets the true/false list, and back to text otherwise
+      const row = typeSel.closest(".input-row"), input = row.querySelector(".row-val"), isBool = typeSel.value === "bool", boolData = encodeURIComponent(JSON.stringify(BOOL_ENUM));
+      if (isBool && input.tagName !== "SELECT") input.outerHTML = enumSelect(boolData, String(input.value).toLowerCase());
+      else if (!isBool && input.tagName === "SELECT" && input.dataset.enum === boolData) input.outerHTML = `<input type="text" class="row-val" value="${esc(input.value)}">`;
+      else return;
+      bindClear(row);
+      syncParams();
+      return;
+    }
+    const sel = e.target.closest(".form-type-selector");
+    if (!sel) return;    // a form field switched between text and file
+    const row = sel.closest(".input-row"), input = row.querySelector(".row-val"), isFile = sel.value === "file";
+    if (input.type === (isFile ? "file" : "text")) return;
+    const next = d.createElement("input");
+    next.type = isFile ? "file" : "text";
+    next.className = "row-val";
+    next.multiple = isFile;
+    input.replaceWith(next);
+    bindClear(row);
+    syncParams();
+  });
+  d.addEventListener("keydown", e => {
+    if ((e.ctrlKey || e.metaKey) && e.key === "Enter" && UI("apiRunnerModal").open) {
+      e.preventDefault();
+      UI("apiForm").requestSubmit();
+    }
+  });
+};
+
+/* ==== boot ==== */
+// the spec as commands, the tag list and the table; on the first open also ?api=GET|/path, which opens that API's runner
+let specShown = false;
+// a page of the server in the Pages menu: its name as written, and its icon (a page not listed here shows its name as the server sends it)
+const PAGE_ICON_OTHER = '<path d="M14 3H7a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V8z"/><path d="M14 3v5h5"/>';
+const PAGE_SHOWN = {
+  api: ["API", '<path d="M8 7l-5 5 5 5"/><path d="M16 7l5 5-5 5"/><path d="M13.5 5l-3 14"/>'],
+  monitor: ["Monitor", '<path d="M3 12h4l3-8 4 16 3-8h4"/>'],
+};
+const specApply = spec => {
+  SPEC = spec;
+  COMMANDS = Object.entries(spec.paths).flatMap(([path, methods]) => Object.entries(methods).map(([method, op]) => createCommandFromOperation(path, method, op)));
+  // the Electron version, small after the page title, and the Log in button only when the server has a login
+  if (spec.info?.version) d.querySelectorAll(".page-ver").forEach(e => { e.textContent = "v" + spec.info.version });
+  // the pages the server holds (x-page), each opened in a new tab
+  const pages = Array.isArray(spec["x-page"]) ? spec["x-page"] : [];
+  UI("pagesMenu").replaceChildren(...pages.map(name => {
+    const a = d.createElement("a"), [label, icon] = PAGE_SHOWN[name] || [name, PAGE_ICON_OTHER];
+    a.className = "account-item"; a.href = "/page/" + encodeURIComponent(name); a.target = "_blank"; a.rel = "noopener"; a.setAttribute("role", "menuitem");
+    a.innerHTML = `<svg viewBox="0 0 24 24" aria-hidden="true">${icon}</svg>`;
+    a.append(label);
+    return a;
+  }));
+  UI("pagesWrap").hidden = !pages.length;
+  PAGE.hasLogin = loginIndex() !== -1;
+  if (!Page.loggedIn()) UI("loginOpenBtn").hidden = !PAGE.hasLogin;
+  // the card's width is measured again on the new list
+  catalogWidth = 0;
+  if (curr && !curr._adhoc) {    // the open command stays open, with its edits, at its new row
+    const i = COMMANDS.findIndex(c => routeKey(c) === routeKey(curr));
+    if (i !== -1) COMMANDS[i] = curr;
+    activeIndex = i === -1 ? null : i;
+  }
+  if (specShown) return renderCatalog();
+  specShown = true;
+  const runApi = new URLSearchParams(location.search).get("api");
+  const [method, path] = runApi?.includes("|") ? runApi.split("|") : [null, runApi];
+  const idx = runApi ? COMMANDS.findIndex(c => c.p === path && (!method || c.m === method.toUpperCase())) : -1;
+  if (idx !== -1) { setSearch(path); openCommand(idx) }
+  else { renderCatalog(); load(null) }
+};
+// the sync's download (PAGE.refresh): /openapi.json into the IndexedDB record "openapi", then shown
+const specRefresh = async () => {
+  const spec = await (await fetch("/openapi.json", { cache: "no-cache" })).json();
+  if (!spec?.paths) throw new Error("Invalid OpenAPI spec returned");
+  await Page.cacheSet("openapi", spec);
+  specApply(spec);
+};
+// the saved spec draws the page at once; the server's is then read in the background and replaces it when routes changed (a restart after an update)
+const specCheck = async saved => {
+  try {
+    const spec = await (await fetch("/openapi.json", { cache: "no-cache" })).json();
+    if (spec?.paths && JSON.stringify(spec) !== JSON.stringify(saved)) { await Page.cacheSet("openapi", spec); specApply(spec) }
+  } catch {}
+};
+// logged out there is no sync, so a saved spec older than 3 hours is downloaded again on open
+const SPEC_MAX_AGE_MS = 3 * 3600 * 1000;
+async function init() {
+  renderIcons();
+  labelIcons();
+  setupHoverTips();
+  setupEventListeners();
+  Page.start();
+  UI("catalogTable").innerHTML = '<tbody><tr><td colspan="7" class="table-message">Loading the API list…</td></tr></tbody>';
+  try {
+    const saved = await Page.cacheGet("openapi");
+    if (saved?.data?.paths && (Page.loggedIn() || Date.now() - saved.saved_at < SPEC_MAX_AGE_MS)) { specApply(saved.data); void specCheck(saved.data) }
+    else if (Page.loggedIn()) await Page.syncData();
+    else await specRefresh();
+  } catch (err) {
+    console.error("Failed to load API info", err);
+    UI("catalogTable").innerHTML = `<tbody><tr><td colspan="7" class="table-message error">Failed to load API info: ${esc(err.message)}. Reload the page to try again.</td></tr></tbody>`;
+    load(null);
+  }
+}
+init();
+
+</script>
+</body>
+</html>

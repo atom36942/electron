@@ -1,0 +1,26 @@
+{
+  "extension": [],
+  "table": {
+    "letter": {
+      "column": [
+        "id",
+        "created_at",
+        "created_by_id",
+        "updated_at",
+        "updated_by_id",
+        {"name": "received_by_id", "datatype": "bigint", "is_not_null": true},
+        {"name": "description", "datatype": "text", "is_not_null": true},
+        {"name": "read_at", "datatype": "timestamptz"}
+      ],
+      "index": [
+        {"method": "btree", "on": "created_by_id, received_by_id, id"},
+        {"method": "btree", "on": "received_by_id, created_by_id, id"}
+      ],
+      "check": {
+        "letter_description_length": "length(description) <= 5000"
+      }
+    }
+  },
+  "sql": {},
+  "message": {}
+}

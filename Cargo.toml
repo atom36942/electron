@@ -1,0 +1,48 @@
+[package]
+name = "electron"
+version = "1.0.0"
+license = "MIT"
+edition = "2021"
+
+[dependencies]
+argon2 = { version = "0.5", features = ["std"] }
+# only what Electron uses: no tracing spans, no original-uri or matched-path copies per request
+axum = { version = "0.8", default-features = false, features = ["http1", "json", "query", "tokio"] }
+base64 = "0.22"
+deadpool-postgres = "0.14"
+flate2 = "1"
+futures-util = "0.3"
+hmac = "0.13"
+# the trait an answer sent in parts implements (`response::Parts`); already axum's
+http-body = "1"
+hyper = { version = "1", features = ["http1", "server"] }
+hyper-util = { version = "0.1", features = ["server-graceful", "tokio"] }
+# cache and rate limits a route keeps in Redis (`"mode": "redis"`): one multiplexed connection, re-made when lost; TLS by rustls (`rediss://`)
+redis = { version = "1", default-features = false, features = ["tokio-rustls-comp", "tls-rustls-webpki-roots", "connection-manager"] }
+rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = { version = "1", features = ["preserve_order", "raw_value"] }
+sha2 = "0.11"
+tokio = { version = "1", features = ["io-util", "macros", "net", "rt-multi-thread", "signal", "sync", "time"] }
+tokio-postgres = "0.7"
+tower-service = "0.3"
+tokio-postgres-rustls = "0.13"
+webpki-roots = "1"
+
+# tests only: a paused clock, so a limit of seconds is reached at once
+[dev-dependencies]
+tokio = { version = "1", features = ["test-util"] }
+
+# The server as it is shipped: the whole program optimised as one piece, and without the symbols
+# only a debugger reads. Smaller and a little faster, for a slower build.
+[profile.release]
+lto = true
+codegen-units = 1
+strip = true
+
+# Unsafe code is refused outright, and no standard lint may warn: the build and the tests fail first.
+[lints.rust]
+unsafe_code = "forbid"
+
+[lints.clippy]
+all = { level = "deny", priority = -1 }
