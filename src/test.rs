@@ -4,7 +4,6 @@
 
 use std::collections::HashMap;
 
-use argon2::password_hash::rand_core::{OsRng, RngCore};
 use serde_json::{json, Map, Value};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
@@ -152,7 +151,7 @@ fn throwaway(postgres_url: &str) -> Result<(String, String, String), String> {
     let named = address.split_once("://").and_then(|(_, rest)| rest.split_once('/')).map(|(_, database)| database).filter(|database| !database.is_empty());
     let Some(database) = named else { return Err("'config_postgres_url' names no database: the tests' own is made beside it (see 'electron guide test')".to_string()) };
     let server = &address[..address.len() - database.len() - 1];
-    let suffix = format!("_{:016x}", OsRng.next_u64());
+    let suffix = format!("_{:016x}", { let mut bytes = [0u8; 8]; getrandom::fill(&mut bytes).expect("the system gives random bytes"); u64::from_ne_bytes(bytes) });
     let mut name: String = format!("{TEST_DATABASE_PREFIX}{database}").chars().map(|letter| if letter.is_ascii_alphanumeric() { letter.to_ascii_lowercase() } else { '_' }).collect();
     name.truncate(POSTGRES_NAME_LENGTH_MAX - suffix.len());
     name.push_str(&suffix);
@@ -399,11 +398,10 @@ fn fill(value: &Value, kept: &HashMap<String, Value>, is_path: bool) -> Value {
     match value {
         Value::String(text) => {
             let pieces = pieces(text);
-            if let [Piece::Text(""), Piece::Name(name), Piece::Text("")] = pieces.as_slice() {
-                if !is_path {
+            if let [Piece::Text(""), Piece::Name(name), Piece::Text("")] = pieces.as_slice()
+                && !is_path {
                     return kept.get(*name).cloned().unwrap_or(Value::Null);
                 }
-            }
             Value::String(pieces.iter().map(|piece| match piece {
                 Piece::Text(text) => text.to_string(),
                 Piece::Name(name) => {
@@ -437,7 +435,7 @@ async fn users(pool: &deadpool_postgres::Pool, users: &[User]) -> Result<HashMap
     let mut ids = HashMap::new();
     for user in users {
         let mut bytes = [0u8; TEST_PASSWORD_BYTES];
-        OsRng.fill_bytes(&mut bytes);
+        getrandom::fill(&mut bytes).expect("the system gives random bytes");
         let password = crate::function::users::password_hash(&bytes.iter().map(|byte| format!("{byte:02x}")).collect::<String>())?;
         let row = client
             .query_one("INSERT INTO users (username, password, role, permissions, password_changed_at) VALUES ($1, $2, $3, $4, now()) RETURNING id", &[&user.name, &password, &user.role, &user.permissions])

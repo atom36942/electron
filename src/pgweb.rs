@@ -17,7 +17,6 @@ use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use argon2::password_hash::rand_core::{OsRng, RngCore};
 use axum::body::Bytes;
 use axum::extract::State;
 use axum::http::{header, HeaderMap, HeaderValue, Method, StatusCode, Uri};
@@ -97,7 +96,7 @@ pub async fn run(port: Option<u16>) {
     let listener = listen(port).await.unwrap_or_else(|problem| stop(&[problem]));
     let port = listener.local_addr().map(|address| address.port()).unwrap_or_else(|error| stop(&[format!("the port cannot be read: {error}")]));
     let mut random = [0u8; PGWEB_TOKEN_BYTES];
-    OsRng.fill_bytes(&mut random);
+    getrandom::fill(&mut random).expect("the system gives random bytes");
     let token: String = random.iter().map(|byte| format!("{byte:02x}")).collect();
     let page = Kept::new(PAGE.replace(PGWEB_VERSION_MARK, env!("CARGO_PKG_VERSION")), HTML_KIND);
     let pgweb = Arc::new(Pgweb { token, page, connection: RwLock::new(None), stored: tokio::sync::Mutex::new(()) });

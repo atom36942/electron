@@ -1,17 +1,18 @@
 [package]
 name = "electron"
-version = "1.0.0"
+version = "1.0.1"
 license = "MIT"
-edition = "2021"
+edition = "2024"
 
 [dependencies]
-argon2 = { version = "0.5", features = ["std"] }
+argon2 = "0.6"
 # only what Electron uses: no tracing spans, no original-uri or matched-path copies per request
 axum = { version = "0.8", default-features = false, features = ["http1", "json", "query", "tokio"] }
-base64 = "0.22"
-deadpool-postgres = "0.14"
+base64 = "0.23"
+deadpool-postgres = "0.15"
 flate2 = "1"
 futures-util = "0.3"
+getrandom = "0.4"
 hmac = "0.13"
 # the trait an answer sent in parts implements (`response::Parts`); already axum's
 http-body = "1"
@@ -26,7 +27,7 @@ sha2 = "0.11"
 tokio = { version = "1", features = ["io-util", "macros", "net", "rt-multi-thread", "signal", "sync", "time"] }
 tokio-postgres = "0.7"
 tower-service = "0.3"
-tokio-postgres-rustls = "0.13"
+tokio-postgres-rustls = "0.14"
 webpki-roots = "1"
 
 # tests only: a paused clock, so a limit of seconds is reached at once

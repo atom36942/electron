@@ -1,7 +1,6 @@
 // `electron new <folder> [--postgres-url <url>]`: files-only project, ready to start (`electron guide start`): `.env` (the three secrets, two generated, never printed), `settings.json` empty (`{}`: every setting at Electron's default), empty JSON files and `tests.json` with one test in `electron format` layout, `AGENTS.md`, `.gitignore`, the `deploy` topic's `Dockerfile` at this version and its `.dockerignore`.
 // Never writes into a non-empty folder.
 
-use argon2::password_hash::rand_core::{OsRng, RngCore};
 use serde_json::json;
 
 use crate::constant::{API_FILE, ENV_FILE, SETTINGS_FILE, NEW_POSTGRES_SERVER, NEW_ROOT_USER_PASSWORD_BYTES, NEW_TOKEN_SECRET_KEY_BYTES, POSTGRES_NAME_LENGTH_MAX, SCHEMA_FILE, TESTS_FILE};
@@ -106,7 +105,7 @@ fn database_name(path: &std::path::Path) -> Result<String, String> {
 // hex of system-random bytes
 fn secret(bytes: usize) -> String {
     let mut random = vec![0u8; bytes];
-    OsRng.fill_bytes(&mut random);
+    getrandom::fill(&mut random).expect("the system gives random bytes");
     random.iter().map(|byte| format!("{byte:02x}")).collect()
 }
 

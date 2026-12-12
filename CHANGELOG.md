@@ -2,6 +2,14 @@
 
 Every version of Electron, the newest first: what is new, what a project must change, and what a caller sees differently. `GUIDE.md` and `docs/guide/` (`electron guide`) and `README.md` describe only the present version.
 
+## 1.0.1 (2026-12-12)
+
+**Changed**
+- Rust edition 2024 (was 2021); newer libraries: `argon2` 0.6, `base64` 0.23, `deadpool-postgres` 0.15, `tokio-postgres-rustls` 0.14, and every other library at its latest compatible release. Random values (salts, tokens, secrets) come from the system through `getrandom`.
+
+**What a project must change**
+- Nothing. Passwords stored before still log in (same Argon2id format). A project with code builds with Rust 1.85 or newer (edition 2024).
+
 ## 1.0.0 (2026-12-10)
 The first release. Electron is a Postgres-first HTTP server in Rust: one Postgres database and one server are a project's whole backend. A project is files, read at start; anything wrong stops the start, every problem named. Its rules: `electron guide` (index), `electron guide <topic>`.
 

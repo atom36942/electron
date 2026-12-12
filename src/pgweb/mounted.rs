@@ -1,7 +1,6 @@
 // PgWeb inside a running server (`router::create`): `pgweb.rs`'s page and actions, for callers on this machine only.
 use std::sync::Arc;
 
-use argon2::password_hash::rand_core::{OsRng, RngCore};
 use axum::body::Bytes;
 use axum::extract::State;
 use axum::http::{header, HeaderMap, StatusCode};
@@ -17,7 +16,7 @@ use crate::router::response::Kept;
 // `/page/pgweb` sends the browser on to this run's token.
 pub fn mounted() -> axum::Router {
     let mut random = [0u8; PGWEB_TOKEN_BYTES];
-    OsRng.fill_bytes(&mut random);
+    getrandom::fill(&mut random).expect("the system gives random bytes");
     let token: String = random.iter().map(|byte| format!("{byte:02x}")).collect();
     let page = Kept::new(PAGE.replace(PGWEB_VERSION_MARK, env!("CARGO_PKG_VERSION")), HTML_KIND);
     let pgweb = Arc::new(Pgweb { token, page, connection: RwLock::new(None), stored: tokio::sync::Mutex::new(()) });

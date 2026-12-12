@@ -314,11 +314,10 @@ impl Shared {
     // caller input shapes statements: past the limit one (any) is forgotten, the rest kept
     fn timed(&self, statement: u64, took: u64) {
         let mut reads = self.reads.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-        if reads.len() >= POSTGRES_SHARED_READ_KNOWN_MAX && !reads.contains_key(&statement) {
-            if let Some(forgotten) = reads.keys().next().copied() {
+        if reads.len() >= POSTGRES_SHARED_READ_KNOWN_MAX && !reads.contains_key(&statement)
+            && let Some(forgotten) = reads.keys().next().copied() {
                 reads.remove(&forgotten);
             }
-        }
         reads.entry(statement).and_modify(|usual| *usual = *usual - *usual / 4 + took / 4).or_insert(took);
     }
 
@@ -375,14 +374,13 @@ impl Shared {
                 }
             }
             // open one more in background while none idles
-            if let (true, Some(position)) = (best.as_ref().is_none_or(|(_, flying, _)| *flying > 0), closed) {
-                if (best.is_some() || held_up.is_some()) && self.slots[position].is_opening.compare_exchange(false, true, Acquire, Relaxed).is_ok() {
+            if let (true, Some(position)) = (best.as_ref().is_none_or(|(_, flying, _)| *flying > 0), closed)
+                && (best.is_some() || held_up.is_some()) && self.slots[position].is_opening.compare_exchange(false, true, Acquire, Relaxed).is_ok() {
                     let shared = self.clone();
                     tokio::spawn(async move {
                         let _ = shared.open(position).await;
                     });
                 }
-            }
             match (best.or(held_up), closed) {
                 (Some((slot, flying, client)), _) => {
                     if flying == 0 {

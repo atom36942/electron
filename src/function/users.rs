@@ -1,7 +1,6 @@
 // Users: passwords, root user, signup, login, a user's own row, admin changes.
 
-use argon2::password_hash::rand_core::OsRng;
-use argon2::password_hash::{PasswordHash, PasswordHasher, PasswordVerifier, SaltString};
+use argon2::password_hash::{phc::PasswordHash, PasswordHasher, PasswordVerifier};
 use argon2::{Algorithm, Argon2, Params, Version};
 use axum::http::StatusCode;
 use deadpool_postgres::Pool;
@@ -31,8 +30,7 @@ pub fn prepare() {
 
 // Argon2: the hash carries its salt and settings.
 pub fn password_hash(password: &str) -> Result<String, String> {
-    let salt = SaltString::generate(&mut OsRng);
-    hasher().hash_password(password.as_bytes(), &salt).map(|hash| hash.to_string()).map_err(|error| format!("password cannot be hashed: {error}"))
+    hasher().hash_password(password.as_bytes()).map(|hash| hash.to_string()).map_err(|error| format!("password cannot be hashed: {error}"))
 }
 
 pub fn password_is(password: &str, stored: &str) -> bool {

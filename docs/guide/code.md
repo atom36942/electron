@@ -31,7 +31,7 @@ version = "0.1.0"
 edition = "2021"
 
 [dependencies]
-electron = { git = "https://github.com/atom36942/electron", tag = "v1.0.0" }
+electron = { git = "https://github.com/atom36942/electron", tag = "v1.0.1" }
 serde = { version = "1", features = ["derive"] }
 
 [profile.release]

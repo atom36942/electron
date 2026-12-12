@@ -7,7 +7,7 @@ A Postgres-first server in Rust: one Postgres database and one server are the wh
 ## Three ways to use Electron
 
 1. Try it, or use only its built-ins: clone this repo; its root runs as the empty project (`cargo run --release`).
-2. A project of files only: `cargo install --locked --git https://github.com/atom36942/electron --tag v1.0.0 electron`, then `electron new <folder>`.
+2. A project of files only: `cargo install --locked --git https://github.com/atom36942/electron --tag v1.0.1 electron`, then `electron new <folder>`.
 3. A project with code: Electron as a library in the project's own `Cargo.toml` ([example/](example)).
 
 How each is set up, run and logged into: `electron guide start`.

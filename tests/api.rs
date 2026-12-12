@@ -94,11 +94,10 @@ fn fetch(port: u16, method: &str, path: &str, headers: &[(&str, &str)], body: &s
         let mut response = Vec::new();
         let sent = TcpStream::connect(("127.0.0.1", port)).and_then(|mut stream| {
             // a server refusing a request before its body is read may close while the body is still sent: its answer is read all the same
-            if let Err(error) = stream.write_all(request.as_bytes()) {
-                if !matches!(error.kind(), std::io::ErrorKind::ConnectionReset | std::io::ErrorKind::BrokenPipe) {
+            if let Err(error) = stream.write_all(request.as_bytes())
+                && !matches!(error.kind(), std::io::ErrorKind::ConnectionReset | std::io::ErrorKind::BrokenPipe) {
                     return Err(error);
                 }
-            }
             stream.read_to_end(&mut response)
         });
         match sent {
