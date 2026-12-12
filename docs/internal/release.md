@@ -10,7 +10,7 @@ The places that repeat it are `VERSION_PLACES` in `src/release.rs`; its tests (`
 1. Bump `version` in `Cargo.toml`; `cargo build --release` updates `Cargo.lock`, `cargo build --release --manifest-path example/Cargo.toml --target-dir target` updates `example/Cargo.lock`.
 2. Write the new version in every other place of `VERSION_PLACES`.
 3. Turn `## Unreleased` into `## X.Y.Z (YYYY-MM-DD)`, today's date, above the previous entries. The entry says, in sections **New**, **Changed**, **What a project must change**: what is new, what a caller sees differently, what a project must change ("Nothing" when nothing).
-4. Run the checks of `AGENTS.md` (Run and test): tests, clippy, the example's build with `--locked`, `electron format --check` in the root and in `example/`.
+4. Run the checks of `AGENTS.md` (Run and test): tests, clippy (root and `example/`: CI fails on either), the example's build with `--locked`, `electron format --check` in the root and in `example/`.
 5. Commit and push to `main`.
 
 ## What CI does
