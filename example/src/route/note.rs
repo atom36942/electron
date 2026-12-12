@@ -29,11 +29,10 @@ pub async fn create(call: Call) -> Result<Answer, Failure> {
     let note = json!({"id": row.get::<_, i64>(0), "title": title, "source": call.setting::<String>("note.source")});
     let url = call.setting::<String>("note.webhook_url");
     // the note is written: a failed webhook is printed, not the caller's failure (a sure delivery is a job reading an outbox table)
-    if !url.is_empty() {
-        if let Err(error) = crate::client::webhook_post(url, call.secret("webhook_key"), note.to_string()).await {
+    if !url.is_empty()
+        && let Err(error) = crate::client::webhook_post(url, call.secret("webhook_key"), note.to_string()).await {
             eprintln!("example: note {} not posted to the webhook: {error}", note["id"]);
         }
-    }
     Ok(Answer::json(note))
 }
 
