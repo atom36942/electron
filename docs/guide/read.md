@@ -15,7 +15,7 @@ GET /my/object-read/task?column=id,title,status&filter=[["status","in",[1,2]],["
 | `relation` | JSON list, 5 at most (`electron guide relation`) | None |
 | `owner` | `/my` only: one of the table's `owner_column`, or `any`: rows any of them gives the caller (sent or received, made or assigned: one list) | The first |
 
-- Paging: send `after` back with the same `order`, `filter` and `owner`; `null` on the last page. No page number or total; page 500 costs what page 1 does. Start the order with an indexed column. A page holds fewer rows than `limit` when its answer reaches `limit.read_answer_mb` (16 MB): `after` then gives the rest. Only tables with a primary key are read (`electron guide access`).
+- Paging: send `after` back with the same `order`, `filter` and `owner`; `null` on the last page. No page number or total; page 500 costs what page 1 does. Start the order with an indexed column (a btree index ends with the primary key, so its ties cost nothing: `electron guide schema`). A page holds fewer rows than `limit` when its answer reaches `limit.read_answer_mb` (16 MB): `after` then gives the rest. Only tables with a primary key are read (`electron guide access`).
 - Condition: `["column", "operator", value]`, value as JSON. Groups `{"or": [...]}`, `{"and": [...]}` nest: `[["status","=",1],{"or":[["title","ilike","%pay%"],["tags","contains",["urgent"]]]}]`. At most 20 conditions, 1000 values per list.
 
 | Operator | Value | Columns |

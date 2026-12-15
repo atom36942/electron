@@ -188,3 +188,16 @@ fn a_parent_must_fit_its_column() {
     assert_eq!(refused(r#"{"column": "code", "table": "post"}"#, r#"{"method": "btree", "on": "code"}"#, false), ["table 'note' parent column 'code' is text, the key of 'post' is not"]);
     assert_eq!(refused(r#"{"column": "post_id", "table": "post"}, {"column": "post_id", "table": "post"}"#, INDEX, false), ["table 'note' parent column 'post_id' is listed twice"]);
 }
+
+// a btree index ends with the primary key, in its last column's direction, as every read's order; others as written
+#[test]
+fn a_btree_index_ends_with_the_primary_key() {
+    let columns = ["id", "created_at", "status", "title"].map(|name| text::column(name, if name == "title" { "text" } else { "bigint" }, name == "id")).join(", ");
+    let indexes = r#""primary_key": ["id"], "index": [{"method": "btree", "on": "created_at"}, {"method": "btree", "on": "status desc"}, {"method": "btree", "on": "id", "where": "status = 1"}, {"method": "btree", "on": "lower(title)"}, {"method": "btree", "on": "\"id\", title"}, {"method": "gin", "on": "title gin_trgm_ops"}]"#;
+    let read = read(&schema_text(&columns, indexes)).unwrap();
+    let on: Vec<&str> = read.table["a"].index.iter().map(|index| index.on.as_str()).collect();
+    assert_eq!(on, ["created_at, id", "status desc, id desc", "id", "lower(title), id", "\"id\", title", "title gin_trgm_ops"]);
+    // written both ways: one index, said so
+    let twice = r#""primary_key": ["id"], "index": [{"method": "btree", "on": "created_at"}, {"method": "btree", "on": "created_at, id"}]"#;
+    assert_eq!(schema(&schema_text(&columns, twice)), ["two unique or index entries get the same index name 'a_created_at_id_btree': write one of them differently"]);
+}

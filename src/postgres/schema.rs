@@ -111,7 +111,17 @@ pub struct Parent {
 
 // Shape first, then values; every problem at once.
 pub fn read(text: &str) -> Result<Schema, Vec<String>> {
-    let schema = parse(text)?;
+    let mut schema = parse(text)?;
+    let errors = check(&schema);
+    if !errors.is_empty() {
+        return Err(errors);
+    }
+    // after the checks, so a problem quotes the file's own words; checked again, as two entries may now be one index
+    for table in schema.table.values_mut() {
+        for index in table.index.iter_mut().filter(|index| index.method == POSTGRES_LOOKUP_INDEX_METHOD) {
+            end_with_key(index, &table.primary_key);
+        }
+    }
     let errors = check(&schema);
     if errors.is_empty() { Ok(schema) } else { Err(errors) }
 }
@@ -371,6 +381,20 @@ fn brackets_close(sql: &str) -> bool {
         }
     }
     depth == 0 && quote.is_none()
+}
+
+// A btree index ends with the primary key, as every read's order does (`read.rs` 3.), in its last column's direction: on
+// `created_at` alone, `ORDER BY created_at DESC, id DESC LIMIT 20` sorts every row of the newest `created_at` (one
+// transaction's inserts share it); on `created_at, id` it reads 20 entries. Also `WHERE status = 1 ORDER BY id DESC`.
+// An `on` naming a key column already is kept as written.
+fn end_with_key(index: &mut Index, key: &[String]) {
+    let parts: Vec<String> = index.on.split(',').map(|part| part.trim().to_ascii_lowercase()).collect();
+    let named = |column: &str| parts.iter().any(|part| part.split_whitespace().next().is_some_and(|first| first.trim_matches('"') == column));
+    if key.is_empty() || key.iter().any(|column| named(column)) {
+        return;
+    }
+    let direction = if parts.last().is_some_and(|last| last.split_whitespace().any(|word| word == "desc")) { " desc" } else { "" };
+    index.on = format!("{}, {}", index.on, key.iter().map(|column| format!("{column}{direction}")).collect::<Vec<_>>().join(", "));
 }
 
 // Lowercase letters and digits, runs of anything else one `_`.

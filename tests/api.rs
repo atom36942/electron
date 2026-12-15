@@ -612,7 +612,7 @@ fn schema_is_applied_and_only_adds() {
     assert_eq!(sql(COLUMNS), [created]);
     // written SQL (an expression, a `where`) adds a hash of it to the name
     const INDEXES: &str = "SELECT regexp_replace(indexname::text, '_[0-9a-f]{8}$', '') FROM pg_indexes WHERE tablename = 'electron_test_apply' ORDER BY 1";
-    assert_eq!(sql(INDEXES), ["electron_test_apply_lower_name_btree", "electron_test_apply_name_unique", "electron_test_apply_pkey", "electron_test_apply_score_unique", "electron_test_apply_score_where_score_1_btree"]);
+    assert_eq!(sql(INDEXES), ["electron_test_apply_lower_name_id_btree", "electron_test_apply_name_unique", "electron_test_apply_pkey", "electron_test_apply_score_id_where_score_1_btree", "electron_test_apply_score_unique"]);
     assert_eq!(sql("SELECT count(*) FROM pg_indexes WHERE tablename = 'electron_test_apply' AND indexname ~ '_[0-9a-f]{8}$'"), ["3"]);
     assert_eq!(sql("SELECT string_agg(split_part(indexdef, ' WHERE ', 2), ' | ' ORDER BY split_part(indexdef, ' WHERE ', 2) COLLATE \"C\") FROM pg_indexes WHERE tablename = 'electron_test_apply' AND indexdef LIKE '% WHERE %'"), ["(score = 5) | (score > 1)"]);
 
@@ -709,13 +709,13 @@ fn schema_is_applied_and_only_adds() {
     deployment.schema(&schema(json!({"electron_test_apply": typo})).to_string());
     let (code, message) = deployment.stops(&postgres_url());
     assert_eq!(code, Some(1));
-    assert!(message.contains("table 'electron_test_apply' index on 'nothing_here' (btree) is not accepted: ERROR 42703: column \"nothing_here\" does not exist"), "got: {message}");
+    assert!(message.contains("table 'electron_test_apply' index on 'nothing_here, id' (btree) is not accepted: ERROR 42703: column \"nothing_here\" does not exist"), "got: {message}");
     assert_eq!(sql("SELECT count(*) FROM pg_indexes WHERE tablename = 'electron_test_apply'"), ["2"]);
     // same for a bad `where`, on index and unique
     typo["index"] = json!([{"method": "btree", "on": "joined_at", "where": "nothing_here = 1"}]);
     deployment.schema(&schema(json!({"electron_test_apply": typo})).to_string());
     let (_, message) = deployment.stops(&postgres_url());
-    assert!(message.contains("table 'electron_test_apply' index on 'joined_at' (btree) where 'nothing_here = 1' is not accepted: ERROR 42703"), "got: {message}");
+    assert!(message.contains("table 'electron_test_apply' index on 'joined_at, id' (btree) where 'nothing_here = 1' is not accepted: ERROR 42703"), "got: {message}");
     typo.as_object_mut().unwrap().remove("index");
     typo["unique"] = json!([{"column": ["title"], "where": "nothing_here = 1"}]);
     deployment.schema(&schema(json!({"electron_test_apply": typo})).to_string());
@@ -841,7 +841,7 @@ fn an_index_build_waits_for_work_on_its_table() {
     drop(deployment.serve_on(port, &url));
     assert!(asked.elapsed() >= Duration::from_secs(HELD_SEC - 2), "the build did not wait: {:?}", asked.elapsed());
     assert!(held.join().unwrap().is_ok());
-    assert_eq!(sql_try_on(&url, "SELECT indisvalid::text FROM pg_index WHERE indexrelid = 'electron_test_wait_name_btree'::regclass").unwrap(), ["true"]);
+    assert_eq!(sql_try_on(&url, "SELECT indisvalid::text FROM pg_index WHERE indexrelid = 'electron_test_wait_name_id_btree'::regclass").unwrap(), ["true"]);
     sql_try_on(&url, "DROP TABLE electron_test_wait").unwrap();
 }
 

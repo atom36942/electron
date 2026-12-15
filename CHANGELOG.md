@@ -2,6 +2,15 @@
 
 Every version of Electron, the newest first: what is new, what a project must change, and what a caller sees differently. `GUIDE.md` and `docs/guide/` (`electron guide`) and `README.md` describe only the present version.
 
+## Unreleased
+
+**Changed**
+- A btree index ends with the table's primary key, in its last column's direction, unless its `on` names a key column (`created_at` → `created_at, id`; `status desc` → `status desc, id desc`). Every read's order ends with the primary key, so an index on `created_at` alone made `order=created_at desc` sort every row sharing the newest `created_at` (one transaction's inserts share it): 73,000 rows for a 20-row page in a benchmark. Now the page reads 20 index entries. A filter with the default order (`status = 1`, newest first) is served by the index the same way. Electron's own tables' indexes get it too.
+- Index names follow `on` with the key (`task_created_at_id_btree`); a problem with an index quotes `on` as built.
+
+**What a project must change**
+- Nothing in its files. The first start on this version builds each btree index again under its new name (without blocking writes; the start waits for it) and removes the old one. A file listing both `x` and `x, id` stops the start: they are now one index.
+
 ## 1.0.1 (2026-12-12)
 
 **Changed**

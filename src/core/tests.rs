@@ -33,7 +33,7 @@ fn a_project_inherits_electrons_tables_and_adds_its_own() {
     assert_eq!((task.check[0].name.as_str(), task.check[0].sql.as_str()), ("task_title_length", "char_length(title) <= 100"));
     let users = &read.table["users"];
     assert_eq!(users.column.last().unwrap().name, "city");
-    assert!(users.column.iter().any(|column| column.name == "password") && users.index.iter().any(|index| index.on == "city"));
+    assert!(users.column.iter().any(|column| column.name == "password") && users.index.iter().any(|index| index.on == "city, id"));
 }
 
 #[test]
