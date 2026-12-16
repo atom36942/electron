@@ -2,6 +2,14 @@
 
 Every version of Electron, the newest first: what is new, what a project must change, and what a caller sees differently. `GUIDE.md` and `docs/guide/` (`electron guide`) and `README.md` describe only the present version.
 
+## 1.3.0 (2026-12-16)
+
+**New**
+- Export `relation`: each relation adds one column at the end of the CSV: `take` `row` with one `column` (`users.username` for `assigned_to_id`, `"as": "assigned_to"`), or `count`, `sum`, `avg`, `min`, `max`; `rows` and a `row` of several columns are refused (400). A `/public`, `/private` or `/my` export now also takes `users` from its tier's read, with the read's `allowed_column`, for relations only: `users` itself is still never exported.
+
+**What a project must change**
+- Nothing. An export that wants usernames lists `users` (`allowed_column`, e.g. `["id", "username"]`) under its tier's `object-read` and sends the relations.
+
 ## 1.2.0 (2026-12-16)
 
 **New**

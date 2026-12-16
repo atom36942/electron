@@ -12,11 +12,12 @@ use super::{columns_of, is_aggregated, is_key_name, order_of, Build, Table, Tabl
 //   {"table": "comment", "from": "id", "to": "post_id", "take": "rows", "limit": 5}  -> "comment": [...]
 //   {"table": "like", "from": "id", "to": "post_id", "take": "count"}                 -> "like_count": 12
 //   {"table": "order", "from": "id", "to": "user_id", "take": "sum", "of": "amount"} -> "order_sum": 99.5
-pub(super) fn relation(build: &mut Build, table: &Table, tables: &Tables, entry: &Value, owner_place: Option<&str>) -> Result<(String, String), String> {
-    related(build, table, tables, entry, owner_place).map_err(|error| format!("relation: {error}"))
+// An export's relation is one CSV column: `row` with one `column` (its value, `users.username` for `assigned_to_id`), or a number; `rows` refused.
+pub(super) fn relation(build: &mut Build, table: &Table, tables: &Tables, entry: &Value, owner_place: Option<&str>, is_export: bool) -> Result<(String, String), String> {
+    related(build, table, tables, entry, owner_place, is_export).map_err(|error| format!("relation: {error}"))
 }
 
-fn related(build: &mut Build, table: &Table, tables: &Tables, entry: &Value, owner_place: Option<&str>) -> Result<(String, String), String> {
+fn related(build: &mut Build, table: &Table, tables: &Tables, entry: &Value, owner_place: Option<&str>, is_export: bool) -> Result<(String, String), String> {
     const FORM: &str = r#"a relation is {"table", "from", "to", "take"}, with "of" for sum, avg, min and max, "limit" for rows, "column" and "order" for row and rows, and "as" to name its key"#;
     let Value::Object(given) = entry else { return Err(FORM.to_string()) };
     if let Some(key) = given.keys().find(|key| !["table", "from", "to", "take", "of", "limit", "column", "order", "as"].contains(&key.as_str())) {
@@ -25,6 +26,9 @@ fn related(build: &mut Build, table: &Table, tables: &Tables, entry: &Value, own
     let text = |key: &str| given.get(key).and_then(Value::as_str);
     let (Some(other_name), Some(from), Some(to), Some(take)) = (text("table"), text("from"), text("to"), text("take")) else { return Err(FORM.to_string()) };
     // each key only where its take reads it: one that would do nothing is refused
+    if is_export && take == "rows" {
+        return Err("an export's relation is one column of the file: take row (with one column), count, sum, avg, min or max".to_string());
+    }
     let fits: &[&str] = match take {
         "row" => &["column", "order", "as"],
         "rows" => &["column", "order", "limit", "as"],
@@ -80,6 +84,11 @@ fn related(build: &mut Build, table: &Table, tables: &Tables, entry: &Value, own
         Ok(names.iter().map(|name| format!("o.\"{name}\"")).collect::<Vec<_>>().join(", "))
     };
     match take {
+        "row" if is_export => {
+            let names = columns_of(text("column"), &other.column, |column| format!("column '{column}' of '{other_name}' cannot be read"))?;
+            let [name] = names.as_slice() else { return Err(format!("an export's row relation is one column of the file: name one in \"column\" (\"column\": \"username\"), not {}", names.len())) };
+            Ok((named(other_name.to_string())?, format!("(SELECT o.\"{name}\" {joined}{order} LIMIT 1)")))
+        }
         "row" => Ok((named(other_name.to_string())?, format!("(SELECT row_to_json(x) FROM (SELECT {} {joined}{order} LIMIT 1) x)", columns()?))),
         "rows" => {
             let limit = match given.get("limit") {

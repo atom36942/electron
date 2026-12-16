@@ -47,7 +47,7 @@ pub struct Request {
     pub relation: Option<String>,
     // the owner as named (`OWNER_ANY`: any of them) and the caller's id; relations too
     pub owner: Option<(String, i64)>,
-    // set by export routes: no `after`, no relation, `limit` up to file max
+    // set by export routes: no `after`, each relation one column (`relation.rs`), `limit` up to file max
     pub is_export: bool,
     // export `label=true`: the table's words by column (`settings.json` `label.<table>`), written for their codes
     pub label: Option<serde_json::Map<String, Value>>,
@@ -371,7 +371,7 @@ fn plan(table: &Table, tables: &Tables, request: &Request) -> Result<Plan, Strin
         }
     }
 
-    // 1b. relations: each key must not clash with a row key (export: no relation, no `after`, plain columns)
+    // 1b. relations: each key must not clash with a row key (export: each one column of the file)
     if let Some(relations) = request.relation.as_deref() {
         let Ok(Value::Array(entries)) = serde_json::from_str::<Value>(relations) else { return Err("relation is a JSON list of relations".to_string()) };
         if entries.len() > READ_RELATION_MAX {
@@ -379,7 +379,7 @@ fn plan(table: &Table, tables: &Tables, request: &Request) -> Result<Plan, Strin
         }
         let mut names = columns.clone();
         for entry in &entries {
-            let (name, sql) = relation::relation(&mut build, table, tables, entry, owner.as_ref().map(|(_, place)| place.as_str()))?;
+            let (name, sql) = relation::relation(&mut build, table, tables, entry, owner.as_ref().map(|(_, place)| place.as_str()), request.is_export)?;
             if names.contains(&name) {
                 return Err(format!("relation: the row already has '{name}': name this relation's key with \"as\""));
             }

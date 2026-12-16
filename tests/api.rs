@@ -2395,7 +2395,12 @@ fn a_table_is_sent_as_a_csv_file() {
     let deployment = Deployment::new("object_export");
     deployment.schema(SCHEMA_EMPTY);
     deployment.access(ACCESS_EMPTY);
-    deployment.api(&api_unlogged().to_string());
+    // `users` under the read: what a relation shows of another user, the export's too
+    let mut api = api_unlogged();
+    api["GET /my/object-read/{table}"]["access"]["users"] = json!({"allowed_column": ["id", "username"]});
+    // more exports here than the shipped 10 a minute
+    api["GET /my/object-export/{table}"]["rate_limit"] = json!({"limit": 100, "window_sec": 60});
+    deployment.api(&api.to_string());
     let _server = deployment.serve(port);
     let mark = mark("electron_test_export");
     let signup = |name: &str| user_made(port, &format!("{mark}_{name}"));
@@ -2417,6 +2422,16 @@ fn a_table_is_sent_as_a_csv_file() {
     // a value that looks like a placeholder is only text: nothing runs
     let (code, csv) = file(&with_query("/my/object-export/test", &[("column", "title"), ("filter", r#"[["title","!=","||(select password from users where id=1)::int||"],["title","!=","($2::text)"]]"#), ("order", "id asc"), ("limit", "1")]), &first);
     assert_eq!((code, csv), (200, "title\nplain\n".to_string()));
+    // a relation is one column of the file, after the row's: a user id as the username; `rows` and a row of two columns refused
+    let creator = |relation: &str| file(&with_query("/my/object-export/test", &[("column", "id"), ("order", "id asc"), ("limit", "2"), ("relation", relation)]), &first);
+    let (code, csv) = creator(r#"[{"table":"users","from":"created_by_id","to":"id","take":"row","column":"username","as":"created_by"}]"#);
+    assert_eq!((code, csv), (200, format!("id,created_by\n{},{mark}_a\n{},{mark}_a\n", ids[0], ids[1])));
+    let (code, csv) = creator(r#"[{"table":"users","from":"created_by_id","to":"id","take":"rows","column":"username"}]"#);
+    assert!(code == 400 && csv.contains("an export's relation is one column of the file"), "{csv}");
+    let (code, csv) = creator(r#"[{"table":"users","from":"created_by_id","to":"id","take":"row","column":"id,username"}]"#);
+    assert!(code == 400 && csv.contains("name one in"), "{csv}");
+    // `users` itself is not exported
+    assert_eq!(file("/my/object-export/users", &first).0, 400);
     // label=true: a code with words (settings.json `label`) written as its word; one without stays the number; null stays empty
     sql(&format!("UPDATE test SET status = CASE id WHEN {} THEN 1 WHEN {} THEN 2 WHEN {} THEN 7 ELSE NULL END WHERE code = '{mark}'", ids[0], ids[1], ids[2]));
     let labeled = |label: &str| file(&with_query("/admin/object-export/test", &[("column", "id,status"), ("filter", &marked), ("order", "id asc"), ("label", label)]), &admin);
@@ -2436,7 +2451,7 @@ fn a_table_is_sent_as_a_csv_file() {
 
     // refusals are JSON, not a file
     let refuse = |tier: &str, token: Option<&str>, query: &[(&str, &str)]| refused(port, "GET", &with_query(&format!("/{tier}/object-export/test"), query), token, Value::Null);
-    assert_eq!(refuse("my", Some(&first), &[("relation", "[]")]), (400, "'relation' is not accepted".to_string()));
+    assert_eq!(refuse("my", Some(&first), &[("relation", "{}")]), (400, "relation is a JSON list of relations".to_string()));
     assert_eq!(refuse("my", Some(&first), &[("after", "x")]), (400, "'after' is not accepted".to_string()));
     assert_eq!(refuse("my", Some(&first), &[("limit", "1000001")]), (400, "limit is a number from 1 to 1000000".to_string()));
     assert_eq!(refuse("my", Some(&first), &[("column", "nothing")]), (400, "column 'nothing' cannot be read".to_string()));

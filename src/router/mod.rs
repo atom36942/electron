@@ -296,7 +296,7 @@ fn object_route(call: &Call) -> &'static Route {
 
 // an export: no pages or relations (its entry takes neither)
 fn read_request(call: &mut Call, is_export: bool) -> read::Request {
-    let (after, relation) = if is_export { (None, None) } else { (call.take_text("after"), call.take_text("relation")) };
+    let (after, relation) = (if is_export { None } else { call.take_text("after") }, call.take_text("relation"));
     read::Request { column: call.take_text("column"), filter: call.take_text("filter"), order: call.take_text("order"), limit: call.int("limit").map(|limit| limit.to_string()), after, relation, owner: None, is_export, label: None }
 }
 

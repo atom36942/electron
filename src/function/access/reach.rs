@@ -98,7 +98,8 @@ pub(super) fn followed(access: &mut Access, written: &BTreeMap<String, serde_jso
             .map(|tables| {
                 tables
                     .iter()
-                    .filter(|(name, _)| name.as_str() != TABLE_USERS)
+                    // `users` only for an export's relations (the user-id columns as usernames): a group has none, and `users` is never exported itself (`router::object_read`)
+                    .filter(|(name, _)| name.as_str() != TABLE_USERS || route(key).is_some_and(|route| route.is_export()))
                     .map(|(name, rule)| (name.clone(), Rule { buffer_rows: None, owner_column: rule.owner_column.clone().filter(|_| is_owned), ..rule.clone() }))
                     .collect()
             })
