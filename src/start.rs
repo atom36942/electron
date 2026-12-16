@@ -319,6 +319,7 @@ pub async fn prepare(read: Read, pool: deadpool_postgres::Pool, health: deadpool
         }
     }
     said.insert("permission".to_string(), middleware::permission_names(&api));
+    let label = sent.get(load::LABEL).and_then(serde_json::Value::as_object).cloned().unwrap_or_default();
     said.extend(sent);
     let info = response::Kept::new(serde_json::json!({"status": constant::RESPONSE_STATUS_OK, "message": said}).to_string(), constant::JSON_KIND);
     let users = access::Users::new(&access, &postgres_schema);
@@ -327,7 +328,7 @@ pub async fn prepare(read: Read, pool: deadpool_postgres::Pool, health: deadpool
     // PgWeb listed where it is served (`router::create`)
     let listed: Vec<String> = page_name.iter().cloned().chain((config.is_pgweb && !config.is_behind_proxy).then(|| crate::pgweb::PAGE_NAME.to_string())).collect();
     let openapi = response::Kept::new(openapi::document(&route.iter().map(|ready| &*ready.route).collect::<Vec<_>>(), &api, &openapi::tables(&read, &write), &listed, &open), constant::JSON_KIND);
-    let app: App = Arc::new(AppState { config, setting, secret, job: function::job::Registry::new(timezone, jobs), buffer: buffer::Buffer::new(), shared: postgres::Shared::new(pool.clone()), pool, health: function::health::Health::new(health), api, signup_role, openapi, info, page, file, rate_limit_counters: middleware::RateLimitCounters::new(), ended: function::token::Ended::new(), log: log::Buffer::new(), read, users, write, cache: cache::Store::new(constant::CACHE_BYTES_MAX, constant::CACHE_ANSWER_BYTES_MAX, constant::CACHE_SHARD_COUNT), redis, cors, started: std::time::Instant::now(), memory: monitor::MemoryHistory::default() });
+    let app: App = Arc::new(AppState { config, setting, secret, job: function::job::Registry::new(timezone, jobs), buffer: buffer::Buffer::new(), shared: postgres::Shared::new(pool.clone()), pool, health: function::health::Health::new(health), api, signup_role, openapi, info, label, page, file, rate_limit_counters: middleware::RateLimitCounters::new(), ended: function::token::Ended::new(), log: log::Buffer::new(), read, users, write, cache: cache::Store::new(constant::CACHE_BYTES_MAX, constant::CACHE_ANSWER_BYTES_MAX, constant::CACHE_SHARD_COUNT), redis, cors, started: std::time::Instant::now(), memory: monitor::MemoryHistory::default() });
     monitor::memory_sample_start(app.clone());
     middleware::ended_cleanup_start(app.clone());
     // only on a writable database

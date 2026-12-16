@@ -24,7 +24,7 @@ fn tables() -> Tables {
 
 fn request(column: Option<&str>, filter: Option<&str>, order: Option<&str>, limit: Option<&str>, after: Option<&str>) -> Request {
     let text = |value: Option<&str>| value.map(str::to_string);
-    Request { column: text(column), filter: text(filter), order: text(order), limit: text(limit), after: text(after), relation: None, owner: None, is_export: false }
+    Request { column: text(column), filter: text(filter), order: text(order), limit: text(limit), after: text(after), relation: None, owner: None, is_export: false, label: None }
 }
 
 fn refused(request: Request) -> String {

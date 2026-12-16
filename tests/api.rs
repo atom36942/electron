@@ -2417,6 +2417,15 @@ fn a_table_is_sent_as_a_csv_file() {
     // a value that looks like a placeholder is only text: nothing runs
     let (code, csv) = file(&with_query("/my/object-export/test", &[("column", "title"), ("filter", r#"[["title","!=","||(select password from users where id=1)::int||"],["title","!=","($2::text)"]]"#), ("order", "id asc"), ("limit", "1")]), &first);
     assert_eq!((code, csv), (200, "title\nplain\n".to_string()));
+    // label=true: a code with words (settings.json `label`) written as its word; one without stays the number; null stays empty
+    sql(&format!("UPDATE test SET status = CASE id WHEN {} THEN 1 WHEN {} THEN 2 WHEN {} THEN 7 ELSE NULL END WHERE code = '{mark}'", ids[0], ids[1], ids[2]));
+    let labeled = |label: &str| file(&with_query("/admin/object-export/test", &[("column", "id,status"), ("filter", &marked), ("order", "id asc"), ("label", label)]), &admin);
+    assert_eq!(labeled("true"), (200, format!("id,status\n{},Active\n{},Closed\n{},7\n{},\n", ids[0], ids[1], ids[2], ids[3])));
+    assert_eq!(labeled("false").1, format!("id,status\n{},1\n{},2\n{},7\n{},\n", ids[0], ids[1], ids[2], ids[3]));
+    assert_eq!(labeled("yes").0, 400);
+    // filter and order still by the code
+    let (_, csv) = file(&with_query("/admin/object-export/test", &[("column", "status"), ("filter", &format!(r#"[["code","=","{mark}"],["status","=",2]]"#)), ("label", "true")]), &admin);
+    assert_eq!(csv, "status\nClosed\n");
     // admin: every row; limit; file headers
     let (_, csv) = file(&with_query("/admin/object-export/test", &[("column", "id"), ("filter", &marked), ("order", "id asc")]), &admin);
     assert_eq!(csv, format!("id\n{}\n{}\n{}\n{}\n", ids[0], ids[1], ids[2], ids[3]));

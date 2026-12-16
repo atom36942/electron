@@ -53,6 +53,8 @@ pub(crate) struct AppState {
     pub openapi: response::Kept,
     // `GET /info` answer: fixed until next start
     pub info: response::Kept,
+    // settings.json `label` laid on Electron's, by table then column: words an export writes for codes (`label=true`)
+    pub label: serde_json::Map<String, serde_json::Value>,
     // pages by name, static files by path (`function/page.rs`)
     pub page: std::collections::HashMap<String, response::Kept>,
     pub file: std::collections::HashMap<String, response::Kept>,

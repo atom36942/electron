@@ -49,6 +49,8 @@ pub struct Request {
     pub owner: Option<(String, i64)>,
     // set by export routes: no `after`, no relation, `limit` up to file max
     pub is_export: bool,
+    // export `label=true`: the table's words by column (`settings.json` `label.<table>`), written for their codes
+    pub label: Option<serde_json::Map<String, Value>>,
 }
 
 // Every value sent as text, cast by Postgres: never in the SQL.
@@ -359,6 +361,15 @@ fn plan(table: &Table, tables: &Tables, request: &Request) -> Result<Plan, Strin
     // 1. columns
     let columns = columns_of(request.column.as_deref(), &table.column, |column| format!("column '{column}' cannot be read"))?;
     let mut selected: Vec<String> = columns.iter().map(|column| format!("t.\"{column}\"")).collect();
+    // a labeled column's code as its word; a code without one stays the number
+    if let Some(label) = &request.label {
+        for (column, select) in columns.iter().zip(selected.iter_mut()) {
+            if let Some(words) = label.get(column.as_str()).filter(|words| words.as_object().is_some_and(|words| !words.is_empty())) {
+                let words = build.value(words.to_string(), "jsonb");
+                *select = format!("coalesce({words} ->> t.\"{column}\"::text, t.\"{column}\"::text) AS \"{column}\"");
+            }
+        }
+    }
 
     // 1b. relations: each key must not clash with a row key (export: no relation, no `after`, plain columns)
     if let Some(relations) = request.relation.as_deref() {

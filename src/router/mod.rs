@@ -297,7 +297,7 @@ fn object_route(call: &Call) -> &'static Route {
 // an export: no pages or relations (its entry takes neither)
 fn read_request(call: &mut Call, is_export: bool) -> read::Request {
     let (after, relation) = if is_export { (None, None) } else { (call.take_text("after"), call.take_text("relation")) };
-    read::Request { column: call.take_text("column"), filter: call.take_text("filter"), order: call.take_text("order"), limit: call.int("limit").map(|limit| limit.to_string()), after, relation, owner: None, is_export }
+    read::Request { column: call.take_text("column"), filter: call.take_text("filter"), order: call.take_text("order"), limit: call.int("limit").map(|limit| limit.to_string()), after, relation, owner: None, is_export, label: None }
 }
 
 fn owner_named<'a>(call: &'a Call, route: &Route) -> Option<&'a str> {
@@ -329,6 +329,9 @@ async fn object_read(mut call: Call) -> Done {
     let table = tables.get(name).ok_or_else(|| Failure::bad_request(format!("table '{name}' cannot be read")))?;
     request.owner = owned(&call, route, &table.owner)?;
     if is_export {
+        if call.flag("label") == Some(true) {
+            request.label = Some(app.label.get(name).and_then(Value::as_object).cloned().unwrap_or_default());
+        }
         let (copy_sql, values) = read::export_sql(table, tables, &request).map_err(Failure::bad_request)?;
         call.allowed().ask().await?;
         return done(crate::function::export::csv(&app.pool, copy_sql, values, name, false, counted_as(&call)?, route.tier == crate::function::access::Tier::Admin).await?);

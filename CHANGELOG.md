@@ -2,6 +2,14 @@
 
 Every version of Electron, the newest first: what is new, what a project must change, and what a caller sees differently. `GUIDE.md` and `docs/guide/` (`electron guide`) and `README.md` describe only the present version.
 
+## 1.2.0 (2026-12-16)
+
+**New**
+- Export `label=true` (`GET /<tier>/object-export/<table>`): a column with words in `settings.json` `label` is written as the word of its code (`status` 2 → `In Progress`), so a CSV for people needs no lookup. A code without a word stays the number, an empty value stays empty; `filter` and `order` still take codes. Off by default: the file is as before.
+
+**What a project must change**
+- Nothing. A page that wants words adds `label=true` to its export URL.
+
 ## 1.1.0 (2026-12-15)
 
 **Changed**
