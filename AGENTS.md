@@ -66,6 +66,7 @@ docs/internal/builtin.md — Electron's routes; messages, monitor, API log, chan
 docs/internal/release.md — the version, its places and their test; the steps; the CI job that tags and publishes
 docs/internal/benchmark.md — measured speed, trips per route, re-run
 docs/internal/tests.md — how `cargo test` runs the server and its databases; CI
+docs/internal/gaps.md — what projects needed that Electron lacks, ranked: the source for what to build next
 
 ## Run and test
 - Run: `cargo run --release` in the root (port 3000 or `PORT`), as the empty project; `cargo run --release -- <command>` the same. `example/` runs the same in its folder with its own `.env`.
