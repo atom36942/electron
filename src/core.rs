@@ -28,8 +28,7 @@ pub fn packed() -> Vec<(String, &'static str)> {
     use crate::constant::{API_FILE, ROUTE_FOLDER, SCHEMA_FILE, SETTINGS_FILE, STATIC_FOLDER};
     let mut packed: Vec<(String, &'static str)> = [(SCHEMA_FILE, SCHEMA), (API_FILE, API), (SETTINGS_FILE, SETTINGS)].into_iter().map(|(name, text)| (name.to_string(), text)).collect();
     packed.extend(STATEMENT.iter().chain(&JOB_STATEMENT).map(|(name, text)| (format!("{ROUTE_FOLDER}/{name}.sql"), *text)));
-    // pgweb's page: Electron's file, served only by `electron pgweb`, never by a server
-    for (name, text) in [(crate::router::openapi::PAGE_NAME, crate::router::openapi::PAGE), (crate::function::monitor::PAGE_NAME, crate::function::monitor::PAGE), (crate::pgweb::PAGE_NAME, crate::pgweb::PAGE)] {
+    for (name, text) in [(crate::router::openapi::PAGE_NAME, crate::router::openapi::PAGE), (crate::function::monitor::PAGE_NAME, crate::function::monitor::PAGE)] {
         packed.push((format!("{STATIC_FOLDER}/{name}.html"), text));
     }
     packed

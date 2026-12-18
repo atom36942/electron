@@ -11,7 +11,7 @@ use crate::{constant, load, postgres, App, AppState};
 
 // order of `docs/internal/startup.md`; returns when stopped. `electron test` runs it on its own database (`test.rs`)
 pub async fn run(project: Project) {
-    // commands other than serve end after their output: schema-plan, core, guide (`guide.rs`), format [--check] (`format.rs`), new (`new.rs`); pgweb (`pgweb.rs`) when stopped. `--json`: start, plan, format, test, new answer one JSON object on stdout (`command.rs`)
+    // commands other than serve end after their output: schema-plan, core, guide (`guide.rs`), format [--check] (`format.rs`), new (`new.rs`). `--json`: start, plan, format, test, new answer one JSON object on stdout (`command.rs`)
     command::introduce();
     let is_schema_plan = match command::read() {
         Err(problem) => stop(&[problem]),
@@ -38,10 +38,6 @@ pub async fn run(project: Project) {
         Ok(Word::Test) => std::process::exit(crate::test::run(project).await),
         Ok(Word::New { folder, postgres_url }) => {
             new(&folder, postgres_url.as_deref());
-            return;
-        }
-        Ok(Word::Pgweb { port }) => {
-            crate::pgweb::run(port).await;
             return;
         }
     };
@@ -325,9 +321,7 @@ pub async fn prepare(read: Read, pool: deadpool_postgres::Pool, health: deadpool
     let users = access::Users::new(&access, &postgres_schema);
     // user updates and signup: listed with the columns their access allows
     let open: [(&str, &[router::input::Taken]); 3] = [(access::MY_PROFILE_UPDATE, &users.my_update), (access::ADMIN_USER_UPDATE, &users.admin_update), (access::SIGNUP, &users.signup)];
-    // PgWeb listed where it is served (`router::create`)
-    let listed: Vec<String> = page_name.iter().cloned().chain((config.is_pgweb && !config.is_behind_proxy).then(|| crate::pgweb::PAGE_NAME.to_string())).collect();
-    let openapi = response::Kept::new(openapi::document(&route.iter().map(|ready| &*ready.route).collect::<Vec<_>>(), &api, &openapi::tables(&read, &write), &listed, &open), constant::JSON_KIND);
+    let openapi = response::Kept::new(openapi::document(&route.iter().map(|ready| &*ready.route).collect::<Vec<_>>(), &api, &openapi::tables(&read, &write), &page_name, &open), constant::JSON_KIND);
     let app: App = Arc::new(AppState { config, setting, secret, job: function::job::Registry::new(timezone, jobs), buffer: buffer::Buffer::new(), shared: postgres::Shared::new(pool.clone()), pool, health: function::health::Health::new(health), api, signup_role, openapi, info, label, page, file, rate_limit_counters: middleware::RateLimitCounters::new(), ended: function::token::Ended::new(), log: log::Buffer::new(), read, users, write, cache: cache::Store::new(constant::CACHE_BYTES_MAX, constant::CACHE_ANSWER_BYTES_MAX, constant::CACHE_SHARD_COUNT), redis, cors, started: std::time::Instant::now(), memory: monitor::MemoryHistory::default() });
     monitor::memory_sample_start(app.clone());
     middleware::ended_cleanup_start(app.clone());
@@ -395,7 +389,7 @@ fn new(folder: &str, postgres_url: Option<&str>) {
 
 // one task per connection. No request within CONNECTION_IDLE_SEC: closed (silent or slow callers can't hold connections; idle ones don't delay stop). On stop: no new connections, requests finish, the rest closed after SHUTDOWN_WAIT_SEC.
 // `asked` called once when `until` ends; answers when that was
-pub(crate) async fn serve(listener: tokio::net::TcpListener, router: axum::Router, until: impl std::future::Future<Output = ()>, asked: impl FnOnce()) -> tokio::time::Instant {
+async fn serve(listener: tokio::net::TcpListener, router: axum::Router, until: impl std::future::Future<Output = ()>, asked: impl FnOnce()) -> tokio::time::Instant {
     use hyper_util::rt::{TokioIo, TokioTimer};
     use tower_service::Service;
     // HTTP/1.1: what browsers, tools and proxies speak to a server without its own TLS
@@ -437,7 +431,7 @@ pub(crate) async fn serve(listener: tokio::net::TcpListener, router: axum::Route
     at
 }
 
-pub(crate) async fn stop_asked() {
+async fn stop_asked() {
     let mut terminate = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate()).expect("the terminate signal can be listened for");
     tokio::select! {
         _ = tokio::signal::ctrl_c() => {}

@@ -9,7 +9,6 @@ pub struct Config {
     pub cors_origin: Vec<String>,          // [] none, ["*"] any, or ["https://app.example.com"]
     pub is_read_only: bool,                // true on a read replica
     pub root_page: Option<String>,         // the page served at /: api (default), monitor, a project's; None (null) answers ok
-    pub is_pgweb: bool,                    // PgWeb at /page/pgweb, only for callers on this machine (never behind a proxy)
     pub timezone: String,                  // UTC, Asia/Kolkata: every schedule's zone
     pub signup_role: Vec<i16>,             // [2] or [2, 3]; [] no signup
 }

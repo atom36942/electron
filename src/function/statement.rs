@@ -18,7 +18,7 @@ use serde_json::Value;
 use tokio_postgres::types::{ToSql, Type};
 
 use crate::constant::{ROUTE_CALLER, ROUTE_FOLDER, ROUTE_ROLE, ROUTE_SQL_BYTES_MAX};
-use crate::function::encode::{Style, Writer};
+use crate::function::encode::Writer;
 use crate::function::route::{Route, Work, Written};
 use crate::router::input::{Given, Kind, Place, Taken};
 use crate::router::middleware::{Entry, User};
@@ -298,7 +298,7 @@ pub async fn prepare(client: &deadpool_postgres::Object, route: &Route, entry: &
     let (file, sql, name, kind, _) = bound(route, entry, name, route.is_core, &[])?;
     match client.prepare_typed(&sql, &kind).await {
         Ok(prepared) if prepared.columns().is_empty() => Err(format!("'{file}': the statement must answer rows (a SELECT, or a write with RETURNING)")),
-        Ok(prepared) if Writer::new(prepared.columns(), Style::Api).is_none() => Err(format!("'{file}': a column it answers has a datatype Electron does not write as JSON: say what it is (::text, ::jsonb)")),
+        Ok(prepared) if Writer::new(prepared.columns()).is_none() => Err(format!("'{file}': a column it answers has a datatype Electron does not write as JSON: say what it is (::text, ::jsonb)")),
         Ok(_) => Ok(Statement { sql, name, kind, is_one_row }),
         Err(error) => Err(format!("'{file}': {}", error.as_db_error().map_or_else(|| error.to_string(), |database| database.message().to_string()))),
     }
@@ -432,7 +432,7 @@ pub async fn rows(app: &App, route: &Route, statement: &Statement, user: Option<
         return if *is_one_row { Err(Failure::new(StatusCode::NOT_FOUND, "not found")) } else { Ok(b"[]".to_vec()) };
     };
     let keys = Writer::keys(&first.columns().iter().map(|column| column.name().to_string()).collect::<Vec<_>>());
-    let writer = Writer::new(first.columns(), Style::Api).ok_or_else(|| unreachable("a column has a datatype that cannot be written".to_string()))?;
+    let writer = Writer::new(first.columns()).ok_or_else(|| unreachable("a column has a datatype that cannot be written".to_string()))?;
     let mut answer = Vec::with_capacity(found.len() * 128 + 16);
     if *is_one_row {
         writer.row_keyed(&mut answer, first, &keys);

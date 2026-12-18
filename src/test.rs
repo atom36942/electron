@@ -425,7 +425,7 @@ fn plain(value: &Value) -> String {
 }
 
 // percent-encode all but unreserved
-pub fn encoded(text: &str) -> String {
+fn encoded(text: &str) -> String {
     text.bytes().map(|byte| if byte.is_ascii_alphanumeric() || b"-_.~".contains(&byte) { (byte as char).to_string() } else { format!("%{byte:02X}") }).collect()
 }
 

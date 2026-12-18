@@ -24,8 +24,8 @@ The repo is laid out as a project on Electron is: Electron's own files at the ro
 | Place | Holds |
 |---|---|
 | Root: `schema.json`, `api.json`, `settings.json` (every setting at its default: the defaults' source), `sql/`, `static/` (Electron's labels are `core::LABEL`) | What every project inherits, packed by `include_str!`. No Rust. A start here runs as the empty project (`docs/internal/core.md`) |
-| `static/` | Electron's pages (`api.html`, `monitor.html`: `docs/internal/builtin.md`; `pgweb.html`: `electron pgweb` only) |
-| `src/` | `lib.rs` (library root), `main.rs` (the program `electron`), `command.rs` (the program's words; `--json` answers), `start.rs`, `redis.rs`, `test.rs` (`electron test`), `project.rs` (the public surface), `config.rs`, `constant.rs`, `load.rs` (+`load/`), `core.rs` (packs Electron's files, lays a project's on them), `guide.rs` (`electron guide`: `GUIDE.md` and its topics), `format.rs` (`electron format`), `new.rs` (`electron new`), `pgweb.rs` (+`pgweb/`, `electron pgweb`), `release.rs` (tests: one version everywhere) |
+| `static/` | Electron's pages (`api.html`, `monitor.html`: `docs/internal/builtin.md`) |
+| `src/` | `lib.rs` (library root), `main.rs` (the program `electron`), `command.rs` (the program's words; `--json` answers), `start.rs`, `redis.rs`, `test.rs` (`electron test`), `project.rs` (the public surface), `config.rs`, `constant.rs`, `load.rs` (+`load/`), `core.rs` (packs Electron's files, lays a project's on them), `guide.rs` (`electron guide`: `GUIDE.md` and its topics), `format.rs` (`electron format`), `new.rs` (`electron new`), `release.rs` (tests: one version everywhere) |
 | `src/router/` | `mod.rs` (Electron's route functions, registered by name; the router built from entries), `middleware.rs`, `input.rs` (what a route takes; the one reader of what a caller sent), `response.rs`, `openapi.rs` |
 | `src/function/` | The work behind routes, one file per subject (`read.rs`, `object.rs`, ...); folders: `access/`, `object/`, `read/` |
 | `src/postgres/` | `mod.rs` (connections), `schema.rs`, `apply.rs` (the database made to match `schema.json`) |
@@ -61,7 +61,7 @@ docs/internal/writes.md — object create, update, switch, delete, buffer, impor
 docs/internal/read-engine.md — the read engine, relations, paging; group, export, query
 docs/internal/accounts.md — users, passwords, tokens, logout, an admin's reach
 docs/internal/startup.md — the start, step by step
-docs/internal/commands.md — `core`, `guide`, `format`, `new`, `pgweb`, `--json`; `electron test`
+docs/internal/commands.md — `core`, `guide`, `format`, `new`, `--json`; `electron test`
 docs/internal/builtin.md — Electron's routes; messages, monitor, API log, change log, jobs, API page
 docs/internal/release.md — the version, its places and their test; the steps; the CI job that tags and publishes
 docs/internal/benchmark.md — measured speed, trips per route, re-run

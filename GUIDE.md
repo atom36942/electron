@@ -36,5 +36,4 @@ security — the checklist before the first user
 deploy — a server image, files only or with code
 upgrade — moving a project to a new version
 test — `tests.json`: routes called as written, on a database of their own
-pgweb — the database in the browser, on this machine only
 errors — the answer's shape, refusals by status code, `--json` output

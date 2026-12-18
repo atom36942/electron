@@ -31,7 +31,7 @@ version = "0.1.0"
 edition = "2021"
 
 [dependencies]
-electron = { git = "https://github.com/atom36942/electron", tag = "v1.3.0" }
+electron = { git = "https://github.com/atom36942/electron", tag = "v2.0.0" }
 serde = { version = "1", features = ["derive"] }
 
 [profile.release]
@@ -57,7 +57,7 @@ fn main() {
 }
 ```
 
-- Run in the project's folder: `cargo run --release`; a command of `electron` is `cargo run --release -- <command>` (`format`, `test`, `schema-plan`, `core`, `guide`, `pgweb`).
+- Run in the project's folder: `cargo run --release`; a command of `electron` is `cargo run --release -- <command>` (`format`, `test`, `schema-plan`, `core`, `guide`).
 - Use `electron::serde_json` and `electron::tokio_postgres`; add neither to `Cargo.toml`. `serde` (for a setting's or a job's own type) and other crates are the project's dependencies.
 - `example/` in Electron's repo is a small complete project with code: a route in SQL (refusing in its own words), four in code (one with an open body, one posting to a webhook through a shared client with a secret of its own, `app_webhook_key` in its `.env`), a job in SQL and one in Rust, settings of its own.
 

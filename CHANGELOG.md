@@ -2,6 +2,14 @@
 
 Every version of Electron, the newest first: what is new, what a project must change, and what a caller sees differently. `GUIDE.md` and `docs/guide/` (`electron guide`) and `README.md` describe only the present version.
 
+## 2.0.0 (2026-12-18)
+
+**Changed**
+- PgWeb is removed: the command `electron pgweb [--port]`, the page `/page/pgweb` and the setting `server.is_pgweb` are gone, with the guide topic `pgweb`. The database tool is now its own project, pgquark (https://github.com/atom36942/pgquark), which needs no Electron. `/openapi.json` lists only `api`, `monitor` and the project's pages; `electron pgweb` is refused as an unknown command.
+
+**What a project must change**
+- A `settings.json` that sets `server.is_pgweb` drops the key: the start now stops on it as an unknown setting. A project that used PgWeb uses pgquark instead.
+
 ## 1.3.0 (2026-12-16)
 
 **New**

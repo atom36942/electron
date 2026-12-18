@@ -4,7 +4,6 @@
     "cors_origin": [],
     "is_read_only": false,
     "root_page": "api",
-    "is_pgweb": true,
     "timezone": "UTC",
     "postgres_pool_size_max": 32,
     "object_buffer_flush_sec": 5

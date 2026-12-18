@@ -12,7 +12,7 @@ Each function is registered once under its entry's `code` (`router::electron`: `
 | `GET /info` | `version`, `signup_role` (roles a signup may take; `[]` none), `permission` (id and route of each permission route), then `settings.json`'s `limit` (with Electron's fixed limits), `label` (laid on `core::LABEL`) and `public` (`load::SENT`, at most `INFO_BYTES_MAX`; `docs/guide/settings.md`). Made once at start |
 | `GET /openapi.json` | The API list (API page) |
 | `POST /signup`, `POST /login`, `POST /token-refresh` | `docs/internal/accounts.md` |
-| `GET /page/{name}`, `GET /static/{*path}` | A packed page (`api`, `monitor`; `pgweb` on this machine only) or the project's; a static file |
+| `GET /page/{name}`, `GET /static/{*path}` | A packed page (`api`, `monitor`) or the project's; a static file |
 | `GET /public/user-read`, `GET /private/user-read` | Users as others see them; both off as shipped, public empty. A deactivated user only when the entry allows `deactivated_at` |
 | `GET /<tier>/object-read/{table}`, `-group/`, `-export/` | Read, Group, Export (`docs/internal/read-engine.md`), on the four tiers; the private export ships on, reaching no table |
 | `POST /<tier>/object-create/{table}`, `PUT .../object-update/`, `PUT .../object-deactivate/`, `PUT .../object-activate/` (`/my`, `/admin`), `DELETE .../object-delete/`, the three `/admin/object-import-*`, `POST /my/object-import-create/` | Object writes (`docs/internal/writes.md`). Every `/public/object-...` route ships on, reaching no table until its `access` names one |
@@ -35,7 +35,7 @@ The one module written for a use (`electron guide messages`). `user_id` is the o
 Read-only transactions stopped past `MONITOR_TIMEOUT_SEC` (504). The log lags by `LOG_FLUSH_SEC`; `is_unlogged` routes are not counted.
 - `GET /my/api-usage`: last `day` days (`USAGE_DAY_DEFAULT`, at most `job.log_api_cleanup.retention_day`): `{"day", "count", "failed_count", "api": [{"api", "count", "failed_count", "last_at"}]}`, failed being 400 and above; uses index `created_by_id, created_at`.
 - `GET /admin/monitor?view=` (`role: [1]`, not logged): `users` (totals, roles, permissions with holders, created and seen per day/week/month, UTC); `log_api` (last `MONITOR_LOG_HOUR` hours, one pass with `GROUPING SETS`: totals, statuses, methods, busiest paths, slowest, failing, callers, latest failures, a `MONITOR_TIMELINE_DAY` timeline; lists of `MONITOR_ROWS`); `database` (info, pool, queries past `MONITOR_LONG_QUERY_SEC`, tables, `pg_stat_statements` when installed); `memory` (`/proc` on Linux, history every `MEMORY_SAMPLE_SEC`, what the server holds); `app` (server, pool, cache, tasks, routes, settings with secrets as `set`/`not set`).
-- Each page (`api`, `monitor`, `pgweb`) is one file standing alone: no part shared, so one changes without the others; code both need (logout) is copied into each.
+- Each page (`api`, `monitor`) is one file standing alone: no part shared, so one changes without the others; code both need (logout) is copied into each.
 
 ## API log (`src/function/log.rs`, table `log_api`)
 - One row per request to a route not `is_unlogged`, any status: `request_id`, `created_at`, `created_by_id`, `api_id`, `method` (`LOG_METHOD`), `status_code`, `response_time_ms`, `ip_address` (as the rate limit sees it), `error` (cut at `LOG_ERROR_LENGTH_MAX`). Never a body or query string. Also one row per buffered row refused at write time (`docs/internal/writes.md`): no address, `error` `buffer: ...`.
@@ -53,7 +53,6 @@ Read-only transactions stopped past `MONITOR_TIMEOUT_SEC` (504). The log lags by
 
 ## Pages
 A new page of Electron's: a file in root `static/`, an `include_str!` beside the code that needs it, a line in `start.rs`.
-`static/pgweb.html`: served by `electron pgweb` and, for callers on this machine, at `/page/pgweb` of a server (`pgweb::mounted`, `server.is_pgweb`, never behind a proxy): `docs/internal/commands.md`.
 
 ## API page (`src/router/openapi.rs`, `static/api.html`)
 - `GET /openapi.json`, made once at startup: every route with inputs from `input` and its entry as `x-` keys, each the entry key's own name and value (`x-id`, `x-is-off`, `x-is-public`, `x-role`, `x-is-permission`, `x-user-check-mode`, `x-is-unlogged`, `x-rate-limit`, `x-cache`, `x-body-mb`, `x-check-sql`, `x-core`; `x-tables` the tables `access` reaches). Electron's routes in `router/mod.rs` order, then the project's.

@@ -68,7 +68,6 @@ Values:
 | `server.is_behind_proxy` | `false` | `true` behind any proxy (Azure, nginx, one on the same host) (`electron guide rate-limit`) |
 | `server.cors_origin` | `[]` | `[]`: only Electron's own pages call from a browser; `["*"]`, or browser origins allowed to call, each once, no path (`["https://app.example.com"]`). No cookies |
 | `server.is_read_only` | `false` | `true` only on a read replica: nothing written (403 `nothing is written here (server.is_read_only)`), schema only checked, no job, no log |
-| `server.is_pgweb` | `true` | PgWeb at `/page/pgweb` (`pgweb`), only for a caller on this machine; never served behind a proxy (`is_behind_proxy`), so never in production. `false`: off |
 | `server.root_page` | `"api"` | What `/` shows: `"api"` (the API page), `"monitor"`, a project page, or `null` (answers `ok`) |
 | `server.timezone` | `"UTC"` | Zone of every schedule, a name Postgres lists (`SELECT name FROM pg_timezone_names`): `"Asia/Kolkata"`; never an offset (`"UTC+5:30"`, which Postgres reads with the sign inverted). Schedules are local wall-clock minutes: where clocks move for daylight saving, a time in the hour skipped does not run that day and one in the hour repeated runs twice; use `"UTC"`, or a time outside 01:00 to 03:00 (Electron's own `daily 02:00` cleanups tolerate a day skipped or run twice) |
 | `user.signup_role` | `[]` | Roles anyone may sign up as: `[]` none, `[2]` or `[2, 3]`, each 2 or more, each once |

@@ -308,7 +308,7 @@ pub(super) fn check(pairs: Vec<(String, String)>, settings: &str, own: &Own) -> 
             false
         }
     };
-    let (is_behind_proxy, is_read_only, is_pgweb) = (flag(IS_BEHIND_PROXY), flag(IS_READ_ONLY), flag(IS_PGWEB));
+    let (is_behind_proxy, is_read_only) = (flag(IS_BEHIND_PROXY), flag(IS_READ_ONLY));
     let cors_origin: Vec<String> = match server.get(CORS_ORIGIN) {
         None => Vec::new(),
         Some(written) => match written.as_array().and_then(|items| items.iter().map(|item| item.as_str().map(str::to_string)).collect::<Option<Vec<String>>>()) {
@@ -384,7 +384,6 @@ pub(super) fn check(pairs: Vec<(String, String)>, settings: &str, own: &Own) -> 
         cors_origin,
         is_read_only,
         root_page,
-        is_pgweb,
         timezone,
         signup_role,
     }, setting, secret, tuned, tuned_changed, job, limit, label, public })

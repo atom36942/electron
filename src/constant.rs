@@ -85,8 +85,6 @@ pub const COMMAND_FORMAT: &str = "format";
 pub const COMMAND_TEST: &str = "test";
 pub const COMMAND_NEW: &str = "new";
 pub const COMMAND_NEW_POSTGRES_URL: &str = "--postgres-url";
-pub const COMMAND_PGWEB: &str = "pgweb";
-pub const COMMAND_PGWEB_PORT: &str = "--port";
 pub const COMMAND_FORMAT_CHECK: &str = "--check"; // changes nothing; fails when a file is not in layout
 pub const FORMAT_TOPIC: &str = "start"; // the guide topic a layout problem points to
 pub const COMMAND_JSON: &str = "--json"; // one JSON object on stdout
@@ -399,48 +397,6 @@ pub const CACHE_TTL_SEC_MAX: u64 = 24 * 3600;
 pub const CACHE_HEADER: &str = "x-cache";
 pub const CACHE_HEADER_HIT: &str = "hit";
 pub const PROXY_ADDRESS_HEADER: &str = "x-forwarded-for"; // read only when is_behind_proxy
-
-// --- electron pgweb (`pgweb.rs`): its own listener on this machine only, every path under a per-run token ---
-pub const PGWEB_BIND_ADDRESS: &str = "127.0.0.1";
-pub const PGWEB_PORT: u16 = 5480; // tried first without --port; taken: any free one
-pub const PGWEB_STORED_FILE: &str = "electron/pgweb.json"; // under $XDG_CONFIG_HOME, else ~/.config; mode 0600
-pub const PGWEB_STORED_KEYS: [&str; 2] = ["connections", "sql_history"];
-pub const PGWEB_STORED_BYTES_MAX: usize = 8 * 1024 * 1024;
-pub const PGWEB_TOKEN_BYTES: usize = 16;
-pub const PGWEB_API_PATH: &str = "api"; // `/<token>/api`; the page is `/<token>/`
-pub const PGWEB_VERSION_MARK: &str = "{{electron_version}}"; // in the page, replaced once at start
-pub const PGWEB_POOL_SIZE_MAX: usize = 4; // grid, lists, health; the console has its own connection
-pub const PGWEB_POOL_WARM: usize = 2; // opened at connect: a table's columns and rows are read at once
-pub const PGWEB_SCHEMA: &str = "public";
-pub const PGWEB_QUERY_TIMEOUT_SEC: u64 = 30;
-pub const PGWEB_STREAM_TIMEOUT_SEC: u64 = 300;
-pub const PGWEB_HEALTH_TIMEOUT_SEC: u64 = 20;
-pub const PGWEB_LONG_QUERY_SEC: u64 = 5;
-pub const PGWEB_HEALTH_IDLE_TRANSACTION_SEC: u64 = 60;
-pub const PGWEB_QUERY_SHOWN_CHARS: usize = 500; // a running query's text in health and server
-// health: (watch, upgrade) per signal; counters judged per day, a younger window flagged
-pub const PGWEB_CONNECTIONS_PERCENT: (f64, f64) = (60.0, 80.0); // of max_connections
-pub const PGWEB_MEMORY_HIT_PERCENT: (f64, f64) = (99.0, 95.0); // below: reads served from RAM
-pub const PGWEB_MEMORY_HIT_READS_MIN: f64 = 10000.0; // fewer: not judged
-pub const PGWEB_SPILL_BYTES_A_DAY: (f64, f64) = (512.0 * 1024.0 * 1024.0, 5.0 * 1024.0 * 1024.0 * 1024.0); // work_mem spilled to temp files
-pub const PGWEB_WAL_PERCENT: (f64, f64) = (50.0, 100.0); // of max_wal_size per checkpoint interval
-pub const PGWEB_DAY_SEC: f64 = 86400.0;
-pub const POSTGRES_VERSION_STAT_CHECKPOINTER: i64 = 170000; // server_version_num from which pg_stat_checkpointer dates the counters
-pub const POSTGRES_VERSION_STAT_WAL: i64 = 140000; // server_version_num from which pg_stat_wal is there
-pub const MS_PER_SEC: u64 = 1000;
-pub const PGWEB_TOP_ROWS: i64 = 50;
-pub const PGWEB_PAGE_ROWS: i64 = 1000;
-pub const PGWEB_PAGE_ROWS_MAX: i64 = 5000;
-pub const PGWEB_FILTER_MAX: usize = 10;
-pub const PGWEB_FILTER_OPERATOR: [&str; 10] = ["=", "<>", ">", "<", ">=", "<=", "LIKE", "ILIKE", "IS NULL", "IS NOT NULL"];
-pub const PGWEB_CUT_BYTES: usize = 16384; // a larger cell comes as a preview
-pub const PGWEB_CUT_PREVIEW_CHARS: usize = 1000;
-pub const PGWEB_RESULT_ROWS_MAX: usize = 10000; // shown by the console; a download sends all
-pub const PGWEB_RESULT_BYTES_MAX: usize = 16 * 1024 * 1024;
-pub const PGWEB_INSERT_ROWS: usize = 500;
-pub const PGWEB_CHUNK_BYTES: usize = 65536;
-pub const PGWEB_STREAM_QUEUE_CHUNKS: usize = 16; // a slow browser never fills memory
-
 
 #[cfg(test)]
 mod tests {

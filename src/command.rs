@@ -3,7 +3,7 @@
 
 use serde_json::{json, Value};
 
-use crate::constant::{ACCESS_KEY, COMMAND_CORE, COMMAND_FORMAT, COMMAND_FORMAT_CHECK, COMMAND_GUIDE, COMMAND_JSON, COMMAND_NEW, COMMAND_NEW_POSTGRES_URL, COMMAND_PGWEB, COMMAND_PGWEB_PORT, COMMAND_SCHEMA_PLAN, COMMAND_TEST, APP_KEY_PREFIX, ENV_FILE, ENV_KEY_PREFIX, SETTINGS_FILE, API_FILE, API_METHOD};
+use crate::constant::{ACCESS_KEY, COMMAND_CORE, COMMAND_FORMAT, COMMAND_FORMAT_CHECK, COMMAND_GUIDE, COMMAND_JSON, COMMAND_NEW, COMMAND_NEW_POSTGRES_URL, COMMAND_SCHEMA_PLAN, COMMAND_TEST, APP_KEY_PREFIX, ENV_FILE, ENV_KEY_PREFIX, SETTINGS_FILE, API_FILE, API_METHOD};
 
 pub enum Word {
     Serve,
@@ -13,7 +13,6 @@ pub enum Word {
     Format { is_check: bool },
     Test,
     New { folder: String, postgres_url: Option<String> },
-    Pgweb { port: Option<u16> },
 }
 
 // `--json` dropped (it may stand anywhere)
@@ -53,23 +52,12 @@ pub fn read() -> Result<Word, String> {
                 Some(_) => (Word::New { folder: folder.clone(), postgres_url: None }, more(COMMAND_NEW, 2, &usage)),
             }
         }
-        Some(COMMAND_PGWEB) => {
-            let usage = format!("'{COMMAND_PGWEB}' takes nothing, or '{COMMAND_PGWEB_PORT} <port>' (1 to 65535) to listen on that port");
-            match words.get(1).map(String::as_str) {
-                None => (Word::Pgweb { port: None }, None),
-                Some(COMMAND_PGWEB_PORT) => match words.get(2).and_then(|port| port.parse::<u16>().ok()).filter(|port| *port > 0) {
-                    Some(port) => (Word::Pgweb { port: Some(port) }, more(COMMAND_PGWEB, 3, &usage)),
-                    None => return Err(usage),
-                },
-                Some(_) => return Err(usage),
-            }
-        }
-        Some(other) => return Err(format!("'{other}' is not a command: start with no word to serve, with '{COMMAND_SCHEMA_PLAN}' to see what a start would change in the database, with '{COMMAND_CORE}' to see what every project inherits, with '{COMMAND_GUIDE}' to read how a project is built, with '{COMMAND_FORMAT}' to lay out the JSON files, with '{COMMAND_TEST}' to run the project's tests.json, with '{COMMAND_NEW} <folder>' to make a project, or with '{COMMAND_PGWEB}' to browse a database in a page on this machine")),
+        Some(other) => return Err(format!("'{other}' is not a command: start with no word to serve, with '{COMMAND_SCHEMA_PLAN}' to see what a start would change in the database, with '{COMMAND_CORE}' to see what every project inherits, with '{COMMAND_GUIDE}' to read how a project is built, with '{COMMAND_FORMAT}' to lay out the JSON files, with '{COMMAND_TEST}' to run the project's tests.json, or with '{COMMAND_NEW} <folder>' to make a project")),
     };
     if let Some(extra) = extra {
         return Err(extra);
     }
-    if is_json && matches!(word, Word::Core(_) | Word::Guide(_) | Word::Pgweb { .. }) {
+    if is_json && matches!(word, Word::Core(_) | Word::Guide(_)) {
         return Err(format!("'{COMMAND_JSON}' is not a word of '{}': its answer is text", words[0]));
     }
     Ok(word)

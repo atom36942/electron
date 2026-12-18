@@ -89,8 +89,8 @@ pub fn pool_create(postgres_url: &str, is_read_only: bool, size_max: usize, is_t
         .map_err(|error| format!("postgres pool cannot be created: {error}"))
 }
 
-// a pool's connections, or one of its own (`electron pgweb`'s console): `config(...)?.connect(tls())`
-pub fn config(postgres_url: &str, is_read_only: bool, is_timed: bool) -> Result<tokio_postgres::Config, String> {
+// a pool's connections
+fn config(postgres_url: &str, is_read_only: bool, is_timed: bool) -> Result<tokio_postgres::Config, String> {
     let mut config: tokio_postgres::Config = postgres_url.parse().map_err(|error| format!("not a valid Postgres URL: {error}"))?;
     if config.get_ssl_mode() == tokio_postgres::config::SslMode::Require && config.get_hosts().iter().any(|host| !matches!(host, tokio_postgres::config::Host::Tcp(_))) {
         return Err("a unix socket with sslmode=require, which Postgres never encrypts: write sslmode=disable, or leave it out".to_string());

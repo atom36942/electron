@@ -47,7 +47,6 @@ pub const SQL: &str = "sql";
 const IS_BEHIND_PROXY: &str = "is_behind_proxy";
 const CORS_ORIGIN: &str = "cors_origin";
 const IS_READ_ONLY: &str = "is_read_only";
-const IS_PGWEB: &str = "is_pgweb";
 const ROOT_PAGE: &str = "root_page";
 const TIMEZONE: &str = "timezone";
 const SIGNUP_ROLE: &str = "signup_role";
@@ -55,12 +54,12 @@ const READ_LIMIT_DEFAULT: &str = "read_limit_default";
 const READ_LIMIT_MAX: &str = "read_limit_max";
 // Electron's settings by group, in file order; those not own (`OWN`) are tunables (a test holds them together)
 pub const SETTING_GROUP: [(&str, &[&str]); 3] = [
-    (SERVER, &[IS_BEHIND_PROXY, CORS_ORIGIN, IS_READ_ONLY, ROOT_PAGE, IS_PGWEB, TIMEZONE, "postgres_pool_size_max", "object_buffer_flush_sec"]),
+    (SERVER, &[IS_BEHIND_PROXY, CORS_ORIGIN, IS_READ_ONLY, ROOT_PAGE, TIMEZONE, "postgres_pool_size_max", "object_buffer_flush_sec"]),
     (USER, &[SIGNUP_ROLE, "access_token_expire_sec", "refresh_token_expire_sec"]),
     (LIMIT, &[READ_LIMIT_DEFAULT, READ_LIMIT_MAX, "read_answer_mb", "export_row_max", "static_mb_max", "route_file_mb_max"]),
 ];
 #[cfg(test)]
-const OWN: [&str; 7] = [IS_BEHIND_PROXY, CORS_ORIGIN, IS_READ_ONLY, ROOT_PAGE, IS_PGWEB, TIMEZONE, SIGNUP_ROLE];
+const OWN: [&str; 6] = [IS_BEHIND_PROXY, CORS_ORIGIN, IS_READ_ONLY, ROOT_PAGE, TIMEZONE, SIGNUP_ROLE];
 
 // `<parent>.<key>`: how a setting is named everywhere (`limit.read_limit_max`, `job.partner_sync.url`)
 pub fn path(parent: &str, key: &str) -> String {
@@ -191,16 +190,6 @@ pub fn read(declared: &Declared) -> Result<Loaded, Vec<String>> {
     let checked: Vec<&str> = route.iter().filter(|written| written.entry.check_sql.is_some()).map(|written| written.route.key.as_str()).collect();
     let access = crate::function::access::read(&serde_json::Value::Object(reach).to_string(), &postgres_schema, &checked).map_err(|errors| named(API_FILE, errors))?;
     Ok(Loaded { config, setting, secret, tuned, tuned_changed, job, source, folder, postgres_schema, sent, api, access, route })
-}
-
-// `electron pgweb`: the database a start would use, read as a start reads it (`.env`, else the environment); None: not named
-pub fn postgres_url() -> Result<Option<String>, Vec<String>> {
-    let pairs = match std::fs::read_to_string(ENV_FILE) {
-        Ok(text) => file_pairs(&text)?,
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => environment_pairs(),
-        Err(error) => return Err(vec![format!("{ENV_FILE} cannot be read: {error}")]),
-    };
-    Ok(pairs.into_iter().find(|(key, _)| key == KEY_POSTGRES_URL).map(|(_, value)| value))
 }
 
 // `limit` (Electron's and the program's keys, as written: checked), `label` laid on Electron's, `public`: at most INFO_BYTES_MAX

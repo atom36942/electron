@@ -2,12 +2,12 @@
 
 [![test](https://github.com/atom36942/electron/actions/workflows/test.yml/badge.svg)](https://github.com/atom36942/electron/actions/workflows/test.yml) [![release](https://img.shields.io/github/v/release/atom36942/electron)](https://github.com/atom36942/electron/releases/latest) [![license: MIT](https://img.shields.io/badge/license-MIT-blue)](LICENSE) ![Rust](https://img.shields.io/badge/Rust-Postgres-orange)
 
-A Postgres-first server in Rust: one Postgres database and one server are the whole backend. Built in: users, tokens, roles and permissions; read, filter, relate, group, export, create, update, delete and import on any table; messages between users; an API log; two pages (`/page/api`, `/page/monitor`); `electron pgweb`, a database tool on the developer's machine. A project adds its tables, access rules and routes as JSON and SQL files, and code only where Postgres cannot do the work.
+A Postgres-first server in Rust: one Postgres database and one server are the whole backend. Built in: users, tokens, roles and permissions; read, filter, relate, group, export, create, update, delete and import on any table; messages between users; an API log; two pages (`/page/api`, `/page/monitor`). A project adds its tables, access rules and routes as JSON and SQL files, and code only where Postgres cannot do the work.
 
 ## Three ways to use Electron
 
 1. Try it, or use only its built-ins: clone this repo; its root runs as the empty project (`cargo run --release`).
-2. A project of files only: `cargo install --locked --git https://github.com/atom36942/electron --tag v1.3.0 electron`, then `electron new <folder>`.
+2. A project of files only: `cargo install --locked --git https://github.com/atom36942/electron --tag v2.0.0 electron`, then `electron new <folder>`.
 3. A project with code: Electron as a library in the project's own `Cargo.toml` ([example/](example)).
 
 How each is set up, run and logged into: `electron guide start`.

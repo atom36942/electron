@@ -13,7 +13,7 @@ use serde_json::Value;
 use sha2::Digest;
 use tokio_postgres::types::{ToSql, Type};
 
-use crate::function::encode::{Style, Writer};
+use crate::function::encode::Writer;
 use crate::function::owner::Owner;
 use crate::constant::{tuned, EXPORT_VALUE_SETTING, OWNER_ANY, MB_BYTES, POSTGRES_NAME_LENGTH_MAX, READ_AFTER_MARK_BYTES, READ_FILTER_MAX, READ_LIST_MAX, READ_RELATION_MAX};
 use crate::router::input::Kind;
@@ -500,7 +500,7 @@ pub async fn rows(shared: &std::sync::Arc<crate::postgres::Shared>, tables: &Tab
             // selected columns, without the trailing keys
             let columns = &row.columns()[..row.len() - plan.keys];
             let keys = Writer::keys(&columns.iter().map(|column| column.name().to_string()).collect::<Vec<_>>());
-            let made = Writer::new(columns, Style::Api).ok_or_else(|| {
+            let made = Writer::new(columns).ok_or_else(|| {
                 eprintln!("electron: read: a column of '{}' has a type that cannot be written", table.name);
                 Failure::internal()
             })?;

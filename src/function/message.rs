@@ -9,7 +9,7 @@
 use tokio_postgres::types::{ToSql, Type};
 
 use crate::constant::{tuned, MESSAGE_TABLE};
-use crate::function::encode::{Style, Writer};
+use crate::function::encode::Writer;
 use crate::router::response::Failure;
 use crate::AppState;
 
@@ -43,7 +43,7 @@ async fn page(app: &AppState, sql: &str, values: &[&(dyn ToSql + Sync)], limit: 
     answer.extend_from_slice(b"{\"rows\":[");
     if let Some(first) = shown.first() {
         let keys = Writer::keys(&first.columns().iter().map(|column| column.name().to_string()).collect::<Vec<_>>());
-        let writer = Writer::new(first.columns(), Style::Api).ok_or_else(|| {
+        let writer = Writer::new(first.columns()).ok_or_else(|| {
             eprintln!("electron: message: a column has a type that cannot be written");
             Failure::internal()
         })?;

@@ -11,7 +11,6 @@ mod guide;
 mod job;
 mod load;
 mod new;
-mod pgweb;
 mod postgres;
 mod project;
 mod redis;

@@ -119,8 +119,6 @@ pub fn electron_names() -> Vec<String> {
 
 pub fn create(app: App, routes: Vec<Ready>) -> Router {
     let router = routes.into_iter().fold(Router::new(), add);
-    // PgWeb for this machine only (`pgweb::mounted`); never behind a proxy
-    let router = if app.config.is_pgweb && !app.config.is_behind_proxy { router.nest_service(&format!("/page/{}", crate::pgweb::PAGE_NAME), crate::pgweb::mounted()) } else { router };
     router
         .layer(axum::extract::DefaultBodyLimit::max(REQUEST_BODY_BYTES_MAX))
         .fallback(async || route_not_found())

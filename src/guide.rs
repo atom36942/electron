@@ -6,7 +6,7 @@ use crate::constant::{COMMAND_GUIDE_ALL, GUIDE_INDEX_HEADING, GUIDE_TOPIC_SEPARA
 pub const GUIDE: &str = include_str!("../GUIDE.md");
 
 // In index order (a test holds them equal).
-const TOPIC: [(&str, &str); 23] = [
+const TOPIC: [(&str, &str); 22] = [
     ("start", include_str!("../docs/guide/start.md")),
     ("settings", include_str!("../docs/guide/settings.md")),
     ("schema", include_str!("../docs/guide/schema.md")),
@@ -28,7 +28,6 @@ const TOPIC: [(&str, &str); 23] = [
     ("deploy", include_str!("../docs/guide/deploy.md")),
     ("upgrade", include_str!("../docs/guide/upgrade.md")),
     ("test", include_str!("../docs/guide/test.md")),
-    ("pgweb", include_str!("../docs/guide/pgweb.md")),
     ("errors", include_str!("../docs/guide/errors.md")),
 ];
 
